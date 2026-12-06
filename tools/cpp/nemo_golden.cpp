@@ -1,92 +1,231 @@
-// Golden-file helper for C++ <-> Go database compatibility checks.
+// Compatibility helper for C++ <-> Go checks.
 //
 // Usage:
-//   nemo_golden create <dir>   create data.nm/WAL/master.nm with C++
-//   nemo_golden read   <dir>   print rows from a database created by either engine
+//   nemo_golden create <dir>            create data.nm/WAL/master.nm with C++
+//   nemo_golden read   <dir>            print golden rows from either engine
+//   nemo_golden sql    <dir> <sql>      execute SQL, print rows/OK/ERROR
+//   nemo_golden crash  <dir> <sql>      execute SQL and exit without close()
 
 #include <nemo/api/connection.hpp>
 #include <nemo/nemo.hpp>
 
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
-bool exec(nemo::api::Connection& conn, const std::string& sql) {
-    auto result = conn.execute(sql);
-    if (!result) {
-        std::cerr << "execute failed: " << sql << " -> "
-                  << nemo::to_string(result.error()) << "\n";
-        return false;
+std::string trim(std::string_view text) {
+    auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return {};
+    auto last = text.find_last_not_of(" \t\r\n");
+    return std::string(text.substr(first, last - first + 1));
+}
+
+std::vector<std::string> split_statements(const std::string& sql) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start <= sql.size()) {
+        auto pos = sql.find(';', start);
+        auto part = trim(std::string_view(sql).substr(
+            start, pos == std::string::npos ? std::string::npos : pos - start));
+        if (!part.empty()) out.push_back(part);
+        if (pos == std::string::npos) break;
+        start = pos + 1;
     }
-    return true;
+    return out;
+}
+
+void print_error(std::string_view stage, std::string_view detail) {
+    std::cout << "ERROR " << stage << ": " << detail << "\n";
 }
 
 template <typename T>
-int run(nemo::Result<T> opened, const std::string& mode) {
+int run(nemo::Result<T> opened, const std::string& mode, const std::string& sql) {
     if (!opened) {
-        std::cerr << "open failed: " << nemo::to_string(opened.error()) << "\n";
-        return 1;
+        print_error("open", nemo::to_string(opened.error()));
+        return 0;
     }
     auto db = std::move(opened.value());
     auto connected = db.connect({});
     if (!connected) {
-        std::cerr << "connect failed: " << nemo::to_string(connected.error()) << "\n";
-        return 1;
+        print_error("connect", nemo::to_string(connected.error()));
+        return 0;
     }
     auto conn = std::move(connected.value());
 
+    auto finish = [&]() -> int {
+        auto closed = db.close();
+        if (!closed) {
+            print_error("close", nemo::to_string(closed.error()));
+            return 1;
+        }
+        return 0;
+    };
+
     if (mode == "create") {
-        if (!exec(conn, "CREATE TABLE golden (id INTEGER, name TEXT)")) return 1;
-        if (!exec(conn, "INSERT INTO golden VALUES (1, 'alpha')")) return 1;
-        if (!exec(conn, "INSERT INTO golden VALUES (2, 'beta')")) return 1;
+        for (const auto* stmt : {
+                 "CREATE TABLE golden (id INTEGER, name TEXT)",
+                 "INSERT INTO golden VALUES (1, 'alpha')",
+                 "INSERT INTO golden VALUES (2, 'beta')",
+             }) {
+            auto result = conn.execute(stmt);
+            if (!result) {
+                print_error("create", nemo::to_string(result.error()));
+                return 1;
+            }
+        }
         auto cp = db.checkpoint();
         if (!cp) {
-            std::cerr << "checkpoint failed: " << nemo::to_string(cp.error()) << "\n";
+            print_error("checkpoint", nemo::to_string(cp.error()));
             return 1;
         }
-    } else {
+        return finish();
+    }
+
+    if (mode == "read") {
         auto result = conn.execute("SELECT id, name FROM golden ORDER BY id");
         if (!result) {
-            std::cerr << "select failed: " << nemo::to_string(result.error()) << "\n";
+            print_error("select", nemo::to_string(result.error()));
             return 1;
         }
-        while (auto row = result.value().next()) {
+        auto rows = std::move(result.value());
+        while (auto row = rows.next()) {
             std::cout << row->get(0).to_string() << "|" << row->get(1).to_string() << "\n";
         }
+        return finish();
     }
-    auto closed = db.close();
-    if (!closed) {
-        std::cerr << "close failed: " << nemo::to_string(closed.error()) << "\n";
-        return 1;
+
+    if (mode == "bench") {
+        using Clock = std::chrono::steady_clock;
+        const unsigned long rows = std::stoul(sql);
+        auto elapsed_ms = [](Clock::time_point a, Clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+
+        auto t0 = Clock::now();
+        auto created = conn.execute("CREATE TABLE bench (id INTEGER, name TEXT, value DOUBLE)");
+        if (!created) {
+            print_error("bench", nemo::to_string(created.error()));
+            return finish();
+        }
+        for (unsigned long i = 1; i <= rows; ++i) {
+            const std::string stmt = "INSERT INTO bench VALUES (" + std::to_string(i) +
+                                     ", 'row_" + std::to_string(i) + "', " +
+                                     std::to_string(static_cast<double>(i) * 1.5) + ")";
+            auto inserted = conn.execute(stmt);
+            if (!inserted) {
+                print_error("bench", nemo::to_string(inserted.error()));
+                return finish();
+            }
+        }
+        auto t1 = Clock::now();
+        auto cp = db.checkpoint();
+        if (!cp) {
+            print_error("checkpoint", nemo::to_string(cp.error()));
+            return finish();
+        }
+        auto t2 = Clock::now();
+
+        auto agg = conn.execute("SELECT COUNT(*), SUM(value) FROM bench");
+        if (!agg) {
+            print_error("bench", nemo::to_string(agg.error()));
+            return finish();
+        }
+        auto agg_rows = std::move(agg.value());
+        while (auto row = agg_rows.next()) {
+            (void)row;
+        }
+        auto t3 = Clock::now();
+
+        auto scan = conn.execute("SELECT id, name FROM bench ORDER BY id");
+        if (!scan) {
+            print_error("bench", nemo::to_string(scan.error()));
+            return finish();
+        }
+        auto scan_rows = std::move(scan.value());
+        unsigned long scanned = 0;
+        while (auto row = scan_rows.next()) {
+            (void)row;
+            ++scanned;
+        }
+        auto t4 = Clock::now();
+
+        std::cout << "insert_ms=" << elapsed_ms(t0, t1) << "\n"
+                  << "checkpoint_ms=" << elapsed_ms(t1, t2) << "\n"
+                  << "aggregate_ms=" << elapsed_ms(t2, t3) << "\n"
+                  << "scan_ms=" << elapsed_ms(t3, t4) << "\n"
+                  << "scanned=" << scanned << "\n";
+        return finish();
     }
-    return 0;
+
+    if (mode == "sql" || mode == "crash") {
+        if (mode == "crash") {
+            for (const auto& stmt : split_statements(sql)) {
+                auto result = conn.execute(stmt);
+                if (!result) {
+                    print_error("execute", nemo::to_string(result.error()));
+                    return finish();
+                }
+            }
+            std::cout << "CRASH\n" << std::flush;
+            std::_Exit(0);
+        }
+        auto result = conn.execute(sql);
+        if (!result) {
+            print_error("execute", nemo::to_string(result.error()));
+            return finish();
+        }
+        auto rows = std::move(result.value());
+        if (rows.has_rows()) {
+            const auto columns = rows.columns();
+            while (auto row = rows.next()) {
+                for (std::size_t i = 0; i < columns.size(); ++i) {
+                    if (i) std::cout << "|";
+                    std::cout << row->get(i).to_string();
+                }
+                std::cout << "\n";
+            }
+        } else {
+            std::cout << "OK " << rows.affected_rows() << "\n";
+        }
+        return finish();
+    }
+
+    print_error("mode", mode);
+    return 2;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::cerr << "usage: nemo_golden create|read <dir>\n";
+    if (argc < 3 || argc > 4) {
+        std::cerr << "usage: nemo_golden create|read|sql|crash|bench <dir> [arg]\n";
         return 2;
     }
     const std::string mode = argv[1];
     const std::filesystem::path dir = argv[2];
+    const std::string sql = argc == 4 ? argv[3] : std::string{};
     std::filesystem::create_directories(dir);
     const std::string data_path = (dir / "data.nm").string();
 
     nemo::DatabaseConfig config;
     config.buffer_pool_size = 32ULL * 1024ULL * 1024ULL;
 
-    if (mode == "create") {
+    if (mode == "create" || mode == "bench") {
         std::error_code ec;
         std::filesystem::remove(data_path, ec);
-        return run(nemo::Database::create(data_path, config), mode);
+        std::filesystem::remove(dir / "master.nm", ec);
+        std::filesystem::remove_all(dir / "wal", ec);
+        return run(nemo::Database::create(data_path, config), mode, sql);
     }
-    if (mode == "read") {
-        return run(nemo::Database::open(data_path, config), mode);
+    if (mode == "read" || mode == "sql" || mode == "crash") {
+        return run(nemo::Database::open(data_path, config), mode, sql);
     }
     std::cerr << "unknown mode: " << mode << "\n";
     return 2;

@@ -30,6 +30,9 @@
 - `python tools/run_python_tests.py`：90 passed / 0 failed / 0 skipped
 - C++ 生成的 golden `.nm` 由 Go `engine.Open` 读取，`SELECT id, name FROM golden ORDER BY id` 返回 `1|alpha`、`2|beta`
 - Go 生成的 `.nm` 由 `tools/cpp/nemo_golden.exe` 读取，返回相同的两行
+- C++ crash + Go 恢复、Go crash + C++ 恢复均撤销 loser 行并保留 committed golden 行
+- `python tools/run_diff_tests.py`：12 个 SQL/错误类型用例通过，4 个 C++ 已知宽松行为显式标记为 `KNOWN`
+- 本地性能基线由 `python tools/run_bench.py` 生成，详见 `docs/performance.md`
 - 损坏 WAL 段头与损坏 WAL 记录会在 `Open` 时显式报错，不会把数据库误判为可用
 
 ## 尚未验证 / 未实现
@@ -38,17 +41,17 @@
 |---|---|---|
 | C++ → Go 读取既有 `.nm` | golden 文件测试通过 | 在本测试矩阵内可迁移存量数据 |
 | Go → C++ 读取新写 `.nm` | golden 文件测试通过 | 在本测试矩阵内下游 C++ 工具可读 |
-| 完整 WAL 回放 / ARIES | 已实现并通过 Go 本地恢复测试；尚未与 C++ 构造的崩溃现场交叉验证 | 常规恢复语义对齐，跨引擎崩溃注入仍待扩展 |
-| SIMD 聚合 | 未启用 | 数值聚合性能未优化 |
-| 多进程 advisory lock | best-effort，与上游一致 | 不阻止跨进程误开同一目录 |
+| 完整 WAL 回放 / ARIES | 已实现；C++/Go 双向 crash + loser undo 交叉验证通过 | 覆盖本测试矩阵内的恢复语义 |
+| SIMD 聚合 | 已评估，暂不启用 | Go 1.27 `simd` 无 ReduceSum，手工归约更慢；详见 `docs/performance.md` |
+| 多进程 advisory lock | best-effort，与上游一致，作为兼容性决策保留 | 不阻止跨进程误开同一目录；本工程不将其改为强约束 |
 | 全部 70+ 内置函数 | 覆盖 py-nemo 测试集所用函数 | 未覆盖的函数需要按测试补齐 |
 | 性能基线 | 未建立 | 不以 README 数字作为验收依据 |
 
 ## 差分测试计划
 
 1. ~~建立 golden 数据库目录（含 `data.nm`、WAL、`master.nm`），验证双向读取。~~ 已完成。
-2. 固定 SQL 与参数集合，分别由 C++ 引擎和 nss-nemo 执行，比较结果与错误类型。
-3. 在事务提交前后强制终止进程，验证重启后可见行集合与 WAL 回放结果。
+2. ~~固定 SQL 与参数集合，分别由 C++ 引擎和 nss-nemo 执行，比较结果与错误类型。~~ 已完成首轮 12 用例。
+3. ~~在事务提交前后强制终止进程，验证重启后可见行集合与 WAL 回放结果。~~ 已完成双向 crash 场景。
 4. 多连接、多表读写混合压测，要求 `go test -race` 通过。
 5. 在本机重跑 C++ 基准，逐项设定 Go 实现的接受阈值。
 

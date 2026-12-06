@@ -5,7 +5,7 @@
 1. Go 应用通过 `database/sql` 原生驱动接入；
 2. Python 应用通过 `ctypes` facade + Go `c-shared` 库复用 py-nemo API 形态与测试集。
 
-工程目标是按 C++ Nemo 的命名、架构、算法和磁盘布局对齐，并以“数据库文件二进制兼容 + py-nemo 测试集跑通”为验收标准。当前已跑通 py-nemo 的 90 个 Python 测试，完成 WAL/ARIES 恢复链，并通过 C++ ↔ Go golden `.nm` 双向读取验证。
+工程目标是按 C++ Nemo 的命名、架构、算法和磁盘布局对齐，并以“数据库文件二进制兼容 + py-nemo 测试集跑通”为验收标准。当前已跑通 py-nemo 的 90 个 Python 测试，完成 WAL/ARIES 恢复链、C++ ↔ Go golden `.nm` 双向读取、跨引擎崩溃恢复验证、SQL/错误类型差分矩阵与本地性能基线。
 
 ## 当前状态
 
@@ -17,6 +17,9 @@
 | `.nm` 磁盘格式 | 8 KB 分页、128 字节数据库头、36 字节页头、CRC32C、slotted table page、NST1/NCAT1 元数据链已按 C++ 结构实现 |
 | WAL / checkpoint | 完整 WAL 记录、页 before/after image、`master.nm`、ARIES analysis/redo/undo、CLR 与损坏 WAL 拒绝 |
 | C++ 双向文件兼容 | 已验证：C++ 生成的 `.nm` 可由 Go 读取，Go 生成的 `.nm` 可由 C++ 读取 |
+| 跨引擎崩溃恢复 | 已验证：C++/Go 各自产生的 loser 事务由对端 ARIES 回放撤销 |
+| SQL / 错误差分矩阵 | 12 个用例通过；4 个 C++ 已知宽松/错误行为被显式记录，不回退 Go 语义 |
+| 性能基线 | 见 `docs/performance.md`；Go 1.27 实验性 `simd` 经评估暂不启用 |
 
 ## Go 快速开始
 
@@ -92,6 +95,8 @@ go vet ./...
 go test -race ./...
 go build -buildmode=c-shared -o python/nemo/_nemo_native.so ./bindings/go
 python tools/run_python_tests.py
+python tools/run_diff_tests.py   # 需先构建 tools/cpp/nemo_golden.exe
+python tools/run_bench.py        # 本地性能基线
 ```
 
 ## 目录结构
@@ -102,15 +107,16 @@ driver/     database/sql 驱动
 bindings/   Go c-shared C ABI
 python/     ctypes facade 与 py-nemo API 层
 tests/      从 py-nemo 移植的 Python 测试集与 golden 数据库目录
-tools/      pytest 兼容 runner、C++/Go golden helper
+tools/      pytest 兼容 runner、C++/Go golden helper、差分与基准脚本
 docs/       架构与兼容性边界
 ```
 
 ## 剩余工作
 
-1. 性能基线与 SIMD 聚合评估。
-2. 多进程共享锁从 best-effort 提升为强约束。
-3. 扩展差分 SQL/错误类型矩阵，覆盖更多类型与边界条件。
+1. 扩大差分矩阵到更多类型、错误码和复杂 SQL 边界。
+2. 用更大只读数据集建立聚合/扫描基线，分离持久化成本。
+3. 如 profiling 显示数值热点，再评估 `archsimd` 或专用内核。
+4. 多进程 advisory lock 保持与 C++ 一致的 best-effort 语义，不在此兼容工程中改为强约束。
 
 ## 归属
 

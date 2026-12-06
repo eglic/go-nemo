@@ -38,14 +38,7 @@ func TestGoldenCppToGo(t *testing.T) {
 // database written by the Go engine. It runs only when the helper binary has
 // been built (see tools/cpp/nemo_golden.cpp).
 func TestGoldenGoToCpp(t *testing.T) {
-	helper := "nemo_golden"
-	if runtime.GOOS == "windows" {
-		helper += ".exe"
-	}
-	helper = filepath.Join("..", "tools", "cpp", helper)
-	if _, err := os.Stat(helper); err != nil {
-		t.Skipf("C++ golden helper is not built: %v", err)
-	}
+	helper := cppGoldenHelper(t)
 
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -68,14 +61,76 @@ func TestGoldenGoToCpp(t *testing.T) {
 		t.Fatalf("close Go golden database: %v", err)
 	}
 
-	out, err := exec.Command(helper, "read", dir).CombinedOutput()
-	if err != nil {
-		t.Fatalf("C++ helper failed: %v\n%s", err, out)
-	}
-	got := strings.ReplaceAll(strings.TrimSpace(string(out)), "\r\n", "\n")
+	out := runGoldenHelper(t, helper, "read", dir)
+	got := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
 	if want := "1|alpha\n2|beta"; got != want {
 		t.Fatalf("C++ read = %q, want %q", got, want)
 	}
+}
+
+// TestCrashCppToGo verifies that Go ARIES recovery undoes a C++ loser
+// transaction and keeps the committed golden rows.
+func TestCrashCppToGo(t *testing.T) {
+	helper := cppGoldenHelper(t)
+	dir := t.TempDir()
+	runGoldenHelper(t, helper, "create", dir)
+	runGoldenHelper(t, helper, "crash", dir, "BEGIN; INSERT INTO golden VALUES (99, 'loser');")
+
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open recovered C++ database: %v", err)
+	}
+	defer db.Close()
+	rs, err := db.Query(context.Background(), "SELECT id, name FROM golden ORDER BY id", nil)
+	if err != nil {
+		t.Fatalf("query recovered C++ database: %v", err)
+	}
+	assertGoldenRows(t, rs)
+}
+
+// TestCrashGoToCpp verifies that C++ recovery undoes a Go loser transaction
+// created through the native Tx API.
+func TestCrashGoToCpp(t *testing.T) {
+	cpp := cppGoldenHelper(t)
+	goHelper := filepath.Join("..", "tools", "go", "nemo_golden")
+	if runtime.GOOS == "windows" {
+		goHelper += ".exe"
+	}
+	if _, err := os.Stat(goHelper); err != nil {
+		t.Skipf("Go golden helper is not built: %v", err)
+	}
+
+	dir := t.TempDir()
+	runGoldenHelper(t, goHelper, "create", dir)
+	runGoldenHelper(t, goHelper, "crash_tx", dir, "INSERT INTO golden VALUES (99, 'loser')")
+
+	out := runGoldenHelper(t, cpp, "sql", dir, "SELECT id, name FROM golden ORDER BY id")
+	got := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
+	if want := "1|alpha\n2|beta"; got != want {
+		t.Fatalf("C++ recovered read = %q, want %q", got, want)
+	}
+}
+
+func cppGoldenHelper(t *testing.T) string {
+	t.Helper()
+	helper := "nemo_golden"
+	if runtime.GOOS == "windows" {
+		helper += ".exe"
+	}
+	helper = filepath.Join("..", "tools", "cpp", helper)
+	if _, err := os.Stat(helper); err != nil {
+		t.Skipf("C++ golden helper is not built: %v", err)
+	}
+	return helper
+}
+
+func runGoldenHelper(t *testing.T, path string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command(path, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v failed: %v\n%s", filepath.Base(path), args, err, out)
+	}
+	return string(out)
 }
 
 func assertGoldenRows(t *testing.T, rs ResultSet) {
