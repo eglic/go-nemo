@@ -6,20 +6,15 @@ package engine
 // and the catalog in an NCAT1 chain.
 
 import (
-	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 )
 
 const (
-	flagCommitted        uint8  = 1 << 0
-	flagDeleted          uint8  = 1 << 1
-	walSegmentMagic      uint32 = 0x4b4c5741
-	walFormatVersion     uint32 = 1
-	walSegmentHeaderSize        = 24
+	flagCommitted uint8 = 1 << 0
+	flagDeleted   uint8 = 1 << 1
 )
 
 type Row []Value
@@ -57,30 +52,19 @@ type rowRef struct {
 	Index int    `json:"index"`
 }
 
-type walRecord struct {
-	Type  string   `json:"type"`
-	TxID  uint64   `json:"txid,omitempty"`
-	Table string   `json:"table,omitempty"`
-	Cols  []Column `json:"cols,omitempty"`
-	Row   Row      `json:"row,omitempty"`
-	Flag  uint8    `json:"flag,omitempty"`
-	Refs  []rowRef `json:"refs,omitempty"`
-}
-
 // DB is an embedded database handle; it is safe for concurrent use.
 type DB struct {
 	dir       string
 	pf        *PagedFile
 	mu        sync.RWMutex
-	walMu     sync.Mutex
+	wal       *walManager
+	walTxn    uint64 // transaction whose page writes are being persisted
 	tables    map[string]*Table
 	sequences map[string]*Sequence
 	views     map[string]string
 	indexes   map[string]*IndexMeta
 	nextTx    uint64
 	closed    bool
-	walFile   *os.File
-	walLSN    uint64
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
@@ -120,36 +104,29 @@ func Open(dir string) (*DB, error) {
 		views:     make(map[string]string),
 		indexes:   make(map[string]*IndexMeta),
 	}
+	wm, err := newWALManager(filepath.Join(dir, "wal"))
+	if err != nil {
+		_ = pf.close()
+		return nil, err
+	}
+	d.wal = wm
 	if !fresh {
+		if err := recoverWAL(wm, pf); err != nil {
+			_ = wm.close()
+			_ = pf.close()
+			return nil, err
+		}
 		if err := d.loadPages(); err != nil {
+			_ = wm.close()
 			_ = pf.close()
 			return nil, err
 		}
 	} else if err := d.persistPages(); err != nil {
+		_ = wm.close()
 		_ = pf.close()
 		return nil, err
 	}
-	walDir := filepath.Join(dir, "wal")
-	if err := os.MkdirAll(walDir, 0o755); err != nil {
-		_ = pf.close()
-		return nil, err
-	}
-	if err := validateWAL(walDir); err != nil {
-		_ = pf.close()
-		return nil, err
-	}
-	segPath := filepath.Join(walDir, "0000000000000000.wal")
-	if _, err := os.Stat(segPath); os.IsNotExist(err) {
-		hdr := make([]byte, walSegmentHeaderSize)
-		putU32(hdr, 0, walSegmentMagic)
-		putU32(hdr, 4, walFormatVersion)
-		putU64(hdr, 8, 0)
-		putU64(hdr, 16, 1)
-		if err := os.WriteFile(segPath, hdr, 0o644); err != nil {
-			_ = pf.close()
-			return nil, err
-		}
-	}
+	pf.setWALHook(d.logPageWrite)
 	return d, nil
 }
 
@@ -170,39 +147,25 @@ func isRowVisible(flags []uint8, i int) bool {
 	return flags[i]&0x03 == flagCommitted
 }
 
-// appendWAL keeps a valid (but logically empty) WAL segment for layout tests.
-// Page writes are already durable, so recovery does not depend on these bytes.
-func (d *DB) appendWAL(rec walRecord, sync bool) error {
-	return nil
+// logPageWrite writes a physical before/after page image to WAL before data.nm
+// is modified. d.mu is held by the caller while pages are persisted.
+func (d *DB) logPageWrite(id uint64, before, after Page) (uint64, error) {
+	payload := makePageImagePayload(id, before, after)
+	return d.wal.append(walTypePageWrite, d.walTxn, payload)
 }
 
-// validateWAL rejects corrupt segment headers at open time. C++ recovery does
-// the same before deciding that a database is usable.
-func validateWAL(dir string) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+// flushInTxn persists pages as part of an existing transaction.
+func (d *DB) flushInTxn(txID uint64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return fmt.Errorf("database is closed")
 	}
-	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".wal" {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if len(b) < walSegmentHeaderSize {
-			return fmt.Errorf("corrupt WAL segment %s: header too short", e.Name())
-		}
-		if got := binary.LittleEndian.Uint32(b[0:4]); got != walSegmentMagic {
-			return fmt.Errorf("corrupt WAL segment %s: bad magic 0x%08x", e.Name(), got)
-		}
-		if got := binary.LittleEndian.Uint32(b[4:8]); got != walFormatVersion {
-			return fmt.Errorf("corrupt WAL segment %s: unsupported version %d", e.Name(), got)
-		}
-	}
-	return nil
+	old := d.walTxn
+	d.walTxn = txID
+	err := d.persistPages()
+	d.walTxn = old
+	return err
 }
 
 func (d *DB) mark(refs []rowRef, mask uint8) {
@@ -291,7 +254,7 @@ func (d *DB) persistPages() error {
 		var chain []Page
 		if t.RootPage != 0 {
 			ids := []uint64{}
-			for id := t.RootPage; id != 0; {
+			for id := t.RootPage; validPageID(id); {
 				p, err := d.pf.readPage(id)
 				if err != nil {
 					t.mu.Unlock()
@@ -370,7 +333,7 @@ func (d *DB) persistPages() error {
 			if i+1 < len(chain) {
 				tp.setNext(chain[i+1].header().PageID)
 			} else {
-				tp.setNext(0)
+				tp.setNext(invalidPageID)
 			}
 			h := p.header()
 			h.PayloadSize = uint32(pageSize - pageHeaderSize)
@@ -451,58 +414,98 @@ func (d *DB) persistPages() error {
 	return d.pf.flushHeader()
 }
 
-// Flush persists all in-memory state to data.nm.
+// Flush persists all in-memory state to data.nm inside an implicit WAL
+// transaction, matching the C++ autocommit path.
 func (d *DB) Flush() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
 		return fmt.Errorf("database is closed")
 	}
-	return d.persistPages()
+	if d.walTxn != 0 {
+		return d.persistPages()
+	}
+	id, err := d.wal.append(walTypeTxnBegin, 0, nil)
+	if err != nil {
+		return err
+	}
+	d.walTxn = id
+	err = d.persistPages()
+	d.walTxn = 0
+	if err != nil {
+		if _, abortErr := d.wal.append(walTypeTxnAbort, id, nil); abortErr != nil {
+			return abortErr
+		}
+		if _, endErr := d.wal.append(walTypeTxnEnd, id, nil); endErr != nil {
+			return endErr
+		}
+		return err
+	}
+	if _, err := d.wal.append(walTypeTxnCommit, id, nil); err != nil {
+		return err
+	}
+	return nil
 }
 
-// Checkpoint writes master.nm with a valid checksum, mirroring
-// CheckpointManager::write_master_record.
+// checkpointLocked mirrors CheckpointManager::perform_checkpoint.
+// d.mu must be held.
+func (d *DB) checkpointLocked() error {
+	old := d.walTxn
+	d.walTxn = 0
+	err := d.persistPages()
+	d.walTxn = old
+	if err != nil {
+		return err
+	}
+	beginLSN, err := d.wal.append(walTypeCheckpointBegin, 0, nil)
+	if err != nil {
+		return err
+	}
+	state := checkpointState{
+		MaxTxnID: d.wal.maxTransactionID(),
+		Txns:     d.wal.activeTransactions(),
+	}
+	if _, err := d.wal.appendCheckpointEnd(state); err != nil {
+		return err
+	}
+	if err := d.wal.flush(); err != nil {
+		return err
+	}
+	d.pf.header.CheckpointLSN = beginLSN
+	if err := d.pf.flushHeader(); err != nil {
+		return err
+	}
+	if err := writeMasterRecord(filepath.Join(d.dir, "master.nm"), beginLSN); err != nil {
+		return err
+	}
+	return d.wal.truncateBefore(beginLSN)
+}
+
+// Checkpoint publishes a durable checkpoint master record.
 func (d *DB) Checkpoint() error {
-	if err := d.Flush(); err != nil {
-		return err
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return fmt.Errorf("database is closed")
 	}
-	var b []byte
-	b = append(b, []byte("NEMOMCP1")...)
-	b = binaryAppendU32(b, 1)
-	b = binaryAppendU64(b, d.pf.header.CheckpointLSN)
-	b = binaryAppendU64(b, uint64(time.Now().UnixNano()))
-	b = binaryAppendU32(b, calculateChecksum(b))
-	path := filepath.Join(d.dir, "master.nm")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return d.checkpointLocked()
 }
 
-func binaryAppendU32(b []byte, v uint32) []byte {
-	return binary.LittleEndian.AppendUint32(b, v)
-}
-func binaryAppendU64(b []byte, v uint64) []byte {
-	return binary.LittleEndian.AppendUint64(b, v)
-}
-
-// Close flushes pages and releases the file handle.
+// Close checkpoints, then releases the WAL and data file handles.
 func (d *DB) Close() error {
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
 		return nil
 	}
+	err := d.checkpointLocked()
 	d.closed = true
 	d.mu.Unlock()
-	err := d.persistPages()
-	if e := d.pf.close(); err == nil {
+	if e := d.wal.close(); err == nil {
 		err = e
 	}
-	if d.walFile != nil {
-		_ = d.walFile.Close()
+	if e := d.pf.close(); err == nil {
+		err = e
 	}
 	return err
 }

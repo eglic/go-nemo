@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"time"
 )
@@ -20,7 +21,10 @@ const (
 	pageSize       = 8192
 	pageHeaderSize = 36
 	dbHeaderSize   = 128
+	invalidPageID  = ^uint64(0) // nemo::PageID::invalid_value()
 )
+
+func validPageID(id uint64) bool { return id != 0 && id != invalidPageID }
 
 var magicBytes = [8]byte{'N', 'E', 'M', 'O', 'D', 'B', 0, 0}
 
@@ -210,12 +214,19 @@ func (p Page) seal() {
 	p.setHeader(h)
 }
 
+// pageWriteHook logs a page image before the page is written to data.nm.
+// It returns the WAL LSN that must be stamped into the page header.
+type pageWriteHook func(id uint64, before, after Page) (uint64, error)
+
 // PagedFile owns data.nm. Pages are read/written by absolute page number.
 type PagedFile struct {
-	path   string
-	file   *os.File
-	header DatabaseHeader
+	path    string
+	file    *os.File
+	header  DatabaseHeader
+	walHook pageWriteHook
 }
+
+func (pf *PagedFile) setWALHook(h pageWriteHook) { pf.walHook = h }
 
 func createPagedFile(path string) (*PagedFile, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
@@ -289,12 +300,87 @@ func (pf *PagedFile) readPage(id uint64) (Page, error) {
 	return p, nil
 }
 
+// pageBeforeImage mirrors DiskManager::write_page_impl: read the current on-disk
+// page, or synthesize the invalid empty page C++ uses when extending the file.
+func (pf *PagedFile) pageBeforeImage(id uint64) (Page, error) {
+	p := make(Page, pageSize)
+	off := int64(id) * pageSize
+	n, err := pf.file.ReadAt(p, off)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if n == pageSize {
+		return p, nil
+	}
+	if n > 0 {
+		return nil, fmt.Errorf("partial page %d on disk", id)
+	}
+	if id == 0 {
+		return p, nil
+	}
+	before := newPage(id)
+	h := before.header()
+	h.PageType = PageInvalid
+	before.setHeader(h)
+	h.Checksum = calculateChecksum(before)
+	before.setHeader(h)
+	return before, nil
+}
+
 func (pf *PagedFile) writePage(id uint64, p Page) error {
+	if pf.walHook != nil {
+		before, err := pf.pageBeforeImage(id)
+		if err != nil {
+			return err
+		}
+		lsn, err := pf.walHook(id, before, p)
+		if err != nil {
+			return err
+		}
+		if id != 0 && lsn != 0 {
+			h := p.header()
+			h.LSN = lsn
+			p.setHeader(h)
+		}
+	}
 	if id != 0 {
 		p.seal()
 	}
 	_, err := pf.file.WriteAt(p, int64(id)*pageSize)
 	return err
+}
+
+// writeRecoveryPage bypasses WAL and sealing; recovery has already stamped
+// the page LSN and checksum into the after image.
+func (pf *PagedFile) writeRecoveryPage(id uint64, p Page) error {
+	_, err := pf.file.WriteAt(p, int64(id)*pageSize)
+	return err
+}
+
+func (pf *PagedFile) reloadHeader() error {
+	p, err := pf.readPage(0)
+	if err != nil {
+		return err
+	}
+	var h DatabaseHeader
+	if err := h.deserialize(p); err != nil {
+		return err
+	}
+	stored := h.Checksum
+	h.Checksum = 0
+	h.serialize(p)
+	actual := calculateChecksum(p[:dbHeaderSize])
+	if stored != actual {
+		return fmt.Errorf("database header checksum mismatch after recovery")
+	}
+	h.Checksum = stored
+	if h.FormatVersion == 1 {
+		h.MetadataRootPage = h.CatalogRootPage
+		h.CatalogRootPage = 0
+		h.FormatVersion = 2
+	}
+	pf.header = h
+	return nil
 }
 
 func (pf *PagedFile) allocatePage() (uint64, Page, error) {

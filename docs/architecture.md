@@ -4,7 +4,7 @@
 
 1. **结构对齐优先**：磁盘格式、类型编号、元数据结构按 C++ Nemo 实现，而不是另起炉灶。
 2. **API 兼容用于验证**：Python facade 的目标是无修改运行 py-nemo 测试集。
-3. **兼容边界显式化**：文件结构对齐不等于已完成 golden 文件双向验证。
+3. **兼容边界显式化**：文件结构对齐由 golden 文件双向验证背书，未覆盖的特性仍单独标注。
 4. **语义先于微优化**：先保证 Read-Committed、事务可见性、SAVEPOINT 与 DML 语义正确，再处理 SIMD 与性能基线。
 
 ## 分层与 C++ 模块映射
@@ -20,7 +20,7 @@
 | `api::query_engine` | `engine/execx.go` | DDL/DML/SELECT/JOIN/聚合/集合运算/RETURNING |
 | `execution::FunctionRegistry` | `engine/functions.go` | 内置函数注册表 |
 | `transaction::*` | `engine/tx.go` | Read-Committed、pending 行集、SAVEPOINT 栈 |
-| `wal::*` / checkpoint | `engine/engine.go` | WAL 段头校验、`master.nm` 输出 |
+| `wal::*` / checkpoint | `engine/wal.go`、`engine/engine.go` | 完整 WAL 记录、ARIES analysis/redo/undo、CLR、checkpoint、`master.nm` |
 | `python/module.cpp` | `bindings/go/main.go` + `python/nemo/_nemo.py` | c-shared C ABI + ctypes facade |
 | `api::api_internal` | `driver/driver.go` | `database/sql` 驱动 |
 
@@ -33,10 +33,12 @@
 
 ## 持久化路径
 
-1. `Flush()`：将可见行写入表页链，重写 `NEMOSTA1` 状态链与 `NEMOCAT1` catalog 链，刷新 `DatabaseHeader`。
-2. `Checkpoint()`：先 `Flush()`，再原子替换 `master.nm`。
-3. `Open()`：校验 `data.nm` 头与页、加载状态/catalog/表页，并校验 WAL 段头。
-4. 行可见性由 1 字节标志表达：`committed` 与 `deleted`；回滚行不会进入持久化页链。
+1. 写页前先由 `PagedFile.walHook` 追加 `PageWrite`（before/after 全页镜像），保证 WAL 先于数据页落盘。
+2. `Flush()`：在隐式事务中将可见行写入表页链，重写 `NEMOSTA1` 状态链与 `NEMOCAT1` catalog 链，刷新 `DatabaseHeader`。
+3. `Checkpoint()`：刷新数据与 WAL，写 `CheckpointBegin/CheckpointEnd`，更新 `DatabaseHeader.CheckpointLSN` 与 `master.nm`，再截断安全 WAL 段。
+4. `Open()`：校验 `data.nm` 头与页，执行 `recoverWAL()` 的 analysis/redo/undo，再加载状态、catalog 与表页；损坏 WAL 记录会直接拒绝打开。
+5. `TablePage` 的 slot offset 与 upper bound 使用 C++ `sizeof(PageHeader)`（40）而非序列化头长（36）作为坐标原点；Go 保留这一 4 字节偏移以读取 C++ golden 文件。
+6. 行可见性由 1 字节标志表达：`committed` 与 `deleted`；回滚行不会进入持久化页链。
 
 ## Python 绑定
 
@@ -53,4 +55,4 @@
 
 ## 验证与剩余工作
 
-当前验证覆盖 `go test`、`go vet`、`go test -race` 与 py-nemo 全量 Python 测试。剩余重点是 C++ ↔ Go golden `.nm` 双向验证、完整 WAL/ARIES 回放、SIMD 聚合与性能基线。
+当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试以及 C++ ↔ Go golden `.nm` 双向读取。剩余重点是 SIMD 聚合、性能基线与更广的 SQL/错误类型差分矩阵。

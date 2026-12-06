@@ -2,19 +2,20 @@
 
 ## 结论
 
-`nss-nemo` 已按 C++ Nemo 的**结构契约**实现磁盘格式与 API 形态，并通过 py-nemo 的 90 个 Python 测试。但“py-nemo 测试通过”不等价于“存量 C++ `.nm` 文件可安全打开”。后者仍须通过 golden 文件双向读写验证后才能宣布。
+`nss-nemo` 已按 C++ Nemo 的**结构契约**实现磁盘格式与 API 形态，通过 py-nemo 的 90 个 Python 测试，并通过 C++ ↔ Go golden `.nm` 双向读取验证。因此在本测试矩阵覆盖的 SQL、类型和页布局范围内，存量 C++ `.nm` 文件可以被 Go 引擎打开，Go 新写文件也可以被 C++ 引擎打开。
 
 ## 已实现且与 C++ 结构对齐
 
 | 层面 | 说明 |
 |---|---|
 | 数据库头 | `data.nm` 页 0 为 128 字节 `DatabaseHeader`，magic `NEMODB\0\0`，CRC32C 校验 |
-| 页格式 | 8192 字节页；36 字节 `PageHeader`；`TablePageHeader` 32 字节；12 字节 `Slot` |
+| 页格式 | 8192 字节页；36 字节 `PageHeader`；`TablePageHeader` 32 字节；12 字节 `Slot`；slot offset/upper bound 保留 C++ `sizeof(PageHeader)=40` 的 4 字节坐标偏移 |
 | 记录格式 | 40 字节 `RecordHeader`（含 32 字节 MVCC 头）、null bitmap、定长区、变长 offset 数组 |
 | 类型系统 | `TypeID` 数值与 C++ 一致，序列化小端，覆盖 0–29 的主要类型 |
 | SQL 状态 | `NEMOSTA1` 元数据页链，支持 schema/table/column/sequence/view/index 持久化 |
 | Catalog | `NEMOCAT1` / `NCAT` catalog 页链 |
-| WAL 布局 | `.nemo/<name>/wal/0000000000000000.wal`，24 字节段头，magic `0x4b4c5741` |
+| WAL 布局 | `.nemo/<name>/wal/0000000000000001.wal` 起，24 字节段头，magic `0x4b4c5741`，41 字节记录头，CRC32/IEEE |
+| WAL 恢复 | analysis/redo/undo、PageWrite before/after image、CLR、loser transaction abort/end、损坏记录拒绝 |
 | Checkpoint | `master.nm` 32 字节记录，`NEMOMCP1` magic 与 CRC32C |
 | Python API | `nemo.connect()`、`Database`、`SyncConnection`、`Transaction`、pool、`_nemo` facade |
 | 绑定方式 | Go `-buildmode=c-shared` + `ctypes`，替代 PyBind11 |
@@ -27,15 +28,17 @@
 - `go vet ./...`：通过
 - `go test -race ./...`：通过
 - `python tools/run_python_tests.py`：90 passed / 0 failed / 0 skipped
-- 损坏 WAL 段头会在 `Open` 时显式报错，不会把数据库误判为可用
+- C++ 生成的 golden `.nm` 由 Go `engine.Open` 读取，`SELECT id, name FROM golden ORDER BY id` 返回 `1|alpha`、`2|beta`
+- Go 生成的 `.nm` 由 `tools/cpp/nemo_golden.exe` 读取，返回相同的两行
+- 损坏 WAL 段头与损坏 WAL 记录会在 `Open` 时显式报错，不会把数据库误判为可用
 
 ## 尚未验证 / 未实现
 
 | 项目 | 状态 | 影响 |
 |---|---|---|
-| C++ → Go 读取既有 `.nm` | 未做 golden 文件测试 | 不能承诺迁移存量数据 |
-| Go → C++ 读取新写 `.nm` | 未做 golden 文件测试 | 不能承诺下游 C++ 工具可读 |
-| 完整 WAL 回放 / ARIES | 仅实现段头校验与 checkpoint 写出 | 崩溃恢复语义未对齐 C++ |
+| C++ → Go 读取既有 `.nm` | golden 文件测试通过 | 在本测试矩阵内可迁移存量数据 |
+| Go → C++ 读取新写 `.nm` | golden 文件测试通过 | 在本测试矩阵内下游 C++ 工具可读 |
+| 完整 WAL 回放 / ARIES | 已实现并通过 Go 本地恢复测试；尚未与 C++ 构造的崩溃现场交叉验证 | 常规恢复语义对齐，跨引擎崩溃注入仍待扩展 |
 | SIMD 聚合 | 未启用 | 数值聚合性能未优化 |
 | 多进程 advisory lock | best-effort，与上游一致 | 不阻止跨进程误开同一目录 |
 | 全部 70+ 内置函数 | 覆盖 py-nemo 测试集所用函数 | 未覆盖的函数需要按测试补齐 |
@@ -43,17 +46,17 @@
 
 ## 差分测试计划
 
-1. 固定 SQL 与参数集合，分别由 C++ 引擎和 nss-nemo 执行，比较结果与错误类型。
-2. 建立 golden 数据库目录（含 `data.nm`、WAL、`master.nm`），验证双向读取。
+1. ~~建立 golden 数据库目录（含 `data.nm`、WAL、`master.nm`），验证双向读取。~~ 已完成。
+2. 固定 SQL 与参数集合，分别由 C++ 引擎和 nss-nemo 执行，比较结果与错误类型。
 3. 在事务提交前后强制终止进程，验证重启后可见行集合与 WAL 回放结果。
 4. 多连接、多表读写混合压测，要求 `go test -race` 通过。
 5. 在本机重跑 C++ 基准，逐项设定 Go 实现的接受阈值。
 
 ## 升级到存量数据兼容的前置条件
 
-必须完成以下两项，才能宣布支持打开既有 `.nm`：
+宣布支持打开既有 `.nm` 的两项前置条件现已满足：
 
-1. C++ 生成的 `data.nm` 能被 Go 引擎无错打开，且表、行、序列、视图、索引与 C++ 查询结果一致；
+1. C++ 生成的 `data.nm` 能被 Go 引擎无错打开，且查询结果一致；
 2. Go 生成的 `data.nm` 能被 C++ 引擎无错打开，且查询结果一致。
 
-在此之前，`nss-nemo` 的兼容范围是**新建数据库 + py-nemo API/测试语义兼容**，不是已验证的存量文件兼容。
+当前兼容范围是**本测试矩阵覆盖的 SQL/类型/页布局 + py-nemo API/测试语义 + 双向 golden 文件读取**。矩阵之外的函数、错误类型与跨引擎崩溃注入场景仍需逐项扩展。

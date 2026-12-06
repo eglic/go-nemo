@@ -1,0 +1,776 @@
+package engine
+
+// WAL format and ARIES-style recovery, mirroring nemo::wal.
+//
+// Record header (41 bytes, little endian):
+//   LSN u64, txn_id u64, prev_lsn u64, undo_next_lsn u64,
+//   type u8, payload_len u32, checksum u32 (CRC32/IEEE over bytes 0..36 + payload)
+//
+// Segment header (24 bytes): magic 0x4b4c5741, version 1, segment_id u64,
+// start_lsn u64. Segment IDs start at 1, matching WALManager.
+
+import (
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	walRecHeaderSize         = 41
+	walSegHeaderSize         = 24
+	walSegMagic       uint32 = 0x4b4c5741
+	walSegVersion     uint32 = 1
+	walMaxSegmentSize        = 256 << 20
+
+	walTypeInvalid         uint8 = 0
+	walTypeTxnBegin        uint8 = 1
+	walTypeTxnCommit       uint8 = 2
+	walTypeTxnAbort        uint8 = 3
+	walTypeTxnEnd          uint8 = 4
+	walTypePageWrite       uint8 = 13
+	walTypeCheckpointBegin uint8 = 20
+	walTypeCheckpointEnd   uint8 = 21
+	walTypeCLR             uint8 = 30
+
+	walCheckpointStateMagic      uint64 = 0x31504b434f4d454e
+	walCheckpointStateVersion    uint32 = 1
+	walCheckpointStateHeaderSize        = 28
+)
+
+type walRecord struct {
+	LSN         uint64
+	TxnID       uint64
+	PrevLSN     uint64
+	UndoNextLSN uint64
+	Type        uint8
+	Payload     []byte
+}
+
+func walRecordBytes(r walRecord) []byte {
+	payload := r.Payload
+	if payload == nil {
+		payload = []byte{}
+	}
+	b := make([]byte, walRecHeaderSize+len(payload))
+	putU64(b, 0, r.LSN)
+	putU64(b, 8, r.TxnID)
+	putU64(b, 16, r.PrevLSN)
+	putU64(b, 24, r.UndoNextLSN)
+	b[32] = r.Type
+	putU32(b, 33, uint32(len(payload)))
+	copy(b[walRecHeaderSize:], payload)
+	putU32(b, 37, walRecordChecksum(b))
+	return b
+}
+
+func walRecordChecksum(b []byte) uint32 {
+	n := len(b) - walRecHeaderSize
+	tmp := make([]byte, 37+n)
+	copy(tmp, b[:37])
+	if n > 0 {
+		copy(tmp[37:], b[walRecHeaderSize:])
+	}
+	return crc32.ChecksumIEEE(tmp)
+}
+
+func parseWalRecord(b []byte) (walRecord, int, error) {
+	if len(b) < walRecHeaderSize {
+		return walRecord{}, 0, fmt.Errorf("truncated WAL record header")
+	}
+	n := int(getU32(b, 33))
+	if n < 0 || len(b) < walRecHeaderSize+n {
+		return walRecord{}, 0, fmt.Errorf("truncated WAL record payload")
+	}
+	stored := getU32(b, 37)
+	if stored != walRecordChecksum(b[:walRecHeaderSize+n]) {
+		return walRecord{}, 0, fmt.Errorf("WAL record checksum mismatch")
+	}
+	r := walRecord{
+		LSN:         getU64(b, 0),
+		TxnID:       getU64(b, 8),
+		PrevLSN:     getU64(b, 16),
+		UndoNextLSN: getU64(b, 24),
+		Type:        b[32],
+	}
+	if n > 0 {
+		r.Payload = append([]byte(nil), b[walRecHeaderSize:walRecHeaderSize+n]...)
+	}
+	return r, walRecHeaderSize + n, nil
+}
+
+func walSegmentPath(dir string, id uint64) string {
+	return filepath.Join(dir, fmt.Sprintf("%016d.wal", id))
+}
+
+func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, map[uint64][2]uint64{}, 0, nil
+		}
+		return nil, nil, 0, err
+	}
+	var ids []uint64
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".wal" {
+			continue
+		}
+		stem := strings.TrimSuffix(e.Name(), ".wal")
+		id, err := strconv.ParseUint(stem, 10, 64)
+		if err != nil || id == 0 {
+			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", e.Name())
+		}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	var records []walRecord
+	segments := make(map[uint64][2]uint64)
+	var last uint64
+	for _, id := range ids {
+		b, err := os.ReadFile(walSegmentPath(dir, id))
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if len(b) < walSegHeaderSize {
+			return nil, nil, 0, fmt.Errorf("WAL segment %d: header too short", id)
+		}
+		if got := getU32(b, 0); got != walSegMagic {
+			return nil, nil, 0, fmt.Errorf("WAL segment %d: bad magic 0x%08x", id, got)
+		}
+		if got := getU32(b, 4); got != walSegVersion {
+			return nil, nil, 0, fmt.Errorf("WAL segment %d: unsupported version %d", id, got)
+		}
+		if got := getU64(b, 8); got != id {
+			return nil, nil, 0, fmt.Errorf("WAL segment %d: segment id mismatch %d", id, got)
+		}
+		var first uint64
+		for off := walSegHeaderSize; off < len(b); {
+			r, size, err := parseWalRecord(b[off:])
+			if err != nil {
+				return nil, nil, 0, fmt.Errorf("WAL segment %d: %w", id, err)
+			}
+			if r.LSN == 0 || r.LSN <= last {
+				return nil, nil, 0, fmt.Errorf("WAL segment %d: invalid LSN %d", id, r.LSN)
+			}
+			if first == 0 {
+				first = r.LSN
+			}
+			last = r.LSN
+			records = append(records, r)
+			off += size
+		}
+		segments[id] = [2]uint64{first, last}
+	}
+	return records, segments, last, nil
+}
+
+type walTxnState struct {
+	first uint64
+	last  uint64
+}
+
+type walManager struct {
+	mu         sync.Mutex
+	dir        string
+	file       *os.File
+	segmentID  uint64
+	segments   map[uint64][2]uint64
+	nextLSN    uint64
+	flushedLSN uint64
+	txnLast    map[uint64]uint64
+	active     map[uint64]*walTxnState
+	maxTxnID   uint64
+}
+
+func newWALManager(dir string) (*walManager, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	records, segments, last, err := readWALRecords(dir)
+	if err != nil {
+		return nil, err
+	}
+	w := &walManager{
+		dir:        dir,
+		segments:   segments,
+		nextLSN:    last + 1,
+		flushedLSN: last,
+		txnLast:    make(map[uint64]uint64),
+		active:     make(map[uint64]*walTxnState),
+	}
+	for _, r := range records {
+		if r.TxnID == 0 {
+			continue
+		}
+		w.txnLast[r.TxnID] = r.LSN
+		if r.TxnID > w.maxTxnID {
+			w.maxTxnID = r.TxnID
+		}
+		if r.Type == walTypeTxnBegin {
+			w.active[r.TxnID] = &walTxnState{first: r.LSN, last: r.LSN}
+		} else if st := w.active[r.TxnID]; st != nil {
+			st.last = r.LSN
+		}
+		if r.Type == walTypeTxnCommit || r.Type == walTypeTxnEnd || r.Type == walTypeTxnAbort {
+			delete(w.active, r.TxnID)
+		}
+	}
+	if len(segments) == 0 {
+		id := uint64(1)
+		hdr := make([]byte, walSegHeaderSize)
+		putU32(hdr, 0, walSegMagic)
+		putU32(hdr, 4, walSegVersion)
+		putU64(hdr, 8, id)
+		putU64(hdr, 16, w.nextLSN)
+		if err := os.WriteFile(walSegmentPath(dir, id), hdr, 0o644); err != nil {
+			return nil, err
+		}
+		w.segmentID = id
+		w.segments[id] = [2]uint64{0, 0}
+	} else {
+		for id := range segments {
+			if id > w.segmentID {
+				w.segmentID = id
+			}
+		}
+	}
+	f, err := os.OpenFile(walSegmentPath(dir, w.segmentID), os.O_RDWR|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	w.file = f
+	return w, nil
+}
+
+func (w *walManager) append(typ uint8, txnID uint64, payload []byte) (uint64, error) {
+	return w.appendWithUndo(typ, txnID, 0, payload)
+}
+
+func (w *walManager) appendWithUndo(typ uint8, txnID, undoNext uint64, payload []byte) (uint64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var prev uint64
+	if txnID != 0 && undoNext == 0 {
+		prev = w.txnLast[txnID]
+	}
+	r := walRecord{
+		LSN:         w.nextLSN,
+		TxnID:       txnID,
+		PrevLSN:     prev,
+		UndoNextLSN: undoNext,
+		Type:        typ,
+		Payload:     payload,
+	}
+	b := walRecordBytes(r)
+	st, err := w.file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if st.Size()+int64(len(b)) > walMaxSegmentSize {
+		if err := w.rollSegmentLocked(); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := w.file.Write(b); err != nil {
+		return 0, err
+	}
+	if err := w.file.Sync(); err != nil {
+		return 0, err
+	}
+	w.updateStateLocked(r)
+	w.flushedLSN = r.LSN
+	w.nextLSN++
+	rng := w.segments[w.segmentID]
+	if rng[0] == 0 {
+		rng[0] = r.LSN
+	}
+	rng[1] = r.LSN
+	w.segments[w.segmentID] = rng
+	return r.LSN, nil
+}
+
+func (w *walManager) updateStateLocked(r walRecord) {
+	if r.TxnID == 0 {
+		return
+	}
+	w.txnLast[r.TxnID] = r.LSN
+	if r.TxnID > w.maxTxnID {
+		w.maxTxnID = r.TxnID
+	}
+	if r.Type == walTypeTxnBegin {
+		w.active[r.TxnID] = &walTxnState{first: r.LSN, last: r.LSN}
+	} else if st := w.active[r.TxnID]; st != nil {
+		st.last = r.LSN
+	}
+	if r.Type == walTypeTxnCommit || r.Type == walTypeTxnAbort || r.Type == walTypeTxnEnd {
+		delete(w.active, r.TxnID)
+	}
+}
+
+func (w *walManager) rollSegmentLocked() error {
+	if err := w.file.Sync(); err != nil {
+		return err
+	}
+	if err := w.file.Close(); err != nil {
+		return err
+	}
+	w.segmentID++
+	id := w.segmentID
+	hdr := make([]byte, walSegHeaderSize)
+	putU32(hdr, 0, walSegMagic)
+	putU32(hdr, 4, walSegVersion)
+	putU64(hdr, 8, id)
+	putU64(hdr, 16, w.nextLSN)
+	if err := os.WriteFile(walSegmentPath(w.dir, id), hdr, 0o644); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(walSegmentPath(w.dir, id), os.O_RDWR|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	w.file = f
+	w.segments[id] = [2]uint64{0, 0}
+	return nil
+}
+
+func (w *walManager) flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	return w.file.Sync()
+}
+
+func (w *walManager) close() error {
+	if err := w.flush(); err != nil {
+		_ = w.file.Close()
+		return err
+	}
+	return w.file.Close()
+}
+
+func (w *walManager) appendCheckpointEnd(st checkpointState) (uint64, error) {
+	return w.append(walTypeCheckpointEnd, 0, marshalCheckpointState(st))
+}
+
+func (w *walManager) maxTransactionID() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.maxTxnID
+}
+
+func (w *walManager) activeTransactions() []checkpointTxn {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]checkpointTxn, 0, len(w.active))
+	for id, st := range w.active {
+		out = append(out, checkpointTxn{ID: id, First: st.first, Last: st.last})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (w *walManager) truncateBefore(firstRequired uint64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.file.Sync(); err != nil {
+		return err
+	}
+	for id, rng := range w.segments {
+		if id == w.segmentID || (rng[1] != 0 && rng[1] >= firstRequired) {
+			continue
+		}
+		if err := os.Remove(walSegmentPath(w.dir, id)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		delete(w.segments, id)
+	}
+	return nil
+}
+
+type checkpointTxn struct {
+	ID    uint64
+	First uint64
+	Last  uint64
+}
+
+type checkpointDirty struct {
+	PageID uint64
+	RecLSN uint64
+}
+
+type checkpointState struct {
+	MaxTxnID uint64
+	Txns     []checkpointTxn
+	Dirty    []checkpointDirty
+}
+
+func marshalCheckpointState(st checkpointState) []byte {
+	txns := append([]checkpointTxn(nil), st.Txns...)
+	sort.Slice(txns, func(i, j int) bool { return txns[i].ID < txns[j].ID })
+	dirty := append([]checkpointDirty(nil), st.Dirty...)
+	sort.Slice(dirty, func(i, j int) bool { return dirty[i].PageID < dirty[j].PageID })
+	b := make([]byte, 0, walCheckpointStateHeaderSize+len(txns)*24+len(dirty)*16)
+	b = binary.LittleEndian.AppendUint64(b, walCheckpointStateMagic)
+	b = binary.LittleEndian.AppendUint32(b, walCheckpointStateVersion)
+	b = binary.LittleEndian.AppendUint64(b, st.MaxTxnID)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(txns)))
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(dirty)))
+	for _, t := range txns {
+		b = binary.LittleEndian.AppendUint64(b, t.ID)
+		b = binary.LittleEndian.AppendUint64(b, t.First)
+		b = binary.LittleEndian.AppendUint64(b, t.Last)
+	}
+	for _, p := range dirty {
+		b = binary.LittleEndian.AppendUint64(b, p.PageID)
+		b = binary.LittleEndian.AppendUint64(b, p.RecLSN)
+	}
+	return b
+}
+
+func parseCheckpointState(b []byte) (checkpointState, error) {
+	var st checkpointState
+	if len(b) < walCheckpointStateHeaderSize {
+		return st, fmt.Errorf("checkpoint state too short")
+	}
+	if got := binary.LittleEndian.Uint64(b[0:8]); got != walCheckpointStateMagic {
+		return st, fmt.Errorf("bad checkpoint state magic 0x%016x", got)
+	}
+	if got := binary.LittleEndian.Uint32(b[8:12]); got != walCheckpointStateVersion {
+		return st, fmt.Errorf("unsupported checkpoint state version %d", got)
+	}
+	st.MaxTxnID = binary.LittleEndian.Uint64(b[12:20])
+	nTxn := int(binary.LittleEndian.Uint32(b[20:24]))
+	nDirty := int(binary.LittleEndian.Uint32(b[24:28]))
+	want := walCheckpointStateHeaderSize + nTxn*24 + nDirty*16
+	if len(b) != want {
+		return st, fmt.Errorf("checkpoint state size mismatch: got %d want %d", len(b), want)
+	}
+	off := walCheckpointStateHeaderSize
+	for i := 0; i < nTxn; i++ {
+		t := checkpointTxn{
+			ID:    binary.LittleEndian.Uint64(b[off : off+8]),
+			First: binary.LittleEndian.Uint64(b[off+8 : off+16]),
+			Last:  binary.LittleEndian.Uint64(b[off+16 : off+24]),
+		}
+		if t.ID == 0 || t.First == 0 || t.Last < t.First {
+			return st, fmt.Errorf("invalid checkpoint transaction entry")
+		}
+		st.Txns = append(st.Txns, t)
+		off += 24
+	}
+	for i := 0; i < nDirty; i++ {
+		p := checkpointDirty{
+			PageID: binary.LittleEndian.Uint64(b[off : off+8]),
+			RecLSN: binary.LittleEndian.Uint64(b[off+8 : off+16]),
+		}
+		if p.RecLSN == 0 {
+			return st, fmt.Errorf("invalid checkpoint dirty page entry")
+		}
+		st.Dirty = append(st.Dirty, p)
+		off += 16
+	}
+	return st, nil
+}
+
+type pageImage struct {
+	PageID   uint64
+	PageSize uint32
+	Before   []byte
+	After    []byte
+}
+
+func parsePageImage(r walRecord) (pageImage, error) {
+	var img pageImage
+	if len(r.Payload) < 12 {
+		return img, fmt.Errorf("page-write payload too short")
+	}
+	img.PageID = binary.LittleEndian.Uint64(r.Payload[0:8])
+	img.PageSize = binary.LittleEndian.Uint32(r.Payload[8:12])
+	if img.PageSize == 0 || len(r.Payload) != 12+int(img.PageSize)*2 {
+		return img, fmt.Errorf("page-write payload size mismatch")
+	}
+	img.Before = r.Payload[12 : 12+int(img.PageSize)]
+	img.After = r.Payload[12+int(img.PageSize):]
+	return img, nil
+}
+
+func makePageImagePayload(id uint64, before, after []byte) []byte {
+	b := make([]byte, 0, 12+len(before)+len(after))
+	b = binary.LittleEndian.AppendUint64(b, id)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(before)))
+	b = append(b, before...)
+	b = append(b, after...)
+	return b
+}
+
+type masterRecord struct {
+	CheckpointLSN uint64
+	Timestamp     uint64
+	Legacy        bool
+}
+
+func readMasterRecord(path string) (*masterRecord, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(b) == 16 {
+		lsn := binary.LittleEndian.Uint64(b[0:8])
+		if lsn == 0 {
+			return nil, fmt.Errorf("invalid legacy master record")
+		}
+		return &masterRecord{CheckpointLSN: lsn, Timestamp: binary.LittleEndian.Uint64(b[8:16]), Legacy: true}, nil
+	}
+	if len(b) != 32 || string(b[0:8]) != "NEMOMCP1" {
+		return nil, fmt.Errorf("invalid master record")
+	}
+	if got := binary.LittleEndian.Uint32(b[8:12]); got != 1 {
+		return nil, fmt.Errorf("unsupported master record version %d", got)
+	}
+	if got := binary.LittleEndian.Uint32(b[28:32]); got != calculateChecksum(b[:28]) {
+		return nil, fmt.Errorf("master record checksum mismatch")
+	}
+	lsn := binary.LittleEndian.Uint64(b[12:20])
+	if lsn == 0 {
+		return nil, fmt.Errorf("invalid master checkpoint LSN")
+	}
+	return &masterRecord{CheckpointLSN: lsn, Timestamp: binary.LittleEndian.Uint64(b[20:28])}, nil
+}
+
+func writeMasterRecord(path string, lsn uint64) error {
+	b := make([]byte, 0, 32)
+	b = append(b, []byte("NEMOMCP1")...)
+	b = binary.LittleEndian.AppendUint32(b, 1)
+	b = binary.LittleEndian.AppendUint64(b, lsn)
+	b = binary.LittleEndian.AppendUint64(b, uint64(time.Now().UnixNano()))
+	b = binary.LittleEndian.AppendUint32(b, calculateChecksum(b))
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+type recoveryTxn struct {
+	first     uint64
+	last      uint64
+	committed bool
+	ended     bool
+}
+
+func checkpointStateAt(records []walRecord, lsn uint64) (checkpointState, error) {
+	var st checkpointState
+	found := false
+	for _, r := range records {
+		if r.LSN < lsn {
+			continue
+		}
+		if !found {
+			if r.LSN != lsn || r.Type != walTypeCheckpointBegin {
+				return st, fmt.Errorf("master checkpoint LSN %d is not a begin record", lsn)
+			}
+			found = true
+			continue
+		}
+		if r.Type == walTypeCheckpointEnd {
+			return parseCheckpointState(r.Payload)
+		}
+	}
+	return st, fmt.Errorf("checkpoint end record missing for LSN %d", lsn)
+}
+
+func recoverWAL(w *walManager, pf *PagedFile) error {
+	records, _, _, err := readWALRecords(w.dir)
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		return pf.reloadHeader()
+	}
+	byLSN := make(map[uint64]walRecord, len(records))
+	for _, r := range records {
+		byLSN[r.LSN] = r
+	}
+
+	txns := make(map[uint64]*recoveryTxn)
+	dirty := make(map[uint64]uint64)
+	var analysisStart, redoStart uint64
+	master, err := readMasterRecord(filepath.Join(filepath.Dir(w.dir), "master.nm"))
+	if err != nil {
+		return err
+	}
+	if master != nil && !master.Legacy {
+		st, err := checkpointStateAt(records, master.CheckpointLSN)
+		if err != nil {
+			return err
+		}
+		analysisStart = master.CheckpointLSN
+		redoStart = master.CheckpointLSN
+		for _, t := range st.Txns {
+			txns[t.ID] = &recoveryTxn{first: t.First, last: t.Last}
+		}
+		for _, p := range st.Dirty {
+			dirty[p.PageID] = p.RecLSN
+			if redoStart == master.CheckpointLSN || p.RecLSN < redoStart {
+				redoStart = p.RecLSN
+			}
+		}
+	}
+
+	for _, r := range records {
+		if r.LSN < analysisStart {
+			continue
+		}
+		if r.Type == walTypeCheckpointEnd {
+			st, err := parseCheckpointState(r.Payload)
+			if err != nil {
+				return err
+			}
+			txns = make(map[uint64]*recoveryTxn, len(st.Txns))
+			for _, t := range st.Txns {
+				txns[t.ID] = &recoveryTxn{first: t.First, last: t.Last}
+			}
+			dirty = make(map[uint64]uint64, len(st.Dirty))
+			for _, p := range st.Dirty {
+				dirty[p.PageID] = p.RecLSN
+			}
+			continue
+		}
+		if r.TxnID != 0 {
+			st := txns[r.TxnID]
+			if st == nil {
+				st = &recoveryTxn{}
+				txns[r.TxnID] = st
+			}
+			if st.first == 0 || r.Type == walTypeTxnBegin {
+				st.first = r.LSN
+			}
+			st.last = r.LSN
+			switch r.Type {
+			case walTypeTxnCommit:
+				st.committed = true
+			case walTypeTxnAbort:
+				st.committed = false
+			case walTypeTxnEnd:
+				st.ended = true
+			}
+		}
+		if r.Type == walTypePageWrite || r.Type == walTypeCLR {
+			img, err := parsePageImage(r)
+			if err != nil {
+				return err
+			}
+			if prev, ok := dirty[img.PageID]; !ok || r.LSN < prev {
+				dirty[img.PageID] = r.LSN
+			}
+		}
+	}
+
+	if redoStart == 0 {
+		redoStart = records[0].LSN
+	}
+	for _, r := range records {
+		if r.LSN < redoStart || (r.Type != walTypePageWrite && r.Type != walTypeCLR) {
+			continue
+		}
+		if err := redoPage(pf, r); err != nil {
+			return err
+		}
+	}
+
+	losers := make([]uint64, 0, len(txns))
+	for id, st := range txns {
+		if !st.committed && !st.ended && st.last != 0 {
+			losers = append(losers, id)
+		}
+	}
+	sort.Slice(losers, func(i, j int) bool { return losers[i] < losers[j] })
+	for _, id := range losers {
+		st := txns[id]
+		lsn := st.last
+		seen := make(map[uint64]bool)
+		for lsn != 0 {
+			if seen[lsn] {
+				return fmt.Errorf("WAL undo cycle at LSN %d", lsn)
+			}
+			seen[lsn] = true
+			r, ok := byLSN[lsn]
+			if !ok {
+				return fmt.Errorf("WAL undo record %d missing", lsn)
+			}
+			next := r.PrevLSN
+			switch r.Type {
+			case walTypePageWrite:
+				if err := undoPage(w, pf, r); err != nil {
+					return err
+				}
+			case walTypeCLR:
+				next = r.UndoNextLSN
+			}
+			lsn = next
+		}
+		if _, err := w.append(walTypeTxnAbort, id, nil); err != nil {
+			return err
+		}
+		if _, err := w.append(walTypeTxnEnd, id, nil); err != nil {
+			return err
+		}
+	}
+	if err := w.flush(); err != nil {
+		return err
+	}
+	return pf.reloadHeader()
+}
+
+func redoPage(pf *PagedFile, r walRecord) error {
+	img, err := parsePageImage(r)
+	if err != nil {
+		return err
+	}
+	if img.PageSize != pageSize {
+		return fmt.Errorf("page image size %d does not match page size", img.PageSize)
+	}
+	p := make(Page, pageSize)
+	copy(p, img.After)
+	if img.PageID != 0 {
+		h := p.header()
+		if h.LSN >= r.LSN {
+			return nil
+		}
+		h.LSN = r.LSN
+		h.Checksum = 0
+		p.setHeader(h)
+		h.Checksum = calculateChecksum(p)
+		p.setHeader(h)
+	}
+	return pf.writeRecoveryPage(img.PageID, p)
+}
+
+func undoPage(w *walManager, pf *PagedFile, r walRecord) error {
+	img, err := parsePageImage(r)
+	if err != nil {
+		return err
+	}
+	payload := makePageImagePayload(img.PageID, img.Before, img.Before)
+	lsn, err := w.appendWithUndo(walTypeCLR, r.TxnID, r.PrevLSN, payload)
+	if err != nil {
+		return err
+	}
+	if err := w.flush(); err != nil {
+		return err
+	}
+	return redoPage(pf, walRecord{LSN: lsn, TxnID: r.TxnID, Type: walTypeCLR, Payload: payload})
+}

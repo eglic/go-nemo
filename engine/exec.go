@@ -111,9 +111,6 @@ func (d *DB) insert(s *insertStmt, args []any, tx *Tx) (Result, error) {
 		flag = 0
 	}
 	idx := len(t.Rows)
-	if err := d.appendWAL(walRecord{Type: "insert", Table: t.Name, Row: row, Flag: flag}, tx == nil); err != nil {
-		return Result{}, err
-	}
 	t.Rows = append(t.Rows, row)
 	t.Flags = append(t.Flags, flag)
 	if tx != nil {

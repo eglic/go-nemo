@@ -143,7 +143,7 @@ func (r *binReader) value() (Value, error) {
 
 func (r *binReader) recordID() (RecordID, error) {
 	page, slot := r.u64(), r.u32()
-	if page == 0 || slot == 0xffffffff {
+	if !validPageID(page) || slot == 0xffffffff {
 		return RecordID{}, fmt.Errorf("invalid record identifier")
 	}
 	return RecordID{Page: page, Slot: slot}, nil

@@ -5,7 +5,7 @@
 1. Go 应用通过 `database/sql` 原生驱动接入；
 2. Python 应用通过 `ctypes` facade + Go `c-shared` 库复用 py-nemo API 形态与测试集。
 
-工程目标是按 C++ Nemo 的命名、架构、算法和磁盘布局对齐，最终以“数据库文件二进制兼容 + py-nemo 测试集跑通”为验收标准。当前已跑通 py-nemo 的 90 个 Python 测试；但尚未完成与 C++ 生成文件的双向 golden 验证，因此不能宣称存量 `.nm` 数据可安全迁移。
+工程目标是按 C++ Nemo 的命名、架构、算法和磁盘布局对齐，并以“数据库文件二进制兼容 + py-nemo 测试集跑通”为验收标准。当前已跑通 py-nemo 的 90 个 Python 测试，完成 WAL/ARIES 恢复链，并通过 C++ ↔ Go golden `.nm` 双向读取验证。
 
 ## 当前状态
 
@@ -15,8 +15,8 @@
 | Python `_nemo` 兼容层 | 可用，Go `c-shared` + `ctypes` 替代 PyBind11 |
 | py-nemo 测试集 | 90 passed / 0 failed / 0 skipped |
 | `.nm` 磁盘格式 | 8 KB 分页、128 字节数据库头、36 字节页头、CRC32C、slotted table page、NST1/NCAT1 元数据链已按 C++ 结构实现 |
-| WAL / checkpoint | WAL 段头校验、`master.nm` 写出；完整 ARIES 回放尚未验证 |
-| C++ 双向文件兼容 | **未验证**：需要 golden 文件差分测试 |
+| WAL / checkpoint | 完整 WAL 记录、页 before/after image、`master.nm`、ARIES analysis/redo/undo、CLR 与损坏 WAL 拒绝 |
+| C++ 双向文件兼容 | 已验证：C++ 生成的 `.nm` 可由 Go 读取，Go 生成的 `.nm` 可由 C++ 读取 |
 
 ## Go 快速开始
 
@@ -70,7 +70,7 @@ python tools/run_python_tests.py
 ```text
 <cwd>/.nemo/<name>/
     data.nm
-    wal/0000000000000000.wal
+    wal/0000000000000001.wal
     lock
     master.nm       # checkpoint 后生成
 ```
@@ -90,6 +90,7 @@ python tools/run_python_tests.py
 go test ./...
 go vet ./...
 go test -race ./...
+go build -buildmode=c-shared -o python/nemo/_nemo_native.so ./bindings/go
 python tools/run_python_tests.py
 ```
 
@@ -100,17 +101,16 @@ engine/     分页格式、类型系统、SQL 解析与执行、事务、WAL/che
 driver/     database/sql 驱动
 bindings/   Go c-shared C ABI
 python/     ctypes facade 与 py-nemo API 层
-tests/      从 py-nemo 移植的 Python 测试集
-tools/      最小 pytest 兼容 runner
+tests/      从 py-nemo 移植的 Python 测试集与 golden 数据库目录
+tools/      pytest 兼容 runner、C++/Go golden helper
 docs/       架构与兼容性边界
 ```
 
 ## 剩余工作
 
-1. 建立 C++ ↔ Go 的 golden `.nm` 文件双向读写测试。
-2. 补齐完整 WAL 记录与 ARIES 恢复链，而不仅是段头校验与 checkpoint 写出。
-3. 性能基线与 SIMD 聚合评估。
-4. 多进程共享锁从 best-effort 提升为强约束。
+1. 性能基线与 SIMD 聚合评估。
+2. 多进程共享锁从 best-effort 提升为强约束。
+3. 扩展差分 SQL/错误类型矩阵，覆盖更多类型与边界条件。
 
 ## 归属
 

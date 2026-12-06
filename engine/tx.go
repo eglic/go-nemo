@@ -30,6 +30,9 @@ func (d *DB) Begin() (*Tx, error) {
 	d.nextTx++
 	id := d.nextTx
 	d.mu.Unlock()
+	if _, err := d.wal.append(walTypeTxnBegin, id, nil); err != nil {
+		return nil, err
+	}
 	return &Tx{
 		db:         d,
 		id:         id,
@@ -117,7 +120,7 @@ func (t *Tx) RollbackTo(name string) error {
 	if len(refs) > 0 {
 		t.db.mark(refs, flagDeleted)
 	}
-	return t.db.Flush()
+	return t.db.flushInTxn(t.id)
 }
 
 // Release forgets a savepoint without changing the pending-row set.
@@ -162,11 +165,14 @@ func (t *Tx) Commit() error {
 	t.mu.Unlock()
 
 	refs := t.collectRefs()
-	if err := t.db.appendWAL(walRecord{Type: "commit", TxID: t.id, Refs: refs}, true); err != nil {
+	t.db.mark(refs, flagCommitted)
+	if err := t.db.flushInTxn(t.id); err != nil {
 		return err
 	}
-	t.db.mark(refs, flagCommitted)
-	return t.db.Flush()
+	if _, err := t.db.wal.append(walTypeTxnCommit, t.id, nil); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Rollback hides the transaction's rows permanently.
@@ -180,9 +186,12 @@ func (t *Tx) Rollback() error {
 	t.mu.Unlock()
 
 	refs := t.collectRefs()
-	if err := t.db.appendWAL(walRecord{Type: "rollback", TxID: t.id, Refs: refs}, true); err != nil {
+	t.db.mark(refs, flagDeleted)
+	if _, err := t.db.wal.append(walTypeTxnAbort, t.id, nil); err != nil {
 		return err
 	}
-	t.db.mark(refs, flagDeleted)
-	return t.db.Flush()
+	if _, err := t.db.wal.append(walTypeTxnEnd, t.id, nil); err != nil {
+		return err
+	}
+	return nil
 }

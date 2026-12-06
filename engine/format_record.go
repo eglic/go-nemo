@@ -9,10 +9,21 @@ import (
 )
 
 const (
-	recordHeaderSize   = 40
-	slotSize           = 12
-	tablePageHdrSize   = 32
-	tablePageDataStart = pageHeaderSize + tablePageHdrSize // 68
+	recordHeaderSize = 40
+	slotSize         = 12
+	tablePageHdrSize = 32
+
+	// nemo::storage::PageHeader::SIZE is 36, but C++ TablePage does all of its
+	// slotted-page pointer arithmetic with sizeof(PageHeader), which is 40 on
+	// the supported LP64 build. Its page_data origin is therefore four bytes
+	// before the serialized page. Golden .nm files use that shifted coordinate
+	// system for slot offsets and the upper bound.
+	cppPageHeaderStructSize = 40
+	tablePageCoordShift     = cppPageHeaderStructSize - pageHeaderSize // 4
+
+	// Actual byte offsets in the serialized page.
+	tablePageDataStart = pageHeaderSize + tablePageHdrSize          // 68
+	tablePageLowerInit = cppPageHeaderStructSize + tablePageHdrSize // 72
 
 	recordFlagDeleted                   = 1 << 0
 	recordFlagHasNulls                  = 1 << 1
@@ -258,11 +269,11 @@ func (tp TablePage) setLive(n uint32)      { putU32(tp, 64, n) }
 
 func (tp TablePage) init() {
 	asTablePage(tp.page())
-	tp.setNext(0)
-	tp.setPrev(0)
+	tp.setNext(invalidPageID)
+	tp.setPrev(invalidPageID)
 	tp.setSlotCount(0)
-	tp.setLower(tablePageDataStart)
-	tp.setUpper(uint32(len(tp)))
+	tp.setLower(tablePageLowerInit)
+	tp.setUpper(uint32(len(tp)) + tablePageCoordShift)
 	tp.setLive(0)
 }
 
@@ -298,7 +309,8 @@ func (tp TablePage) insert(b []byte) (RecordID, error) {
 	}
 	upper := tp.upper() - uint32(len(b))
 	tp.setUpper(upper)
-	copy(tp[upper:], b)
+	actual := int(upper) - tablePageCoordShift
+	copy(tp[actual:actual+len(b)], b)
 	base := tp.slotBase(target)
 	putU32(tp, base, upper)
 	putU32(tp, base+4, uint32(len(b)))
@@ -319,10 +331,14 @@ func (tp TablePage) get(id RecordID) ([]byte, error) {
 		return nil, fmt.Errorf("slot is not live")
 	}
 	off, length := getU32(tp, base), getU32(tp, base+4)
-	if int(off)+int(length) > len(tp) {
+	if off < tablePageCoordShift {
 		return nil, fmt.Errorf("corrupt slot offset")
 	}
-	return tp[off : off+length], nil
+	actual := int(off) - tablePageCoordShift
+	if actual+int(length) > len(tp) {
+		return nil, fmt.Errorf("corrupt slot offset")
+	}
+	return tp[actual : actual+int(length)], nil
 }
 
 func (tp TablePage) erase(id RecordID) error {
@@ -348,13 +364,16 @@ func (tp TablePage) compact() {
 		}
 	}
 	sort.Slice(live, func(i, j int) bool { return live[i].off > live[j].off })
-	cursor := uint32(len(tp))
+	cursor := uint32(len(tp)) + tablePageCoordShift
 	for _, r := range live {
 		base := tp.slotBase(r.id)
 		n := getU32(tp, base+4)
 		cursor -= n
-		if getU32(tp, base) != cursor {
-			copy(tp[cursor:cursor+n], tp[getU32(tp, base):getU32(tp, base)+n])
+		oldOff := getU32(tp, base)
+		if oldOff != cursor {
+			dst := int(cursor) - tablePageCoordShift
+			src := int(oldOff) - tablePageCoordShift
+			copy(tp[dst:dst+int(n)], tp[src:src+int(n)])
 			putU32(tp, base, cursor)
 		}
 	}
@@ -376,7 +395,7 @@ func (pf *PagedFile) chainPages(root uint64, magic [4]byte) ([]Page, error) {
 	}
 	pages := make([]Page, 0, 4)
 	seen := map[uint64]bool{}
-	for id := root; id != 0; {
+	for id := root; validPageID(id); {
 		if id == 0 || seen[id] {
 			return nil, fmt.Errorf("cyclic page chain at %d", id)
 		}
@@ -457,7 +476,7 @@ func writeChainBytes(pf *PagedFile, root uint64, magic [4]byte, data []byte) ([]
 		}
 		copy(payload[:4], magic[:])
 		putU32(payload, 4, uint32(chunk))
-		next := uint64(0)
+		next := invalidPageID
 		if i+1 < needed {
 			next = pages[i+1].header().PageID
 		}
