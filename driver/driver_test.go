@@ -1,0 +1,85 @@
+package nssnemo
+
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+)
+
+func TestDatabaseSQLDriver(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "db")
+	db, err := sql.Open("nss-nemo", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if err := db.Ping(); err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	if _, err := db.Exec("CREATE TABLE t (id INT, name TEXT, score DOUBLE, ok BOOL)"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO t VALUES (?, ?, ?, ?)", 1, "alice", 9.5, true); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	var id int64
+	var name string
+	var score float64
+	var ok bool
+	if err := db.QueryRow("SELECT id, name, score, ok FROM t WHERE id = ?", 1).Scan(&id, &name, &score, &ok); err != nil {
+		t.Fatalf("query row: %v", err)
+	}
+	if id != 1 || name != "alice" || score != 9.5 || !ok {
+		t.Fatalf("unexpected row: id=%d name=%q score=%v ok=%v", id, name, score, ok)
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if _, err := tx.Exec("INSERT INTO t VALUES (?, ?, ?, ?)", 2, "bob", 1.0, false); err != nil {
+		t.Fatalf("tx insert: %v", err)
+	}
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("uncommitted row visible outside tx: %d", n)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("rolled back row visible: %d", n)
+	}
+
+	if _, err := db.Exec("INSERT INTO t (name, id) VALUES (?, ?)", "carol", 3); err != nil {
+		t.Fatalf("named insert: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := sql.Open("nss-nemo", dsn)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	if n := countRows(t, reopened); n != 2 {
+		t.Fatalf("persistence mismatch after reopen: %d", n)
+	}
+}
+
+func countRows(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	rows, err := db.Query("SELECT id FROM t")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	return n
+}

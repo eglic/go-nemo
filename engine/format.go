@@ -1,0 +1,331 @@
+package engine
+
+// Binary-format primitives mirroring nemo::storage.
+//
+// Layout facts taken from the C++ implementation:
+//   - all multi-byte integers are little endian
+//   - page size is 8192 bytes (core::DEFAULT_PAGE_SIZE)
+//   - page 0 is a 128-byte DatabaseHeader, not a regular PageHeader
+//   - checksums are CRC32C (Castagnoli) with the checksum field zeroed
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"time"
+)
+
+const (
+	pageSize       = 8192
+	pageHeaderSize = 36
+	dbHeaderSize   = 128
+)
+
+var magicBytes = [8]byte{'N', 'E', 'M', 'O', 'D', 'B', 0, 0}
+
+func putU16(b []byte, off int, v uint16) { binary.LittleEndian.PutUint16(b[off:], v) }
+func putU32(b []byte, off int, v uint32) { binary.LittleEndian.PutUint32(b[off:], v) }
+func putU64(b []byte, off int, v uint64) { binary.LittleEndian.PutUint64(b[off:], v) }
+func getU16(b []byte, off int) uint16    { return binary.LittleEndian.Uint16(b[off:]) }
+func getU32(b []byte, off int) uint32    { return binary.LittleEndian.Uint32(b[off:]) }
+func getU64(b []byte, off int) uint64    { return binary.LittleEndian.Uint64(b[off:]) }
+
+var crc32cTable [256]uint32
+
+func init() {
+	for i := uint32(0); i < 256; i++ {
+		c := i
+		for j := 0; j < 8; j++ {
+			if c&1 != 0 {
+				c = 0x82f63b78 ^ (c >> 1)
+			} else {
+				c >>= 1
+			}
+		}
+		crc32cTable[i] = c
+	}
+}
+
+func calculateChecksum(data []byte) uint32 {
+	crc := uint32(0xffffffff)
+	for _, b := range data {
+		crc = crc32cTable[byte(crc^uint32(b))] ^ (crc >> 8)
+	}
+	return crc ^ 0xffffffff
+}
+
+// PageType mirrors nemo::storage::PageType.
+type PageType uint8
+
+const (
+	PageInvalid   PageType = 0
+	PageMetadata  PageType = 1
+	PageTable     PageType = 2
+	PageIndex     PageType = 3
+	PageFreeSpace PageType = 4
+	PageOverflow  PageType = 5
+	PageInternal  PageType = 6
+)
+
+// DatabaseHeader mirrors nemo::storage::DatabaseHeader (128 bytes).
+type DatabaseHeader struct {
+	Magic             [8]byte
+	FormatVersion     uint32
+	PageSize          uint32
+	DatabaseID        [16]byte
+	CreationTimestamp uint64
+	CatalogRootPage   uint64
+	MetadataRootPage  uint64
+	FreePageRoot      uint64
+	NextPageID        uint64
+	Flags             uint64
+	Checksum          uint32
+	CheckpointLSN     uint64
+}
+
+func newDatabaseHeader() DatabaseHeader {
+	h := DatabaseHeader{
+		Magic:             magicBytes,
+		FormatVersion:     2,
+		PageSize:          pageSize,
+		CreationTimestamp: uint64(time.Now().Unix()),
+		NextPageID:        1,
+	}
+	_, _ = rand.Read(h.DatabaseID[:])
+	return h
+}
+
+func (h DatabaseHeader) serialize(b []byte) {
+	copy(b[0:8], h.Magic[:])
+	putU32(b, 8, h.FormatVersion)
+	putU32(b, 12, h.PageSize)
+	copy(b[16:32], h.DatabaseID[:])
+	putU64(b, 32, h.CreationTimestamp)
+	putU64(b, 40, h.CatalogRootPage)
+	putU64(b, 48, h.FreePageRoot)
+	putU64(b, 56, h.NextPageID)
+	putU64(b, 64, h.Flags)
+	putU32(b, 72, h.Checksum)
+	putU64(b, 76, h.CheckpointLSN)
+	putU64(b, 84, h.MetadataRootPage)
+}
+
+func (h *DatabaseHeader) deserialize(b []byte) error {
+	copy(h.Magic[:], b[0:8])
+	if h.Magic != magicBytes {
+		return fmt.Errorf("invalid database magic")
+	}
+	h.FormatVersion = getU32(b, 8)
+	h.PageSize = getU32(b, 12)
+	if h.FormatVersion != 1 && h.FormatVersion != 2 {
+		return fmt.Errorf("unsupported format version %d", h.FormatVersion)
+	}
+	if h.PageSize != pageSize {
+		return fmt.Errorf("page size mismatch: %d", h.PageSize)
+	}
+	copy(h.DatabaseID[:], b[16:32])
+	h.CreationTimestamp = getU64(b, 32)
+	h.CatalogRootPage = getU64(b, 40)
+	h.FreePageRoot = getU64(b, 48)
+	h.NextPageID = getU64(b, 56)
+	h.Flags = getU64(b, 64)
+	h.Checksum = getU32(b, 72)
+	h.CheckpointLSN = getU64(b, 76)
+	if len(b) >= 92 {
+		h.MetadataRootPage = getU64(b, 84)
+	}
+	if h.FormatVersion == 1 {
+		// C++ upgrades v1 in memory: metadata root was stored in catalog_root_page.
+		h.MetadataRootPage = h.CatalogRootPage
+		h.CatalogRootPage = 0
+		h.FormatVersion = 2
+	}
+	return nil
+}
+
+// PageHeader mirrors nemo::storage::PageHeader (36 bytes).
+type PageHeader struct {
+	PageID        uint64
+	PageType      PageType
+	Flags         uint8
+	HeaderVersion uint16
+	LSN           uint64
+	Generation    uint64
+	PayloadSize   uint32
+	Checksum      uint32
+}
+
+func (h PageHeader) serialize(b []byte) {
+	putU64(b, 0, h.PageID)
+	b[8] = byte(h.PageType)
+	b[9] = h.Flags
+	putU16(b, 10, h.HeaderVersion)
+	putU64(b, 12, h.LSN)
+	putU64(b, 20, h.Generation)
+	putU32(b, 28, h.PayloadSize)
+	putU32(b, 32, h.Checksum)
+}
+
+func (h *PageHeader) deserialize(b []byte) {
+	h.PageID = getU64(b, 0)
+	h.PageType = PageType(b[8])
+	h.Flags = b[9]
+	h.HeaderVersion = getU16(b, 10)
+	h.LSN = getU64(b, 12)
+	h.Generation = getU64(b, 20)
+	h.PayloadSize = getU32(b, 28)
+	h.Checksum = getU32(b, 32)
+}
+
+// Page is one 8192-byte disk page.
+type Page []byte
+
+func newPage(id uint64) Page {
+	p := make(Page, pageSize)
+	var h PageHeader
+	h.PageID = id
+	h.PageType = PageInvalid
+	h.serialize(p)
+	return p
+}
+
+func (p Page) header() PageHeader {
+	var h PageHeader
+	h.deserialize(p)
+	return h
+}
+
+func (p Page) setHeader(h PageHeader) {
+	h.serialize(p)
+}
+
+func (p Page) payload() []byte { return p[pageHeaderSize:] }
+
+func (p Page) seal() {
+	h := p.header()
+	h.Checksum = 0
+	p.setHeader(h)
+	h.Checksum = calculateChecksum(p)
+	p.setHeader(h)
+}
+
+// PagedFile owns data.nm. Pages are read/written by absolute page number.
+type PagedFile struct {
+	path   string
+	file   *os.File
+	header DatabaseHeader
+}
+
+func createPagedFile(path string) (*PagedFile, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	pf := &PagedFile{path: path, file: f, header: newDatabaseHeader()}
+	page0 := make(Page, pageSize)
+	pf.header.Checksum = 0
+	pf.header.serialize(page0)
+	pf.header.Checksum = calculateChecksum(page0[:dbHeaderSize])
+	pf.header.serialize(page0)
+	if err := pf.writePage(0, page0); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return pf, nil
+}
+
+func openPagedFile(path string) (*PagedFile, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size()%pageSize != 0 {
+		return nil, fmt.Errorf("database file size is not page aligned")
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	pf := &PagedFile{path: path, file: f}
+	page0, err := pf.readPage(0)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := pf.header.deserialize(page0); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	stored := pf.header.Checksum
+	pf.header.Checksum = 0
+	pf.header.serialize(page0)
+	actual := calculateChecksum(page0[:dbHeaderSize])
+	if stored != actual {
+		_ = f.Close()
+		return nil, fmt.Errorf("database header checksum mismatch")
+	}
+	pf.header.Checksum = stored
+	return pf, nil
+}
+
+func (pf *PagedFile) readPage(id uint64) (Page, error) {
+	p := make(Page, pageSize)
+	if _, err := pf.file.ReadAt(p, int64(id)*pageSize); err != nil {
+		return nil, err
+	}
+	if id != 0 {
+		h := p.header()
+		stored := h.Checksum
+		h.Checksum = 0
+		p.setHeader(h)
+		actual := calculateChecksum(p)
+		if stored != actual {
+			return nil, fmt.Errorf("page %d checksum mismatch", id)
+		}
+		h.Checksum = stored
+		p.setHeader(h)
+	}
+	return p, nil
+}
+
+func (pf *PagedFile) writePage(id uint64, p Page) error {
+	if id != 0 {
+		p.seal()
+	}
+	_, err := pf.file.WriteAt(p, int64(id)*pageSize)
+	return err
+}
+
+func (pf *PagedFile) allocatePage() (uint64, Page, error) {
+	id := pf.header.NextPageID
+	pf.header.NextPageID++
+	p := newPage(id)
+	if err := pf.writePage(id, p); err != nil {
+		return 0, nil, err
+	}
+	return id, p, nil
+}
+
+func (pf *PagedFile) flushHeader() error {
+	page0, err := pf.readPage(0)
+	if err != nil {
+		return err
+	}
+	pf.header.Checksum = 0
+	pf.header.serialize(page0)
+	pf.header.Checksum = calculateChecksum(page0[:dbHeaderSize])
+	pf.header.serialize(page0)
+	if _, err := pf.file.WriteAt(page0, 0); err != nil {
+		return err
+	}
+	return pf.file.Sync()
+}
+
+func (pf *PagedFile) close() error {
+	if err := pf.flushHeader(); err != nil {
+		_ = pf.file.Close()
+		return err
+	}
+	return pf.file.Close()
+}

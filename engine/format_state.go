@@ -1,0 +1,504 @@
+package engine
+
+// NST1 / NCAT1 payload codecs mirroring nemo::api::state_storage and
+// nemo::catalog::CatalogSerializer.
+
+import (
+	"encoding/binary"
+	"fmt"
+	"sort"
+)
+
+var (
+	stateMagic       = [8]byte{'N', 'E', 'M', 'O', 'S', 'T', 'A', '1'}
+	pageStateMagic   = [4]byte{'N', 'S', 'T', '1'}
+	catalogMagic     = [8]byte{'N', 'E', 'M', 'O', 'C', 'A', 'T', '1'}
+	pageCatalogMagic = [4]byte{'N', 'C', 'A', 'T'}
+)
+
+const (
+	stateFormatVersion = 2
+	catalogVersion     = 1
+)
+
+// binWriter mirrors state_storage::Writer.
+type binWriter struct{ b []byte }
+
+func (w *binWriter) u8(v uint8)   { w.b = append(w.b, v) }
+func (w *binWriter) u16(v uint16) { w.b = binary.LittleEndian.AppendUint16(w.b, v) }
+func (w *binWriter) u32(v uint32) { w.b = binary.LittleEndian.AppendUint32(w.b, v) }
+func (w *binWriter) u64(v uint64) { w.b = binary.LittleEndian.AppendUint64(w.b, v) }
+func (w *binWriter) i64(v int64)  { w.u64(uint64(v)) }
+func (w *binWriter) raw(b []byte) { w.b = append(w.b, b...) }
+
+func (w *binWriter) str(s string) {
+	w.u32(uint32(len(s)))
+	w.raw([]byte(s))
+}
+
+func (w *binWriter) value(v Value) error {
+	w.u16(uint16(v.Kind))
+	if v.IsNull() {
+		w.u8(1)
+		w.u32(0)
+		return nil
+	}
+	b, err := serializeValue(v)
+	if err != nil {
+		return err
+	}
+	w.u8(0)
+	w.u32(uint32(len(b)))
+	w.raw(b)
+	return nil
+}
+
+func (w *binWriter) recordID(id RecordID) {
+	w.u64(id.Page)
+	w.u32(id.Slot)
+}
+
+// binReader mirrors state_storage::Reader.
+type binReader struct {
+	b   []byte
+	off int
+}
+
+func (r *binReader) need(n int) error {
+	if n < 0 || r.off+n > len(r.b) {
+		return fmt.Errorf("truncated binary payload")
+	}
+	return nil
+}
+
+func (r *binReader) u8() uint8 {
+	if r.need(1) != nil {
+		return 0
+	}
+	v := r.b[r.off]
+	r.off++
+	return v
+}
+
+func (r *binReader) u16() uint16 {
+	if r.need(2) != nil {
+		return 0
+	}
+	v := binary.LittleEndian.Uint16(r.b[r.off:])
+	r.off += 2
+	return v
+}
+
+func (r *binReader) u32() uint32 {
+	if r.need(4) != nil {
+		return 0
+	}
+	v := binary.LittleEndian.Uint32(r.b[r.off:])
+	r.off += 4
+	return v
+}
+
+func (r *binReader) u64() uint64 {
+	if r.need(8) != nil {
+		return 0
+	}
+	v := binary.LittleEndian.Uint64(r.b[r.off:])
+	r.off += 8
+	return v
+}
+
+func (r *binReader) i64() int64  { return int64(r.u64()) }
+func (r *binReader) empty() bool { return r.off == len(r.b) }
+
+func (r *binReader) str() (string, error) {
+	n := r.u32()
+	if err := r.need(int(n)); err != nil {
+		return "", err
+	}
+	s := string(r.b[r.off : r.off+int(n)])
+	r.off += int(n)
+	return s, nil
+}
+
+func (r *binReader) value() (Value, error) {
+	t := Type(r.u16())
+	nullMarker := r.u8()
+	n := r.u32()
+	if err := r.need(int(n)); err != nil {
+		return NullValue(), err
+	}
+	payload := r.b[r.off : r.off+int(n)]
+	r.off += int(n)
+	if nullMarker > 1 || t >= TypeInvalid {
+		return NullValue(), fmt.Errorf("invalid state value header")
+	}
+	if nullMarker != 0 {
+		if n != 0 {
+			return NullValue(), fmt.Errorf("null state value has payload")
+		}
+		return TypedNull(t), nil
+	}
+	return deserializeValue(payload, t)
+}
+
+func (r *binReader) recordID() (RecordID, error) {
+	page, slot := r.u64(), r.u32()
+	if page == 0 || slot == 0xffffffff {
+		return RecordID{}, fmt.Errorf("invalid record identifier")
+	}
+	return RecordID{Page: page, Slot: slot}, nil
+}
+
+// Sequence mirrors nemo::api::Sequence.
+type Sequence struct {
+	Name        string
+	CurrentVal  int64
+	StartWith   int64
+	IncrementBy int64
+	MinVal      int64
+	MaxVal      int64
+	IsCycle     bool
+	IsCalled    bool
+}
+
+// IndexMeta mirrors nemo::api::InMemoryIndex metadata.
+type IndexMeta struct {
+	Name   string
+	Table  string
+	Column string
+	Unique bool
+}
+
+// serializeStatePayload writes the NST1 payload (FORMAT_VERSION = 2).
+func serializeStatePayload(d *DB) ([]byte, error) {
+	w := &binWriter{}
+	w.raw(stateMagic[:])
+	w.u32(stateFormatVersion)
+
+	seqNames := sortedKeys(d.sequences)
+	w.u32(uint32(len(seqNames)))
+	for _, name := range seqNames {
+		s := d.sequences[name]
+		w.str(s.Name)
+		w.i64(s.CurrentVal)
+		w.i64(s.StartWith)
+		w.i64(s.IncrementBy)
+		w.i64(s.MinVal)
+		w.i64(s.MaxVal)
+		if s.IsCycle {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
+		if s.IsCalled {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
+	}
+
+	viewNames := sortedKeys(d.views)
+	w.u32(uint32(len(viewNames)))
+	for _, name := range viewNames {
+		w.str(name)
+		w.str(d.views[name])
+	}
+
+	tableNames := sortedKeys(d.tables)
+	w.u32(uint32(len(tableNames)))
+	for _, name := range tableNames {
+		t := d.tables[name]
+		t.mu.RLock()
+		w.str(t.Name)
+		w.u64(t.AutoColIdx)
+		w.str(t.AutoSeqName)
+		w.u32(uint32(len(t.Cols)))
+		for _, c := range t.Cols {
+			w.str(c.Name)
+			w.u32(uint32(c.Type))
+			if c.Nullable {
+				w.u8(1)
+			} else {
+				w.u8(0)
+			}
+			w.str(c.Name)
+			if c.AutoIncrement {
+				w.u8(1)
+			} else {
+				w.u8(0)
+			}
+			w.str(c.SequenceName)
+		}
+		w.u64(t.RootPage)
+		visible := 0
+		for i := range t.Rows {
+			if isRowVisible(t.Flags, i) {
+				visible++
+			}
+		}
+		w.u32(uint32(visible))
+		for i := range t.Rows {
+			if !isRowVisible(t.Flags, i) || i >= len(t.RecordIDs) {
+				continue
+			}
+			if !t.RecordIDs[i].valid() {
+				t.mu.RUnlock()
+				return nil, fmt.Errorf("invalid record id in table %s", t.Name)
+			}
+			w.recordID(t.RecordIDs[i])
+		}
+		t.mu.RUnlock()
+	}
+
+	indexNames := sortedKeys(d.indexes)
+	w.u32(uint32(len(indexNames)))
+	for _, name := range indexNames {
+		idx := d.indexes[name]
+		w.str(idx.Name)
+		w.str(idx.Table)
+		w.str(idx.Column)
+		if idx.Unique {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
+	}
+	return w.b, nil
+}
+
+// deserializeStatePayload loads the NST1 payload. Rows still need to be read
+// from their record identifiers by the caller.
+func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string, map[string]*Table, map[string]*IndexMeta, error) {
+	if len(b) < len(stateMagic) || string(b[:8]) != string(stateMagic[:]) {
+		return nil, nil, nil, nil, fmt.Errorf("invalid NEMOSTA1 magic")
+	}
+	r := &binReader{b: b[8:]}
+	version := r.u32()
+	if version != 1 && version != stateFormatVersion {
+		return nil, nil, nil, nil, fmt.Errorf("unsupported state version %d", version)
+	}
+	sequences := make(map[string]*Sequence)
+	n := r.u32()
+	for i := uint32(0); i < n; i++ {
+		s := &Sequence{}
+		var err error
+		if s.Name, err = r.str(); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		s.CurrentVal = r.i64()
+		s.StartWith = r.i64()
+		s.IncrementBy = r.i64()
+		s.MinVal = r.i64()
+		s.MaxVal = r.i64()
+		s.IsCycle = r.u8() != 0
+		s.IsCalled = r.u8() != 0
+		sequences[s.Name] = s
+	}
+
+	views := make(map[string]string)
+	n = r.u32()
+	for i := uint32(0); i < n; i++ {
+		name, err := r.str()
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		sql, err := r.str()
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		views[name] = sql
+	}
+
+	tables := make(map[string]*Table)
+	n = r.u32()
+	for i := uint32(0); i < n; i++ {
+		t := &Table{}
+		var err error
+		if t.Name, err = r.str(); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		t.AutoColIdx = r.u64()
+		if t.AutoSeqName, err = r.str(); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		cols := r.u32()
+		for c := uint32(0); c < cols; c++ {
+			col := Column{}
+			if col.Name, err = r.str(); err != nil {
+				return nil, nil, nil, nil, err
+			}
+			col.Type = Type(r.u32())
+			col.Nullable = r.u8() != 0
+			if _, err = r.str(); err != nil { // column.table
+				return nil, nil, nil, nil, err
+			}
+			col.AutoIncrement = r.u8() != 0
+			if col.SequenceName, err = r.str(); err != nil {
+				return nil, nil, nil, nil, err
+			}
+			t.Cols = append(t.Cols, col)
+		}
+		if version == 1 {
+			rows := r.u32()
+			for j := uint32(0); j < rows; j++ {
+				cols := r.u32()
+				row := make(Row, 0, cols)
+				for k := uint32(0); k < cols; k++ {
+					v, err := r.value()
+					if err != nil {
+						return nil, nil, nil, nil, err
+					}
+					row = append(row, v)
+				}
+				t.Rows = append(t.Rows, row)
+				t.Flags = append(t.Flags, flagCommitted)
+			}
+		} else {
+			t.RootPage = r.u64()
+			count := r.u32()
+			for j := uint32(0); j < count; j++ {
+				id, err := r.recordID()
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
+				t.RecordIDs = append(t.RecordIDs, id)
+			}
+			if (count == 0) != (t.RootPage == 0) {
+				return nil, nil, nil, nil, fmt.Errorf("inconsistent table page root")
+			}
+		}
+		tables[t.Name] = t
+	}
+
+	indexes := make(map[string]*IndexMeta)
+	n = r.u32()
+	for i := uint32(0); i < n; i++ {
+		idx := &IndexMeta{}
+		var err error
+		if idx.Name, err = r.str(); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		if idx.Table, err = r.str(); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		if idx.Column, err = r.str(); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		idx.Unique = r.u8() != 0
+		indexes[idx.Name] = idx
+	}
+	if !r.empty() {
+		return nil, nil, nil, nil, fmt.Errorf("trailing bytes in state payload")
+	}
+	return sequences, views, tables, indexes, nil
+}
+
+// Catalog serialization. The payload matches CatalogSerializer::save: IDs are
+// allocated in sorted table/column order starting at 1.
+func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*IndexMeta) ([]byte, error) {
+	w := &binWriter{}
+	w.raw(catalogMagic[:])
+	w.u32(catalogVersion)
+
+	names := sortedKeys(tables)
+	idxNames := sortedKeys(indexes)
+
+	nextTable := uint32(1)
+	for range names {
+		nextTable++
+	}
+	nextColumn := uint32(1)
+	for _, name := range names {
+		nextColumn += uint32(len(tables[name].Cols))
+	}
+	nextIndex := uint32(1)
+	for range idxNames {
+		nextIndex++
+	}
+	w.u32(2) // next_schema: main
+	w.u32(nextTable)
+	w.u32(nextColumn)
+	w.u32(nextIndex)
+	w.u32(1) // next_constraint
+
+	w.u32(1)
+	w.u32(1)
+	w.str("main")
+
+	w.u32(uint32(len(names)))
+	tableIDs := make(map[string]uint32, len(names))
+	columnIDs := make(map[string][]uint32, len(names))
+	for _, name := range names {
+		t := tables[name]
+		id := uint32(len(tableIDs) + 1)
+		w.u64(uint64(id))
+		w.u32(1)
+		w.str(name)
+		w.u32(0) // version
+		w.u64(t.RootPage)
+		w.u32(uint32(len(t.Cols)))
+		ids := make([]uint32, 0, len(t.Cols))
+		for i, c := range t.Cols {
+			colID := nextColumn
+			nextColumn++
+			ids = append(ids, colID)
+			w.u32(colID)
+			w.str(c.Name)
+			w.u32(uint32(c.Type))
+			w.u32(uint32(i))
+			if c.Nullable {
+				w.u8(1)
+			} else {
+				w.u8(0)
+			}
+			w.u8(0) // optional length
+			w.u8(0) // optional precision
+			w.u8(0) // optional scale
+			w.u8(0) // no default
+		}
+		tableIDs[name] = id
+		columnIDs[name] = ids
+	}
+
+	w.u32(uint32(len(idxNames)))
+	for i, name := range idxNames {
+		idx := indexes[name]
+		w.u64(uint64(i + 1))
+		w.u32(1)
+		w.u64(uint64(tableIDs[idx.Table]))
+		w.str(name)
+		colIdx := -1
+		if t, ok := tables[idx.Table]; ok {
+			for j, c := range t.Cols {
+				if c.Name == idx.Column {
+					colIdx = j
+					break
+				}
+			}
+		}
+		if colIdx < 0 {
+			return nil, fmt.Errorf("index %s refers to unknown column", name)
+		}
+		w.u32(1)
+		w.u32(columnIDs[idx.Table][colIdx])
+		w.u64(0) // root page
+		w.u32(0) // tree height
+		if idx.Unique {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
+		w.u8(0)  // not primary
+		w.u32(0) // IndexType::BPlusTree
+	}
+	return w.b, nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

@@ -1,0 +1,1805 @@
+package engine
+
+// Extended execution layer. It evaluates the AST produced by sqlx.go against
+// the paged tables and mirrors the C++ engine's read-committed semantics.
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type rowCtx struct {
+	values []Value
+	names  []string
+	scopes map[string]int // table alias -> starting index
+}
+
+func (c *rowCtx) get(table, name string) (Value, bool) {
+	if table != "" {
+		if start, ok := c.scopes[table]; ok {
+			for i := start; i < len(c.names) && i < start+1000; i++ {
+				if strings.EqualFold(c.names[i], name) {
+					return c.values[i], true
+				}
+			}
+		}
+	}
+	for i, n := range c.names {
+		if strings.EqualFold(n, name) {
+			return c.values[i], true
+		}
+	}
+	return NullValue(), false
+}
+
+func (c *rowCtx) clone() *rowCtx {
+	n := &rowCtx{values: append([]Value(nil), c.values...), names: c.names, scopes: c.scopes}
+	return n
+}
+
+type evalEnv struct {
+	db     *DB
+	args   []any
+	tx     *Tx
+	agg    *aggState
+	rowIdx int
+}
+
+type aggState struct {
+	visible bool
+	rows    []*rowCtx
+	e       xexpr
+}
+
+func (d *DB) execX(ctx context.Context, st xstmt, args []any, tx *Tx) (Result, error) {
+	switch s := st.(type) {
+	case *xselect:
+		return Result{}, fmt.Errorf("statement is not executable")
+	case *xinsert:
+		return d.insertX(s, args, tx)
+	case *xupdate:
+		return d.updateX(s, args, tx)
+	case *xdelete:
+		return d.deleteX(s, args, tx)
+	case *xddl:
+		return d.ddlX(s, args)
+	case *xcontrol:
+		return d.controlX(s, args, tx)
+	default:
+		return Result{}, fmt.Errorf("unsupported statement")
+	}
+}
+
+func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSet, error) {
+	switch s := st.(type) {
+	case *xselect:
+		return d.selectX(ctx, s, args, tx)
+	case *xcontrol:
+		if s.Kind == "EXPLAIN" {
+			return ResultSet{Columns: []string{"QUERY PLAN"}, Rows: []Row{{StringValue("SCAN")}}}, nil
+		}
+		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
+	case *xinsert:
+		if len(s.Returning) > 0 {
+			return d.insertReturning(s, args, tx)
+		}
+		return ResultSet{}, nil
+	case *xupdate:
+		if len(s.Returning) > 0 {
+			return d.updateReturning(s, args, tx)
+		}
+		return ResultSet{}, nil
+	case *xdelete:
+		if len(s.Returning) > 0 {
+			return d.deleteReturning(s, args, tx)
+		}
+		return ResultSet{}, nil
+	default:
+		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
+	}
+}
+
+func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
+	switch s.Kind {
+	case "BEGIN", "COMMIT", "ROLLBACK":
+		// Transaction boundaries are managed by the Python facade / database/sql.
+		return Result{}, nil
+	case "SAVEPOINT":
+		if tx != nil {
+			return Result{}, tx.Savepoint(s.Name)
+		}
+		return Result{}, nil
+	case "ROLLBACK_TO":
+		if tx != nil {
+			return Result{}, tx.RollbackTo(s.Name)
+		}
+		return Result{}, nil
+	case "RELEASE":
+		if tx != nil {
+			return Result{}, tx.Release(s.Name)
+		}
+		return Result{}, nil
+	case "ANALYZE", "VACUUM":
+		return Result{}, d.Flush()
+	default:
+		return Result{}, nil
+	}
+}
+
+// ---- DDL --------------------------------------------------------------------
+
+func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
+	switch s.Kind {
+	case "CREATE_TABLE":
+		d.mu.Lock()
+		if _, ok := d.tables[s.Name]; ok {
+			d.mu.Unlock()
+			if s.IfNotExists {
+				return Result{}, nil
+			}
+			return Result{}, fmt.Errorf("table %q already exists", s.Name)
+		}
+		t := &Table{Name: s.Name}
+		for _, c := range s.Columns {
+			c.Table = s.Name
+			if c.AutoIncrement || c.PrimaryKey {
+				c.PrimaryKey = true
+				c.Nullable = false
+			}
+			if c.AutoIncrement {
+				c.SequenceName = s.Name + "_" + c.Name + "_seq"
+				t.AutoSeqName = c.SequenceName
+				if _, ok := d.sequences[c.SequenceName]; !ok {
+					d.sequences[c.SequenceName] = &Sequence{Name: c.SequenceName,
+						StartWith: 1, CurrentVal: 1, IncrementBy: 1,
+						MinVal: 1, MaxVal: math.MaxInt64}
+				}
+			}
+			t.Cols = append(t.Cols, c)
+		}
+		d.tables[s.Name] = t
+		d.mu.Unlock()
+		return Result{}, d.Flush()
+	case "DROP_TABLE":
+		d.mu.Lock()
+		_, ok := d.tables[s.Name]
+		if ok {
+			delete(d.tables, s.Name)
+			for name, idx := range d.indexes {
+				if idx.Table == s.Name {
+					delete(d.indexes, name)
+				}
+			}
+		}
+		d.mu.Unlock()
+		if !ok && !s.IfExists {
+			return Result{}, fmt.Errorf("table %q does not exist", s.Name)
+		}
+		return Result{}, d.Flush()
+	case "TRUNCATE_TABLE":
+		t, err := d.table(s.Name)
+		if err != nil {
+			return Result{}, err
+		}
+		t.mu.Lock()
+		n := len(t.Rows)
+		t.Rows = nil
+		t.Flags = nil
+		t.RecordIDs = nil
+		t.RootPage = 0
+		t.mu.Unlock()
+		return Result{RowsAffected: int64(n)}, d.Flush()
+	case "ALTER_TABLE":
+		t, err := d.table(s.Name)
+		if err != nil {
+			return Result{}, err
+		}
+		t.mu.Lock()
+		for _, a := range s.Actions {
+			switch a.Op {
+			case "ADD":
+				found := false
+				for _, c := range t.Cols {
+					if c.Name == a.Column.Name {
+						found = true
+					}
+				}
+				if !found {
+					a.Column.Table = s.Name
+					t.Cols = append(t.Cols, a.Column)
+					for i := range t.Rows {
+						v := NullValue()
+						if a.Column.HasDefault {
+							v = a.Column.Default
+						} else if !a.Column.Nullable {
+							v = zeroForType(a.Column.Type)
+						}
+						t.Rows[i] = append(t.Rows[i], v)
+					}
+				}
+			case "DROP":
+				idx := -1
+				for i, c := range t.Cols {
+					if c.Name == a.Col {
+						idx = i
+					}
+				}
+				if idx >= 0 {
+					t.Cols = append(t.Cols[:idx], t.Cols[idx+1:]...)
+					for i, row := range t.Rows {
+						t.Rows[i] = append(row[:idx], row[idx+1:]...)
+					}
+				}
+			case "RENAME_COL":
+				for i := range t.Cols {
+					if t.Cols[i].Name == a.Col {
+						t.Cols[i].Name = a.NewName
+					}
+				}
+			case "RENAME_TABLE":
+				t.Name = a.NewName
+				d.mu.Lock()
+				delete(d.tables, s.Name)
+				d.tables[a.NewName] = t
+				d.mu.Unlock()
+			}
+		}
+		t.mu.Unlock()
+		return Result{}, d.Flush()
+	case "CREATE_SEQUENCE":
+		d.mu.Lock()
+		_, exists := d.sequences[s.Seq.Name]
+		if !exists || !s.IfNotExists {
+			d.sequences[s.Seq.Name] = s.Seq
+		}
+		d.mu.Unlock()
+		return Result{}, d.Flush()
+	case "DROP_SEQUENCE":
+		d.mu.Lock()
+		_, ok := d.sequences[s.Name]
+		delete(d.sequences, s.Name)
+		d.mu.Unlock()
+		if !ok && !s.IfExists {
+			return Result{}, fmt.Errorf("sequence %q does not exist", s.Name)
+		}
+		return Result{}, d.Flush()
+	case "CREATE_INDEX":
+		d.mu.Lock()
+		_, exists := d.indexes[s.Name]
+		if exists && s.IfNotExists {
+			d.mu.Unlock()
+			return Result{}, nil
+		}
+		d.indexes[s.Name] = &IndexMeta{Name: s.Name, Table: s.Extra, Column: s.NewName}
+		d.mu.Unlock()
+		return Result{}, d.Flush()
+	case "DROP_INDEX":
+		d.mu.Lock()
+		_, ok := d.indexes[s.Name]
+		delete(d.indexes, s.Name)
+		d.mu.Unlock()
+		if !ok && !s.IfExists {
+			return Result{}, fmt.Errorf("index %q does not exist", s.Name)
+		}
+		return Result{}, d.Flush()
+	case "CREATE_VIEW":
+		d.mu.Lock()
+		d.views[strings.ToLower(s.Name)] = s.ViewSQL
+		d.mu.Unlock()
+		return Result{}, d.Flush()
+	case "DROP_VIEW":
+		d.mu.Lock()
+		_, ok := d.views[s.Name]
+		delete(d.views, s.Name)
+		d.mu.Unlock()
+		if !ok && !s.IfExists {
+			return Result{}, fmt.Errorf("view %q does not exist", s.Name)
+		}
+		return Result{}, d.Flush()
+	default:
+		return Result{}, fmt.Errorf("unsupported DDL %q", s.Kind)
+	}
+}
+
+func zeroForType(t Type) Value {
+	if t.IsVariableLength() {
+		return StringOf(t, "")
+	}
+	v, _ := TypedNull(t).CastTo(t)
+	return v
+}
+
+// ---- INSERT / UPDATE / DELETE ----------------------------------------------
+
+func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
+	t, err := d.table(s.Table)
+	if err != nil {
+		return Result{}, err
+	}
+	rows, err := d.valuesForInsert(s, args, tx)
+	if err != nil {
+		return Result{}, err
+	}
+	env := &evalEnv{db: d, args: args, tx: tx}
+	inserted := 0
+	var indices []int
+	t.mu.Lock()
+	for _, values := range rows {
+		row := make(Row, len(t.Cols))
+		for i := range row {
+			row[i] = TypedNull(t.Cols[i].Type)
+		}
+		for i, col := range s.Cols {
+			idx := -1
+			for j, c := range t.Cols {
+				if c.Name == col {
+					idx = j
+				}
+			}
+			if idx < 0 {
+				t.mu.Unlock()
+				return Result{}, fmt.Errorf("unknown column %q", col)
+			}
+			v, err := evalX(values[i], &rowCtx{}, env)
+			if err != nil {
+				t.mu.Unlock()
+				return Result{}, err
+			}
+			row[idx], err = v.CastTo(t.Cols[idx].Type)
+			if err != nil {
+				t.mu.Unlock()
+				return Result{}, err
+			}
+		}
+		if len(s.Cols) == 0 {
+			for i := range values {
+				v, err := evalX(values[i], &rowCtx{}, env)
+				if err != nil {
+					t.mu.Unlock()
+					return Result{}, err
+				}
+				if i >= len(row) {
+					break
+				}
+				row[i], err = v.CastTo(t.Cols[i].Type)
+				if err != nil {
+					t.mu.Unlock()
+					return Result{}, err
+				}
+			}
+		}
+		// Fill defaults and autoincrement.
+		for i, c := range t.Cols {
+			if row[i].IsNull() {
+				if c.AutoIncrement {
+					v, err := d.nextVal(c.SequenceName)
+					if err != nil {
+						t.mu.Unlock()
+						return Result{}, err
+					}
+					row[i], _ = v.CastTo(c.Type)
+				} else if c.HasDefault {
+					row[i], _ = c.Default.CastTo(c.Type)
+				} else if c.PrimaryKey {
+					row[i], _ = zeroForType(c.Type).CastTo(c.Type)
+				}
+			}
+		}
+		// Explicit autoincrement values must advance the sequence.
+		if t.AutoSeqName != "" {
+			for i, c := range t.Cols {
+				if c.AutoIncrement && i < len(row) && !row[i].IsNull() {
+					d.advanceSeqAtLeast(t.AutoSeqName, row[i].I)
+				}
+			}
+		}
+		// Primary-key / unique-index conflict resolution.
+		conflictCols := map[int]bool{}
+		for _, name := range s.ConflictCols {
+			for j, c := range t.Cols {
+				if strings.EqualFold(c.Name, name) {
+					conflictCols[j] = true
+				}
+			}
+		}
+		if len(conflictCols) == 0 {
+			for i, c := range t.Cols {
+				if c.PrimaryKey {
+					conflictCols[i] = true
+				}
+			}
+			for _, idx := range d.indexes {
+				if idx.Table != s.Table || !idx.Unique {
+					continue
+				}
+				for j, c := range t.Cols {
+					if strings.EqualFold(c.Name, idx.Column) {
+						conflictCols[j] = true
+					}
+				}
+			}
+		}
+		if len(conflictCols) > 0 {
+			cols := make([]int, 0, len(conflictCols))
+			for i := range conflictCols {
+				cols = append(cols, i)
+			}
+			found := -1
+			for k, existing := range t.Rows {
+				if !rowVisibleForTx(s.Table, t.Flags, k, tx) {
+					continue
+				}
+				match := true
+				for _, ci := range cols {
+					if ci >= len(existing) || !equalValues(existing[ci], row[ci]) {
+						match = false
+						break
+					}
+				}
+				if match {
+					found = k
+					break
+				}
+			}
+			if found >= 0 {
+				if s.Conflict == "NOTHING" {
+					continue
+				}
+				if s.Conflict == "UPDATE" {
+					values := append(append([]Value(nil), t.Rows[found]...), row...)
+					names := append(append([]string(nil), columnNames(t.Cols)...), columnNames(t.Cols)...)
+					c := &rowCtx{
+						values: values,
+						names:  names,
+						scopes: map[string]int{s.Table: 0, "excluded": len(t.Cols)},
+					}
+					for _, set := range s.ConflictSets {
+						idx := -1
+						for j, col := range t.Cols {
+							if strings.EqualFold(col.Name, set.Col) {
+								idx = j
+								break
+							}
+						}
+						if idx < 0 {
+							t.mu.Unlock()
+							return Result{}, fmt.Errorf("unknown column %q", set.Col)
+						}
+						v, err := evalX(set.E, c, env)
+						if err != nil {
+							t.mu.Unlock()
+							return Result{}, err
+						}
+						t.Rows[found][idx], _ = v.CastTo(t.Cols[idx].Type)
+					}
+					inserted++
+					indices = append(indices, found)
+					continue
+				}
+				t.mu.Unlock()
+				return Result{}, fmt.Errorf("UNIQUE constraint failed: %s.%s", s.Table, t.Cols[cols[0]].Name)
+			}
+		}
+		flag := uint8(flagCommitted)
+		if tx != nil {
+			flag = 0
+		}
+		t.Rows = append(t.Rows, cloneRow(row))
+		t.Flags = append(t.Flags, flag)
+		index := len(t.Rows) - 1
+		indices = append(indices, index)
+		if tx != nil {
+			tx.mu.Lock()
+			tx.pending[t.Name] = append(tx.pending[t.Name], index)
+			tx.mu.Unlock()
+		}
+		inserted++
+	}
+	t.mu.Unlock()
+	if tx == nil {
+		if err := d.Flush(); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{RowsAffected: int64(inserted), RowIndices: indices}, nil
+}
+
+func (d *DB) valuesForInsert(s *xinsert, args []any, tx *Tx) ([][]xexpr, error) {
+	if s.Select == nil {
+		return s.Values, nil
+	}
+	rs, err := d.selectX(context.Background(), s.Select, args, tx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]xexpr, 0, len(rs.Rows))
+	for _, row := range rs.Rows {
+		vals := make([]xexpr, len(row))
+		for i, v := range row {
+			vals[i] = &litExpr{V: v}
+		}
+		out = append(out, vals)
+	}
+	return out, nil
+}
+
+func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) {
+	t, err := d.table(s.Table)
+	if err != nil {
+		return ResultSet{}, err
+	}
+	res, err := d.insertX(s, args, tx)
+	if err != nil {
+		return ResultSet{}, err
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	cols, names := expandProjection(s.Returning, t.Cols, t.Name)
+	rs := ResultSet{Columns: names}
+	for _, i := range res.RowIndices {
+		if i < 0 || i >= len(t.Rows) {
+			continue
+		}
+		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{t.Name: 0}}
+		vals, err := evalProjection(cols, c, &evalEnv{db: d, args: args, tx: tx})
+		if err != nil {
+			return ResultSet{}, err
+		}
+		rs.Rows = append(rs.Rows, vals)
+	}
+	return rs, nil
+}
+
+func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
+	t, err := d.table(s.Table)
+	if err != nil {
+		return Result{}, err
+	}
+	env := &evalEnv{db: d, args: args, tx: tx}
+	updated := 0
+	t.mu.Lock()
+	for i, row := range t.Rows {
+		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+			continue
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		if s.Where != nil {
+			v, err := evalX(s.Where, c, env)
+			if err != nil {
+				t.mu.Unlock()
+				return Result{}, err
+			}
+			if !truthy(v) {
+				continue
+			}
+		}
+		for _, set := range s.Sets {
+			idx := -1
+			for j, col := range t.Cols {
+				if col.Name == set.Col {
+					idx = j
+				}
+			}
+			if idx < 0 {
+				t.mu.Unlock()
+				return Result{}, fmt.Errorf("unknown column %q", set.Col)
+			}
+			v, err := evalX(set.E, c, env)
+			if err != nil {
+				t.mu.Unlock()
+				return Result{}, err
+			}
+			t.Rows[i][idx], _ = v.CastTo(t.Cols[idx].Type)
+			c.values = t.Rows[i]
+		}
+		updated++
+	}
+	t.mu.Unlock()
+	if updated > 0 && tx == nil {
+		if err := d.Flush(); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{RowsAffected: int64(updated)}, nil
+}
+
+func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) {
+	t, err := d.table(s.Table)
+	if err != nil {
+		return ResultSet{}, err
+	}
+	env := &evalEnv{db: d, args: args, tx: tx}
+	matched := []int{}
+	t.mu.RLock()
+	for i, row := range t.Rows {
+		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+			continue
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		if s.Where != nil {
+			v, err := evalX(s.Where, c, env)
+			if err != nil {
+				t.mu.RUnlock()
+				return ResultSet{}, err
+			}
+			if truthy(v) {
+				matched = append(matched, i)
+			}
+		} else {
+			matched = append(matched, i)
+		}
+	}
+	t.mu.RUnlock()
+	if _, err := d.updateX(s, args, tx); err != nil {
+		return ResultSet{}, err
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	cols, names := expandProjection(s.Returning, t.Cols, t.Name)
+	rs := ResultSet{Columns: names}
+	for _, i := range matched {
+		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		vals, err := evalProjection(cols, c, &evalEnv{db: d, args: args, tx: tx})
+		if err != nil {
+			return ResultSet{}, err
+		}
+		rs.Rows = append(rs.Rows, vals)
+	}
+	return rs, nil
+}
+
+func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
+	t, err := d.table(s.Table)
+	if err != nil {
+		return Result{}, err
+	}
+	env := &evalEnv{db: d, args: args, tx: tx}
+	deleted := 0
+	t.mu.Lock()
+	for i, row := range t.Rows {
+		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+			continue
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		if s.Where != nil {
+			v, err := evalX(s.Where, c, env)
+			if err != nil {
+				t.mu.Unlock()
+				return Result{}, err
+			}
+			if !truthy(v) {
+				continue
+			}
+		}
+		t.Flags[i] |= flagDeleted
+		deleted++
+	}
+	t.mu.Unlock()
+	if deleted > 0 && tx == nil {
+		if err := d.Flush(); err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{RowsAffected: int64(deleted)}, nil
+}
+
+func (d *DB) deleteReturning(s *xdelete, args []any, tx *Tx) (ResultSet, error) {
+	t, err := d.table(s.Table)
+	if err != nil {
+		return ResultSet{}, err
+	}
+	env := &evalEnv{db: d, args: args, tx: tx}
+	matched := []int{}
+	t.mu.RLock()
+	for i, row := range t.Rows {
+		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+			continue
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		if s.Where != nil {
+			v, err := evalX(s.Where, c, env)
+			if err != nil {
+				t.mu.RUnlock()
+				return ResultSet{}, err
+			}
+			if truthy(v) {
+				matched = append(matched, i)
+			}
+		} else {
+			matched = append(matched, i)
+		}
+	}
+	t.mu.RUnlock()
+	if _, err := d.deleteX(s, args, tx); err != nil {
+		return ResultSet{}, err
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	cols, names := expandProjection(s.Returning, t.Cols, t.Name)
+	rs := ResultSet{Columns: names}
+	for _, i := range matched {
+		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		vals, err := evalProjection(cols, c, &evalEnv{db: d, args: args, tx: tx})
+		if err != nil {
+			return ResultSet{}, err
+		}
+		rs.Rows = append(rs.Rows, vals)
+	}
+	return rs, nil
+}
+
+func rowVisibleForTx(table string, flags []uint8, i int, tx *Tx) bool {
+	if isRowVisible(flags, i) {
+		return true
+	}
+	if tx != nil && i < len(flags) && flags[i]&flagDeleted == 0 && tx.owns(table, i) {
+		return true
+	}
+	return false
+}
+
+// ---- SELECT -----------------------------------------------------------------
+
+func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (ResultSet, error) {
+	if s.SetOp != "" {
+		leftSel := *s
+		leftSel.SetOp = ""
+		leftSel.SetRight = nil
+		left, err := d.selectX(ctx, &leftSel, args, tx)
+		if err != nil {
+			return ResultSet{}, err
+		}
+		right, err := d.selectX(ctx, s.SetRight, args, tx)
+		if err != nil {
+			return ResultSet{}, err
+		}
+		return combineSet(left, right, s.SetOp, s.SetAll), nil
+	}
+	env := &evalEnv{db: d, args: args, tx: tx}
+	rows, err := d.fromRows(s.From, args, tx)
+	if err != nil {
+		return ResultSet{}, err
+	}
+	if s.Where != nil {
+		filtered := rows[:0]
+		for _, r := range rows {
+			v, err := evalX(s.Where, r, env)
+			if err != nil {
+				return ResultSet{}, err
+			}
+			if truthy(v) {
+				filtered = append(filtered, r)
+			}
+		}
+		rows = filtered
+	}
+	hasAgg := len(s.GroupBy) > 0 || s.Having != nil || containsAggProj(s.Proj)
+	rs := ResultSet{}
+	if hasAgg {
+		groups := groupRows(rows, s.GroupBy, env)
+		for _, g := range groups {
+			env.agg = &aggState{visible: true, rows: g.rows}
+			if s.Having != nil {
+				v, err := evalX(s.Having, g.rows[0], env)
+				if err != nil {
+					return ResultSet{}, err
+				}
+				if !truthy(v) {
+					continue
+				}
+			}
+			cols, names := expandProjection(s.Proj, nil, "")
+			if len(rs.Columns) == 0 {
+				rs.Columns = names
+			}
+			vals, err := evalProjection(cols, g.rows[0], env)
+			if err != nil {
+				return ResultSet{}, err
+			}
+			rs.Rows = append(rs.Rows, vals)
+			env.agg = nil
+		}
+	} else {
+		cols, names := expandProjection(s.Proj, d.projectionColumns(s.From, args, tx), "")
+		rs.Columns = names
+		for _, r := range rows {
+			vals, err := evalProjection(cols, r, env)
+			if err != nil {
+				return ResultSet{}, err
+			}
+			rs.Rows = append(rs.Rows, vals)
+		}
+		d.applyWindows(s, &rs, rows)
+	}
+	if s.Distinct {
+		rs.Rows = distinctRows(rs.Rows)
+	}
+	if len(s.OrderBy) > 0 {
+		sortResultSet(&rs, s.OrderBy)
+	}
+	if s.Offset != nil {
+		v, err := evalX(s.Offset, &rowCtx{}, env)
+		if err != nil {
+			return ResultSet{}, err
+		}
+		n := int(valueNumber(v))
+		if n < 0 {
+			n = 0
+		}
+		if n >= len(rs.Rows) {
+			rs.Rows = nil
+		} else {
+			rs.Rows = rs.Rows[n:]
+		}
+	}
+	limit := -1
+	if s.Limit != nil {
+		v, err := evalX(s.Limit, &rowCtx{}, env)
+		if err != nil {
+			return ResultSet{}, err
+		}
+		limit = int(valueNumber(v))
+	} else if s.Fetch != nil {
+		v, err := evalX(s.Fetch, &rowCtx{}, env)
+		if err != nil {
+			return ResultSet{}, err
+		}
+		limit = int(valueNumber(v))
+	}
+	if limit >= 0 && limit < len(rs.Rows) {
+		rs.Rows = rs.Rows[:limit]
+	}
+	return rs, nil
+}
+
+func (d *DB) projectionColumns(from []xtable, args []any, tx *Tx) []Column {
+	var cols []Column
+	for _, ref := range from {
+		if ref.Sub != nil {
+			rs, err := d.selectX(context.Background(), ref.Sub, args, tx)
+			if err != nil {
+				continue
+			}
+			for _, name := range rs.Columns {
+				cols = append(cols, Column{Name: name, Table: ref.Name})
+			}
+			continue
+		}
+		t := d.tables[ref.Name]
+		if t == nil {
+			continue
+		}
+		t.mu.RLock()
+		for _, c := range t.Cols {
+			c.Table = ref.Name
+			cols = append(cols, c)
+		}
+		t.mu.RUnlock()
+	}
+	return cols
+}
+
+func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
+	if len(refs) == 0 {
+		return []*rowCtx{{}}, nil
+	}
+	rows := []*rowCtx{}
+	first := refs[0]
+	if first.Sub != nil {
+		rs, err := d.selectX(context.Background(), first.Sub, args, tx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rs.Rows {
+			names := append([]string(nil), rs.Columns...)
+			rows = append(rows, &rowCtx{values: r, names: names, scopes: map[string]int{}})
+		}
+	} else {
+		t := d.tables[first.Name]
+		if t == nil {
+			if view, ok := d.views[first.Name]; ok {
+				if st, err := parseX(view); err == nil {
+					if sel, ok := st.(*xselect); ok {
+						refs[0].Sub = sel
+						return d.fromRows(refs, args, tx)
+					}
+				}
+			}
+			return nil, fmt.Errorf("table %q does not exist", first.Name)
+		}
+		t.mu.RLock()
+		for i, row := range t.Rows {
+			if !rowVisibleForTx(first.Name, t.Flags, i, tx) {
+				continue
+			}
+			alias := first.Alias
+			if alias == "" {
+				alias = first.Name
+			}
+			rows = append(rows, &rowCtx{
+				values: cloneRow(row), names: columnNames(t.Cols),
+				scopes: map[string]int{alias: 0, first.Name: 0},
+			})
+		}
+		t.mu.RUnlock()
+	}
+	for _, ref := range refs[1:] {
+		right, err := d.tableRowsForJoin(ref, args, tx)
+		if err != nil {
+			return nil, err
+		}
+		rows = combineJoin(rows, right, ref, &evalEnv{db: d, args: args, tx: tx})
+	}
+	return rows, nil
+}
+
+func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) ([]*rowCtx, error) {
+	if ref.Sub != nil {
+		rs, err := d.selectX(context.Background(), ref.Sub, args, tx)
+		if err != nil {
+			return nil, err
+		}
+		out := []*rowCtx{}
+		for _, r := range rs.Rows {
+			out = append(out, &rowCtx{values: r, names: append([]string(nil), rs.Columns...), scopes: map[string]int{}})
+		}
+		return out, nil
+	}
+	t := d.tables[ref.Name]
+	if t == nil {
+		return nil, fmt.Errorf("table %q does not exist", ref.Name)
+	}
+	out := []*rowCtx{}
+	alias := ref.Alias
+	if alias == "" {
+		alias = ref.Name
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for i, row := range t.Rows {
+		if !rowVisibleForTx(ref.Name, t.Flags, i, tx) {
+			continue
+		}
+		out = append(out, &rowCtx{values: cloneRow(row), names: columnNames(t.Cols),
+			scopes: map[string]int{alias: 0, ref.Name: 0}})
+	}
+	return out, nil
+}
+
+func combineJoin(left, right []*rowCtx, ref xtable, env *evalEnv) []*rowCtx {
+	out := []*rowCtx{}
+	for _, l := range left {
+		matched := false
+		for _, r := range right {
+			c := mergeRows(l, r)
+			ok := true
+			if ref.On != nil {
+				v, err := evalX(ref.On, c, env)
+				ok = err == nil && truthy(v)
+			} else if len(ref.Using) > 0 {
+				for _, col := range ref.Using {
+					lv, lok := l.get("", col)
+					rv, rok := r.get("", col)
+					if !lok || !rok || !equalValues(lv, rv) {
+						ok = false
+						break
+					}
+				}
+			}
+			if !ok {
+				continue
+			}
+			matched = true
+			out = append(out, c)
+		}
+		if !matched && (ref.Join == "LEFT" || ref.Join == "FULL") {
+			out = append(out, mergeRows(l, nullRowCtx(right)))
+		}
+	}
+	if ref.Join == "RIGHT" || ref.Join == "FULL" {
+		for _, r := range right {
+			matched := false
+			for _, l := range left {
+				c := mergeRows(l, r)
+				ok := true
+				if ref.On != nil {
+					v, err := evalX(ref.On, c, env)
+					ok = err == nil && truthy(v)
+				}
+				if ok {
+					matched = true
+				}
+			}
+			if !matched {
+				empty := &rowCtx{values: make([]Value, len(leftNames(left))), names: leftNames(left), scopes: map[string]int{}}
+				out = append(out, mergeRows(empty, r))
+			}
+		}
+	}
+	return out
+}
+
+func nullRowCtx(rows []*rowCtx) *rowCtx {
+	if len(rows) == 0 {
+		return &rowCtx{}
+	}
+	nulls := make([]Value, len(rows[0].values))
+	scopes := map[string]int{}
+	for k, v := range rows[0].scopes {
+		scopes[k] = v
+	}
+	return &rowCtx{values: nulls, names: append([]string(nil), rows[0].names...), scopes: scopes}
+}
+
+func combineSet(left, right ResultSet, op string, all bool) ResultSet {
+	out := ResultSet{Columns: left.Columns}
+	seen := map[string]bool{}
+	key := func(r Row) string {
+		parts := make([]string, len(r))
+		for i, v := range r {
+			parts[i] = v.String()
+		}
+		return strings.Join(parts, "\x00")
+	}
+	switch op {
+	case "UNION":
+		for _, r := range left.Rows {
+			k := key(r)
+			if all || !seen[k] {
+				seen[k] = true
+				out.Rows = append(out.Rows, r)
+			}
+		}
+		for _, r := range right.Rows {
+			k := key(r)
+			if all || !seen[k] {
+				seen[k] = true
+				out.Rows = append(out.Rows, r)
+			}
+		}
+	case "INTERSECT":
+		for _, r := range right.Rows {
+			seen[key(r)] = true
+		}
+		for _, r := range left.Rows {
+			if seen[key(r)] {
+				out.Rows = append(out.Rows, r)
+			}
+		}
+	case "EXCEPT":
+		for _, r := range right.Rows {
+			seen[key(r)] = true
+		}
+		for _, r := range left.Rows {
+			if !seen[key(r)] {
+				out.Rows = append(out.Rows, r)
+			}
+		}
+	}
+	return out
+}
+
+func leftNames(rows []*rowCtx) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	return rows[0].names
+}
+
+func mergeRows(l, r *rowCtx) *rowCtx {
+	c := &rowCtx{}
+	c.values = append(append([]Value(nil), l.values...), r.values...)
+	c.names = append(append([]string(nil), l.names...), r.names...)
+	c.scopes = map[string]int{}
+	for k, v := range l.scopes {
+		c.scopes[k] = v
+	}
+	for k, v := range r.scopes {
+		c.scopes[k] = len(l.values) + v
+	}
+	return c
+}
+
+func columnNames(cols []Column) []string {
+	out := make([]string, len(cols))
+	for i, c := range cols {
+		out[i] = c.Name
+	}
+	return out
+}
+
+func expandProjection(proj []xproj, cols []Column, table string) ([]xproj, []string) {
+	out := make([]xproj, 0, len(proj))
+	names := make([]string, 0, len(proj))
+	for _, p := range proj {
+		if p.Star {
+			for _, c := range cols {
+				out = append(out, xproj{E: &colExpr{Table: c.Table, Name: c.Name}, Alias: c.Name})
+				names = append(names, c.Name)
+			}
+			continue
+		}
+		name := p.Alias
+		if name == "" {
+			name = expressionName(p.E)
+		}
+		out = append(out, p)
+		names = append(names, name)
+	}
+	return out, names
+}
+
+func expressionName(e xexpr) string {
+	switch x := e.(type) {
+	case *colExpr:
+		return x.Name
+	case *funcExpr:
+		return strings.ToUpper(x.Name)
+	case *litExpr:
+		return x.V.String()
+	case *binaryExpr:
+		return expressionName(x.L)
+	default:
+		return "?column?"
+	}
+}
+
+func evalProjection(proj []xproj, c *rowCtx, env *evalEnv) (Row, error) {
+	row := make(Row, 0, len(proj))
+	for _, p := range proj {
+		v, err := evalX(p.E, c, env)
+		if err != nil {
+			return nil, err
+		}
+		row = append(row, v)
+	}
+	return row, nil
+}
+
+type group struct {
+	key  string
+	rows []*rowCtx
+}
+
+func groupRows(rows []*rowCtx, keys []xexpr, env *evalEnv) []group {
+	if len(keys) == 0 {
+		if len(rows) == 0 {
+			return []group{{key: "", rows: []*rowCtx{{}}}}
+		}
+		return []group{{key: "", rows: rows}}
+	}
+	order := []string{}
+	m := map[string]*group{}
+	for _, r := range rows {
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			v, err := evalX(k, r, env)
+			if err != nil {
+				parts = append(parts, "?")
+			} else {
+				parts = append(parts, v.String())
+			}
+		}
+		key := strings.Join(parts, "\x00")
+		g, ok := m[key]
+		if !ok {
+			g = &group{key: key}
+			m[key] = g
+			order = append(order, key)
+		}
+		g.rows = append(g.rows, r)
+	}
+	out := make([]group, 0, len(order))
+	for _, k := range order {
+		out = append(out, *m[k])
+	}
+	return out
+}
+
+func containsAggProj(proj []xproj) bool {
+	for _, p := range proj {
+		if containsAgg(p.E) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAgg(e xexpr) bool {
+	switch x := e.(type) {
+	case *funcExpr:
+		if isAggregate(x.Name) {
+			return true
+		}
+		for _, a := range x.Args {
+			if containsAgg(a) {
+				return true
+			}
+		}
+	case *binaryExpr:
+		return containsAgg(x.L) || containsAgg(x.R)
+	case *unaryExpr:
+		return containsAgg(x.E)
+	case *castExpr:
+		return containsAgg(x.E)
+	case *caseExpr:
+		for _, w := range x.Whens {
+			if containsAgg(w[0]) || containsAgg(w[1]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isAggregate(name string) bool {
+	switch strings.ToLower(name) {
+	case "count", "sum", "avg", "min", "max", "total":
+		return true
+	}
+	return false
+}
+
+func distinctRows(rows []Row) []Row {
+	seen := map[string]bool{}
+	out := make([]Row, 0, len(rows))
+	for _, r := range rows {
+		parts := make([]string, len(r))
+		for i, v := range r {
+			parts[i] = v.String()
+		}
+		key := strings.Join(parts, "\x00")
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func sortResultSet(rs *ResultSet, order []xorder) {
+	type sortRow struct {
+		row Row
+		key []Value
+	}
+	items := make([]sortRow, len(rs.Rows))
+	for i, row := range rs.Rows {
+		items[i] = sortRow{row: row}
+		for _, o := range order {
+			idx := -1
+			if c, ok := o.E.(*colExpr); ok {
+				for j, n := range rs.Columns {
+					if strings.EqualFold(n, c.Name) {
+						idx = j
+						break
+					}
+				}
+			} else if lit, ok := o.E.(*litExpr); ok {
+				if n, err := strconv.Atoi(lit.V.String()); err == nil && n >= 1 && n <= len(row) {
+					idx = n - 1
+				}
+			}
+			if idx >= 0 && idx < len(row) {
+				items[i].key = append(items[i].key, row[idx])
+			} else {
+				items[i].key = append(items[i].key, NullValue())
+			}
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		for k := range order {
+			cmp := compareValues(items[i].key[k], items[j].key[k])
+			if cmp == 0 {
+				continue
+			}
+			if order[k].Desc {
+				return cmp > 0
+			}
+			return cmp < 0
+		}
+		return false
+	})
+	for i := range items {
+		rs.Rows[i] = items[i].row
+	}
+}
+
+func (d *DB) applyWindows(s *xselect, rs *ResultSet, rows []*rowCtx) {
+	idx := -1
+	for i, p := range s.Proj {
+		if f, ok := p.E.(*funcExpr); ok && f.Over != nil {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	f := s.Proj[idx].E.(*funcExpr)
+	order := f.Over.OrderBy
+	indices := make([]int, len(rows))
+	for i := range indices {
+		indices[i] = i
+	}
+	if len(order) > 0 {
+		sort.SliceStable(indices, func(i, j int) bool {
+			for _, o := range order {
+				a, _ := evalX(o.E, rows[indices[i]], &evalEnv{db: d})
+				b, _ := evalX(o.E, rows[indices[j]], &evalEnv{db: d})
+				cmp := compareValues(a, b)
+				if cmp == 0 {
+					continue
+				}
+				if o.Desc {
+					return cmp > 0
+				}
+				return cmp < 0
+			}
+			return false
+		})
+	}
+	for pos, original := range indices {
+		if original < len(rs.Rows) {
+			v := IntValue(int64(pos + 1))
+			rs.Rows[original][idx] = v
+		}
+	}
+}
+
+// ---- expression evaluation --------------------------------------------------
+
+func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
+	switch x := e.(type) {
+	case *litExpr:
+		return x.V, nil
+	case *paramExpr:
+		if x.I < 0 || x.I >= len(env.args) {
+			return NullValue(), fmt.Errorf("parameter $%d out of range", x.I+1)
+		}
+		return ValueFromAny(env.args[x.I])
+	case *colExpr:
+		v, ok := c.get(x.Table, x.Name)
+		if !ok {
+			return NullValue(), fmt.Errorf("unknown column %q", x.Name)
+		}
+		return v, nil
+	case *unaryExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if x.Op == "NOT" {
+			return BoolValue(!truthy(v)), nil
+		}
+		if x.Op == "-" {
+			if v.Kind == TypeDouble || v.Kind == TypeReal {
+				return FloatValue(-valueNumber(v)), nil
+			}
+			return IntValue(-int64(valueNumber(v))), nil
+		}
+		return v, nil
+	case *binaryExpr:
+		return evalBinary(x, c, env)
+	case *castExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		return v.CastTo(x.T)
+	case *caseExpr:
+		for _, w := range x.Whens {
+			v, err := evalX(w[0], c, env)
+			if err != nil {
+				return NullValue(), err
+			}
+			if truthy(v) {
+				return evalX(w[1], c, env)
+			}
+		}
+		if x.Else != nil {
+			return evalX(x.Else, c, env)
+		}
+		return NullValue(), nil
+	case *inExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		for _, item := range x.List {
+			other, err := evalX(item, c, env)
+			if err != nil {
+				return NullValue(), err
+			}
+			if equalValues(v, other) {
+				return BoolValue(!x.Not), nil
+			}
+		}
+		return BoolValue(x.Not), nil
+	case *betweenExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		lo, err := evalX(x.Lo, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		hi, err := evalX(x.Hi, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		ok := compareValues(v, lo) >= 0 && compareValues(v, hi) <= 0
+		return BoolValue(ok != x.Not), nil
+	case *isNullExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		return BoolValue(v.IsNull() != x.Not), nil
+	case *likeExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		pat, err := evalX(x.Pattern, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		ok := likeMatch(v.String(), pat.String())
+		return BoolValue(ok != x.Not), nil
+	case *funcExpr:
+		return env.db.evalFunc(x, c, env)
+	default:
+		return NullValue(), fmt.Errorf("unsupported expression")
+	}
+}
+
+func evalBinary(x *binaryExpr, c *rowCtx, env *evalEnv) (Value, error) {
+	if x.Op == "AND" {
+		l, err := evalX(x.L, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if !truthy(l) {
+			return BoolValue(false), nil
+		}
+		r, err := evalX(x.R, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		return BoolValue(truthy(r)), nil
+	}
+	if x.Op == "OR" {
+		l, err := evalX(x.L, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if truthy(l) {
+			return BoolValue(true), nil
+		}
+		r, err := evalX(x.R, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		return BoolValue(truthy(r)), nil
+	}
+	l, err := evalX(x.L, c, env)
+	if err != nil {
+		return NullValue(), err
+	}
+	r, err := evalX(x.R, c, env)
+	if err != nil {
+		return NullValue(), err
+	}
+	switch x.Op {
+	case "=":
+		return BoolValue(equalValues(l, r)), nil
+	case "<>", "!=":
+		return BoolValue(!equalValues(l, r)), nil
+	case "<", ">", "<=", ">=":
+		cmp := compareValues(l, r)
+		switch x.Op {
+		case "<":
+			return BoolValue(cmp < 0), nil
+		case ">":
+			return BoolValue(cmp > 0), nil
+		case "<=":
+			return BoolValue(cmp <= 0), nil
+		default:
+			return BoolValue(cmp >= 0), nil
+		}
+	case "+", "-", "*", "/", "%", "||":
+		return arithmetic(x.Op, l, r)
+	}
+	return NullValue(), fmt.Errorf("unsupported operator %q", x.Op)
+}
+
+func arithmetic(op string, l, r Value) (Value, error) {
+	if op == "||" {
+		return StringValue(l.String() + r.String()), nil
+	}
+	if l.IsNull() || r.IsNull() {
+		return NullValue(), nil
+	}
+	lf, rf := valueNumber(l), valueNumber(r)
+	switch op {
+	case "+":
+		return numericResult(l, r, lf+rf), nil
+	case "-":
+		return numericResult(l, r, lf-rf), nil
+	case "*":
+		return numericResult(l, r, lf*rf), nil
+	case "/":
+		if rf == 0 {
+			return NullValue(), nil
+		}
+		if isFloatKind(l.Kind) || isFloatKind(r.Kind) {
+			return FloatValue(lf / rf), nil
+		}
+		return IntValue(int64(lf / rf)), nil
+	case "%":
+		if int64(rf) == 0 {
+			return NullValue(), nil
+		}
+		return IntValue(int64(lf) % int64(rf)), nil
+	}
+	return NullValue(), fmt.Errorf("unsupported arithmetic operator %q", op)
+}
+
+func numericResult(l, r Value, f float64) Value {
+	if isFloatKind(l.Kind) || isFloatKind(r.Kind) {
+		return FloatValue(f)
+	}
+	return IntValue(int64(f))
+}
+
+func isFloatKind(t Type) bool {
+	return t == TypeReal || t == TypeDouble || t == TypeNumeric
+}
+
+func valueNumber(v Value) float64 {
+	if v.IsNull() {
+		return 0
+	}
+	if isFloatKind(v.Kind) {
+		return v.F
+	}
+	if v.Kind == TypeNumeric {
+		f, _ := strconv.ParseFloat(v.String(), 64)
+		return f
+	}
+	if v.Kind == TypeBoolean {
+		if v.I != 0 {
+			return 1
+		}
+		return 0
+	}
+	return float64(v.I)
+}
+
+func truthy(v Value) bool {
+	if v.IsNull() {
+		return false
+	}
+	if v.Kind == TypeBoolean {
+		return v.I != 0
+	}
+	if isNumericKind(v.Kind) {
+		return valueNumber(v) != 0
+	}
+	return v.S != ""
+}
+
+func likeMatch(s, pattern string) bool {
+	pattern = strings.ReplaceAll(pattern, "%", "*")
+	pattern = strings.ReplaceAll(pattern, "_", "?")
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		matched, _ := pathMatch(pattern, s)
+		return matched
+	}
+	pos := 0
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		idx := strings.Index(s[pos:], part)
+		if idx < 0 {
+			return false
+		}
+		pos += idx + len(part)
+		_ = i
+	}
+	return true
+}
+
+func pathMatch(pattern, s string) (bool, error) {
+	out := true
+	if len(pattern) != len(s) {
+		out = false
+	}
+	for i := 0; i < len(pattern) && i < len(s); i++ {
+		if pattern[i] != '?' && pattern[i] != s[i] {
+			out = false
+		}
+	}
+	return out, nil
+}
+
+// ---- sequences --------------------------------------------------------------
+
+func (d *DB) nextVal(name string) (Value, error) {
+	name = strings.ToLower(name)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := d.sequences[name]
+	if s == nil {
+		s = &Sequence{Name: name, StartWith: 1, CurrentVal: 1, IncrementBy: 1,
+			MinVal: 1, MaxVal: math.MaxInt64}
+		d.sequences[name] = s
+	}
+	var v int64
+	if !s.IsCalled {
+		v = s.CurrentVal
+		s.IsCalled = true
+	} else {
+		s.CurrentVal += s.IncrementBy
+		if s.CurrentVal > s.MaxVal {
+			if !s.IsCycle {
+				return NullValue(), fmt.Errorf("sequence %q exceeded maximum value", name)
+			}
+			s.CurrentVal = s.MinVal
+		}
+		v = s.CurrentVal
+	}
+	return IntValue(v), nil
+}
+
+func (d *DB) currVal(name string) (Value, error) {
+	d.mu.RLock()
+	s := d.sequences[strings.ToLower(name)]
+	d.mu.RUnlock()
+	if s == nil {
+		return NullValue(), fmt.Errorf("sequence %q does not exist", name)
+	}
+	return IntValue(s.CurrentVal), nil
+}
+
+func (d *DB) advanceSeqAtLeast(name string, v int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if s := d.sequences[strings.ToLower(name)]; s != nil {
+		if !s.IsCalled || v >= s.CurrentVal {
+			s.CurrentVal = v
+			s.IsCalled = true
+		}
+	}
+}
+
+func (d *DB) nextValRange(name string, count int64) (Value, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := d.sequences[strings.ToLower(name)]
+	if s == nil {
+		s = &Sequence{Name: strings.ToLower(name), StartWith: 1, CurrentVal: 1,
+			IncrementBy: 1, MinVal: 1, MaxVal: math.MaxInt64}
+		d.sequences[strings.ToLower(name)] = s
+	}
+	if count <= 0 {
+		return NullValue(), fmt.Errorf("range count must be positive")
+	}
+	start := s.CurrentVal
+	if s.IsCalled {
+		start += s.IncrementBy
+	}
+	s.IsCalled = true
+	end := start + (count-1)*s.IncrementBy
+	s.CurrentVal = end
+	return Value{Kind: TypeArray, Extra: []Value{IntValue(start), IntValue(end)}}, nil
+}
+
+func (d *DB) evalFunc(x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {
+	name := strings.ToLower(x.Name)
+	if isAggregate(name) {
+		return d.evalAggregate(name, x, c, env)
+	}
+	switch name {
+	case "nextval", "currval", "nextval_range":
+		args := make([]Value, 0, len(x.Args))
+		for _, a := range x.Args {
+			v, err := evalX(a, c, env)
+			if err != nil {
+				return NullValue(), err
+			}
+			args = append(args, v)
+		}
+		if len(args) < 1 {
+			return NullValue(), fmt.Errorf("%s requires an argument", name)
+		}
+		switch name {
+		case "nextval":
+			return d.nextVal(args[0].String())
+		case "currval":
+			return d.currVal(args[0].String())
+		default:
+			count := int64(1)
+			if len(args) > 1 {
+				count = int64(valueNumber(args[1]))
+			}
+			return d.nextValRange(args[0].String(), count)
+		}
+	}
+	args := make([]Value, 0, len(x.Args))
+	for _, a := range x.Args {
+		v, err := evalX(a, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		args = append(args, v)
+	}
+	return callFunction(name, args)
+}
+
+func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {
+	if env.agg == nil || !env.agg.visible {
+		return NullValue(), nil
+	}
+	if name == "count" && x.Star {
+		return IntValue(int64(len(env.agg.rows))), nil
+	}
+	var arg xexpr
+	if len(x.Args) > 0 {
+		arg = x.Args[0]
+	} else {
+		arg = &litExpr{V: IntValue(1)}
+	}
+	var sum float64
+	count := 0
+	var min, max Value
+	for _, row := range env.agg.rows {
+		v, err := evalX(arg, row, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if v.IsNull() {
+			continue
+		}
+		if count == 0 {
+			min, max = v, v
+		} else {
+			if compareValues(v, min) < 0 {
+				min = v
+			}
+			if compareValues(v, max) > 0 {
+				max = v
+			}
+		}
+		sum += valueNumber(v)
+		count++
+	}
+	switch name {
+	case "count":
+		return IntValue(int64(count)), nil
+	case "sum":
+		if count == 0 {
+			return NullValue(), nil
+		}
+		return FloatValue(sum), nil
+	case "avg":
+		if count == 0 {
+			return NullValue(), nil
+		}
+		return FloatValue(sum / float64(count)), nil
+	case "min":
+		return min, nil
+	case "max":
+		return max, nil
+	case "total":
+		return FloatValue(sum), nil
+	}
+	return NullValue(), nil
+}

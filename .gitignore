@@ -1,0 +1,12 @@
+*.test
+*.out
+*.exe
+/data/
+/.nemo/
+/coverage/
+/.vscode/
+__pycache__/
+*.py[cod]
+/python/nemo/_nemo_native.h
+/python/nemo/_nemo_native.so
+/tests/python/.run/
