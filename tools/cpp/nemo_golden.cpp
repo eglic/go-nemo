@@ -41,7 +41,10 @@ std::vector<std::string> split_statements(const std::string& sql) {
     return out;
 }
 
+bool printed_error = false;
+
 void print_error(std::string_view stage, std::string_view detail) {
+    printed_error = true;
     std::cout << "ERROR " << stage << ": " << detail << "\n";
 }
 
@@ -62,8 +65,12 @@ int run(nemo::Result<T> opened, const std::string& mode, const std::string& sql)
     auto finish = [&]() -> int {
         auto closed = db.close();
         if (!closed) {
+            const bool had_prior_error = printed_error;
             print_error("close", nemo::to_string(closed.error()));
-            return 1;
+            // A failed statement may leave the C++ engine unable to close
+            // cleanly. The helper reports both errors but still exits with a
+            // normal status so the differential runner can categorize them.
+            return had_prior_error ? 0 : 1;
         }
         return 0;
     };
@@ -164,6 +171,45 @@ int run(nemo::Result<T> opened, const std::string& mode, const std::string& sql)
         return finish();
     }
 
+    if (mode == "bench_read") {
+        using Clock = std::chrono::steady_clock;
+        auto elapsed_ms = [](Clock::time_point a, Clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+
+        auto t0 = Clock::now();
+        auto agg = conn.execute("SELECT COUNT(*), SUM(value) FROM bench");
+        if (!agg) {
+            print_error("bench_read", nemo::to_string(agg.error()));
+            return finish();
+        }
+        auto agg_rows = std::move(agg.value());
+        std::string sum;
+        while (auto row = agg_rows.next()) {
+            if (sum.empty()) sum = row->get(1).to_string();
+        }
+        auto t1 = Clock::now();
+
+        auto scan = conn.execute("SELECT id, name FROM bench ORDER BY id");
+        if (!scan) {
+            print_error("bench_read", nemo::to_string(scan.error()));
+            return finish();
+        }
+        auto scan_rows = std::move(scan.value());
+        unsigned long scanned = 0;
+        while (auto row = scan_rows.next()) {
+            (void)row;
+            ++scanned;
+        }
+        auto t2 = Clock::now();
+
+        std::cout << "aggregate_ms=" << elapsed_ms(t0, t1) << "\n"
+                  << "scan_ms=" << elapsed_ms(t1, t2) << "\n"
+                  << "scanned=" << scanned << "\n"
+                  << "sum=" << sum << "\n";
+        return finish();
+    }
+
     if (mode == "sql" || mode == "crash") {
         if (mode == "crash") {
             for (const auto& stmt : split_statements(sql)) {
@@ -205,7 +251,7 @@ int run(nemo::Result<T> opened, const std::string& mode, const std::string& sql)
 
 int main(int argc, char** argv) {
     if (argc < 3 || argc > 4) {
-        std::cerr << "usage: nemo_golden create|read|sql|crash|bench <dir> [arg]\n";
+        std::cerr << "usage: nemo_golden create|read|sql|crash|bench|bench_read <dir> [arg]\n";
         return 2;
     }
     const std::string mode = argv[1];
@@ -224,7 +270,7 @@ int main(int argc, char** argv) {
         std::filesystem::remove_all(dir / "wal", ec);
         return run(nemo::Database::create(data_path, config), mode, sql);
     }
-    if (mode == "read" || mode == "sql" || mode == "crash") {
+    if (mode == "read" || mode == "sql" || mode == "crash" || mode == "bench_read") {
         return run(nemo::Database::open(data_path, config), mode, sql);
     }
     std::cerr << "unknown mode: " << mode << "\n";

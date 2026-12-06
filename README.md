@@ -95,8 +95,9 @@ go vet ./...
 go test -race ./...
 go build -buildmode=c-shared -o python/nemo/_nemo_native.so ./bindings/go
 python tools/run_python_tests.py
-python tools/run_diff_tests.py   # 需先构建 tools/cpp/nemo_golden.exe
-python tools/run_bench.py        # 本地性能基线
+python tools/run_diff_tests.py        # 需先构建 tools/cpp/nemo_golden.exe
+python tools/run_bench.py             # 逐语句 INSERT/CHECKPOINT 基线
+python tools/run_readonly_bench.py    # 同一只读数据集的扫描/聚合基线
 ```
 
 ## 目录结构
@@ -111,12 +112,19 @@ tools/      pytest 兼容 runner、C++/Go golden helper、差分与基准脚本
 docs/       架构与兼容性边界
 ```
 
-## 剩余工作
+## 已完成与后续工作
 
-1. 扩大差分矩阵到更多类型、错误码和复杂 SQL 边界。
-2. 用更大只读数据集建立聚合/扫描基线，分离持久化成本。
-3. 如 profiling 显示数值热点，再评估 `archsimd` 或专用内核。
-4. 多进程 advisory lock 保持与 C++ 一致的 best-effort 语义，不在此兼容工程中改为强约束。
+已完成：
+
+- 差分矩阵扩展到 31 个用例，其中 11 个 C++ 已知宽松/错误行为显式标记为 `KNOWN`。
+- 用 10,000 行只读数据集建立聚合/扫描基线，持久化成本已从查询计时中分离。
+- 修复 Go 侧 `LIKE` 通配符未锚定的问题，并补充回归测试。
+
+后续：
+
+1. 为引擎增加真正的多值 `INSERT` / 批量写入路径；当前只在基准 helper 中用单事务生成数据集。
+2. 如 profiling 显示数值热点，再评估 `archsimd` 或专用内核。
+3. 多进程 advisory lock 保持与 C++ 一致的 best-effort 语义，不在此兼容工程中改为强约束。
 
 ## 归属
 

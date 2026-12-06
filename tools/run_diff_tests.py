@@ -61,16 +61,64 @@ CASES = [
         BASE_SETUP,
         "INSERT INTO t VALUES (9, 'nine')",
     ),
+    (
+        "null_predicate",
+        BASE_SETUP + ["INSERT INTO t VALUES (4, NULL, NULL, NULL)"],
+        "SELECT id, name FROM t WHERE score IS NULL ORDER BY id",
+    ),
+    ("boolean_filter", BASE_SETUP, "SELECT id FROM t WHERE active = true ORDER BY id"),
+    ("in_list", BASE_SETUP, "SELECT id FROM t WHERE id IN (1, 3) ORDER BY id"),
+    ("between", BASE_SETUP, "SELECT id FROM t WHERE id BETWEEN 1 AND 2 ORDER BY id"),
+    ("min_max", BASE_SETUP, "SELECT MIN(score), MAX(score) FROM t"),
+    ("distinct", BASE_SETUP, "SELECT DISTINCT active FROM t"),
+    (
+        "coalesce",
+        BASE_SETUP + ["INSERT INTO t VALUES (4, 'delta', NULL, true)"],
+        "SELECT id, COALESCE(score, 0) FROM t ORDER BY id",
+    ),
+    ("case_expression", BASE_SETUP, "SELECT CASE WHEN score > 2 THEN 'high' ELSE 'low' END FROM t ORDER BY id"),
+    ("like_prefix", BASE_SETUP, "SELECT name FROM t WHERE name LIKE 'a%' ORDER BY name"),
+    ("like_middle", BASE_SETUP, "SELECT name FROM t WHERE name LIKE '%e%' ORDER BY name"),
+    ("like_single", BASE_SETUP, "SELECT name FROM t WHERE name LIKE 'a_pha'"),
+    (
+        "value_type_mismatch",
+        BASE_SETUP,
+        "INSERT INTO t VALUES ('x', 'n', 1.0, true)",
+    ),
+    (
+        "arithmetic_projection",
+        BASE_SETUP,
+        "SELECT id, score * 2 FROM t ORDER BY id",
+    ),
+    ("count_where", BASE_SETUP, "SELECT COUNT(*) FROM t WHERE active = true"),
+    (
+        "cast_function",
+        BASE_SETUP,
+        "SELECT CAST(id AS DOUBLE) FROM t ORDER BY id",
+    ),
+    ("group_by_order", BASE_SETUP, "SELECT active, COUNT(*) FROM t GROUP BY active ORDER BY active"),
+    ("duplicate_table", BASE_SETUP, "CREATE TABLE t (id INTEGER)"),
+    ("where_unknown_column", BASE_SETUP, "SELECT id FROM t WHERE missing = 1"),
+    ("delete_missing_table", BASE_SETUP, "DELETE FROM missing"),
 ]
 
 # Behaviours where the C++ reference implementation is demonstrably wrong or
 # intentionally lax. Go keeps the correct SQL semantics; the matrix records
 # the difference instead of regressing Go to match it.
+KNOWN_HITS = set()
+
 KNOWN_DIVERGENCES = {
     "select_desc": "C++ ignores ORDER BY ... DESC on TEXT columns",
     "unknown_table": "C++ silently returns no rows for a missing table",
     "unknown_column": "C++ ignores an unknown projection column",
     "syntax_error": "C++ parser accepts a malformed CREATE TABLE statement",
+    "arithmetic_projection": "C++ echoes arithmetic projection expressions instead of evaluating them",
+    "count_where": "C++ ignores WHERE when evaluating COUNT(*)",
+    "cast_function": "C++ parser truncates CAST(...) at the first whitespace",
+    "group_by_order": "C++ does not apply ORDER BY to grouped BOOLEAN output",
+    "duplicate_table": "C++ accepts a duplicate CREATE TABLE as a no-op",
+    "where_unknown_column": "C++ silently returns no rows for an unknown WHERE column",
+    "delete_missing_table": "C++ accepts DELETE FROM a missing table as a no-op",
 }
 
 
@@ -87,6 +135,10 @@ def normalize(raw):
     if not text.startswith("ERROR "):
         return text
     lower = text.lower()
+    # strconv.ParseInt reports a bad value as "invalid syntax"; that is a type
+    # conversion failure, not a SQL syntax error.
+    if "invalid syntax" in lower and any(k in lower for k in ("strconv", "parsing", "parseint", "parsefloat")):
+        return "ERROR invalid"
     if any(k in lower for k in ("syntax", "parse", "expected", "unexpected")):
         return "ERROR syntax"
     if any(k in lower for k in ("already exists", "duplicate", "alreadyexists")):
@@ -136,6 +188,7 @@ def run_case(name, setup, sql):
         go_out = normalize(invoke(GO_HELPER, "sql", go_dir, sql))
         if cpp_out != go_out:
             if name in KNOWN_DIVERGENCES:
+                KNOWN_HITS.add(name)
                 print(f"KNOWN {name}: {KNOWN_DIVERGENCES[name]}")
                 print(f"  C++: {cpp_out!r}")
                 print(f"  Go : {go_out!r}")
@@ -157,7 +210,10 @@ def main():
     for name, setup, sql in CASES:
         if run_case(name, setup, sql):
             passed += 1
-    print(f"\ndiff passed={passed} failed={len(CASES) - passed} total={len(CASES)}")
+    print(
+        f"\ndiff passed={passed} failed={len(CASES) - passed} "
+        f"known={len(KNOWN_HITS)} total={len(CASES)}"
+    )
     return 0 if passed == len(CASES) else 1
 
 

@@ -55,4 +55,4 @@
 
 ## 验证与剩余工作
 
-当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、SQL/错误类型差分矩阵与本地性能基线。SIMD 已评估但暂不启用；advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是扩大差分矩阵和建立更大只读数据集的性能基线，详见 `docs/performance.md`。
+当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、31 用例 SQL/错误类型差分矩阵（11 个 C++ 已知差异标记）以及 10,000 行只读扫描/聚合基线。SIMD 已评估但暂不启用；advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是引擎级批量写入路径、profiling 驱动的 SIMD 决策，以及按需扩展差分矩阵，详见 `docs/performance.md`。

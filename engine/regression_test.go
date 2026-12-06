@@ -108,6 +108,33 @@ func TestUpsertReturning(t *testing.T) {
 	}
 }
 
+func TestLikeAnchoredWildcards(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+
+	mustExec(t, db, "CREATE TABLE names (name TEXT)")
+	for _, name := range []string{"alpha", "beta", "gamma"} {
+		mustExec(t, db, "INSERT INTO names VALUES ('"+name+"')")
+	}
+
+	for _, tc := range []struct {
+		sql  string
+		want string
+	}{
+		{"SELECT name FROM names WHERE name LIKE 'a%' ORDER BY name", "alpha"},
+		{"SELECT name FROM names WHERE name LIKE '%e%' ORDER BY name", "beta"},
+		{"SELECT name FROM names WHERE name LIKE 'a_pha'", "alpha"},
+	} {
+		rs := mustQuery(t, db, tc.sql)
+		if len(rs.Rows) != 1 || rs.Rows[0][0].S != tc.want {
+			t.Fatalf("%q = %+v, want %q", tc.sql, rs.Rows, tc.want)
+		}
+	}
+}
+
 func TestCorruptWALRejectedOnOpen(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "db")
 	db, err := Open(dir)

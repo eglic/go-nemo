@@ -1595,39 +1595,36 @@ func truthy(v Value) bool {
 }
 
 func likeMatch(s, pattern string) bool {
-	pattern = strings.ReplaceAll(pattern, "%", "*")
-	pattern = strings.ReplaceAll(pattern, "_", "?")
-	parts := strings.Split(pattern, "*")
-	if len(parts) == 1 {
-		matched, _ := pathMatch(pattern, s)
-		return matched
-	}
-	pos := 0
-	for i, part := range parts {
-		if part == "" {
-			continue
-		}
-		idx := strings.Index(s[pos:], part)
-		if idx < 0 {
+	// SQL LIKE is anchored at both ends: % matches any run of characters and
+	// _ matches exactly one character. The previous conversion to shell-style
+	// globs made a trailing % unanchored, so 'a%' also matched 'beta'.
+	runes, pat := []rune(s), []rune(pattern)
+	si, pi := 0, 0
+	star, retry := -1, 0
+	for si < len(runes) {
+		switch {
+		case pi < len(pat) && pat[pi] == '_':
+			pi++
+			si++
+		case pi < len(pat) && pat[pi] == runes[si]:
+			pi++
+			si++
+		case pi < len(pat) && pat[pi] == '%':
+			star = pi
+			pi++
+			retry = si
+		case star >= 0:
+			pi = star + 1
+			retry++
+			si = retry
+		default:
 			return false
 		}
-		pos += idx + len(part)
-		_ = i
 	}
-	return true
-}
-
-func pathMatch(pattern, s string) (bool, error) {
-	out := true
-	if len(pattern) != len(s) {
-		out = false
+	for pi < len(pat) && pat[pi] == '%' {
+		pi++
 	}
-	for i := 0; i < len(pattern) && i < len(s); i++ {
-		if pattern[i] != '?' && pattern[i] != s[i] {
-			out = false
-		}
-	}
-	return out, nil
+	return pi == len(pat)
 }
 
 // ---- sequences --------------------------------------------------------------
