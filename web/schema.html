@@ -4,12 +4,15 @@
 <div class="panel">
 <h2>表</h2>
 {{if .Schema.Tables}}<table>
-<tr><th>表</th><th>列数</th><th>类型</th></tr>
+<tr><th>表</th><th>说明</th><th>列数</th><th>类型</th></tr>
 {{range .Schema.Tables}}<tr>
 <td><a href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table"></i> {{.Name}}</a></td>
+<td class="small muted">{{.Comment}}</td>
 <td>{{len .Columns}}</td>
 <td>{{if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag">本地</span>{{end}}</td>
 </tr>{{end}}
 </table>{{else}}<p class="muted">没有表。</p>{{end}}
 </div>
+{{if .Schema.Enums}}<div class="panel"><h2>ENUM</h2><table><tr><th>名称</th><th>值</th></tr>{{range .Schema.Enums}}<tr><td>{{.Name}}</td><td class="small">{{.Values}}</td></tr>{{end}}</table></div>{{end}}
+{{if .Schema.Sequences}}<div class="panel"><h2>SEQUENCE</h2><table><tr><th>名称</th><th>当前值</th><th>步长</th></tr>{{range .Schema.Sequences}}<tr><td>{{.Name}}</td><td>{{.CurrentVal}}</td><td>{{.IncrementBy}}</td></tr>{{end}}</table></div>{{end}}
 {{template "foot" .}}{{end}}

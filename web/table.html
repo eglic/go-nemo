@@ -1,9 +1,10 @@
 {{define "table"}}{{template "head" .}}
 <h1>{{.Table.Name}} {{if .Table.External}}<span class="tag ext">SQLite 只读</span>{{end}}</h1>
+{{if .Table.Comment}}<p class="muted">{{.Table.Comment}}</p>{{end}}
 <div class="panel">
 <h2>字段</h2>
-<table><tr><th>名称</th><th>类型</th><th>NULL</th><th>主键</th></tr>
-{{range .Table.Columns}}<tr><td>{{.Name}}</td><td>{{.Type}}</td><td>{{if .Nullable}}是{{else}}否{{end}}</td><td>{{if .PrimaryKey}}是{{else}}否{{end}}</td></tr>{{end}}
+<table><tr><th>名称</th><th>类型</th><th>说明</th><th>NULL</th><th>主键</th></tr>
+{{range .Table.Columns}}<tr><td>{{.Name}}</td><td>{{.Type}}</td><td class="small muted">{{.Comment}}</td><td>{{if .Nullable}}是{{else}}否{{end}}</td><td>{{if .PrimaryKey}}是{{else}}否{{end}}</td></tr>{{end}}
 </table>
 </div>
 <div class="panel">

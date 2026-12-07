@@ -45,9 +45,11 @@ type Server struct {
 }
 
 type schemaView struct {
-	Name     string
-	External bool
-	Tables   []tableSummary
+	Name      string
+	External  bool
+	Tables    []tableSummary
+	Enums     []engine.EnumInfo
+	Sequences []engine.SequenceInfo
 }
 
 type tableSummary struct {
@@ -55,6 +57,7 @@ type tableSummary struct {
 	FullName string
 	Columns  []engine.ColumnInfo
 	External bool
+	Comment  string
 }
 
 type tableView struct {
@@ -207,7 +210,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		if i := strings.IndexByte(base, '.'); i > 0 {
 			base = base[i+1:]
 		}
-		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: t.Name, Columns: t.Columns, External: t.External})
+		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: t.Name, Columns: t.Columns, External: t.External, Comment: t.Comment})
 	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {
@@ -215,6 +218,10 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 	}
 	for i := range out {
 		sortSchemas(&out[i])
+		if out[i].Name == "main" {
+			out[i].Enums = cat.Enums
+			out[i].Sequences = cat.Sequences
+		}
 	}
 	sortSchemaList(out)
 	return out, len(cat.Tables), nil
