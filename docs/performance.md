@@ -68,7 +68,7 @@ checkpoint、`Close` 和 VACUUM 仍会重写表页与 state；它们的耗时没
 - 只覆盖 10,000 行级别，没有百万行或并发压测。
 - 只覆盖单进程、本地文件系统；没有网络盘或低 fsync 环境。
 - UPDATE/DELETE 的索引快路径尚未实现；带索引表仍走完整页重写。
-- 显式事务首次写入仍使用完整快照；只有 autocommit 的常见 DML 走 sparse view。
+- 显式事务 DML 已使用惰性快照；更老的只读快照仍可能退回完整物化。
 - Open 仍需扫描表页重建 `RecordID`/`RowID`，大库启动是 O(rows)。
 
 ## 下一步

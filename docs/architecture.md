@@ -68,7 +68,7 @@ flowchart LR
 
 共享表只保留 RecordID/RowID/Flags 等句柄，行值通过 `rowAt` 从磁盘页解码，并放入有界行窗口。page cache 命中时 `rowAt` 借用只读镜像，避免每行复制 8KB。
 
-显式事务首次访问表时用 `snapshotTable` 物化快照；非事务查询直接读共享表。当快照早于 `publishTS` 时走版本链，否则读当前行。索引探测只产生候选超集，最终结果仍由 WHERE 完整求值。
+显式事务首次访问表时用 `lazySnapshotView` 记录可见 RowID，行值在 `rowAt` 时从版本链解析；更老的只读快照仍可能退回 `snapshotTable`。非事务查询直接读共享表。当快照早于 `publishTS` 时走版本链，否则读当前行。索引探测只产生候选超集，最终结果仍由 WHERE 完整求值。
 
 ### 恢复与检查点
 
@@ -92,7 +92,7 @@ WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存
 | checkpoint/Close | 仍重写表页与 state | 和 VACUUM/压缩一起做增量维护 |
 | UPDATE/DELETE | 无索引时扫描全表定位目标 | 写只改目标 slot，但读放大仍是 O(N) |
 | 索引表 | B+ 树每次提交重建 | 先保证根与 WAL 一致，后续做增量索引 |
-| 显式事务 | 首次写仍物化完整快照 | autocommit 已有 sparse view，显式事务后置 |
+| 旧快照读取 | 早于 publishTS 的只读路径仍可能整表物化 | DML 已用惰性视图，只读快照后续再做按需解析 |
 | 快照物化 | `snapshotTable` 复制可见行 | 长事务内存与表大小相关 |
 | 多进程 | advisory lock 为 best-effort | 本地单进程优先 |
 | C ABI | JSON 传参/结果 | 大整数和类型映射仍需收紧 |

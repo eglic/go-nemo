@@ -48,7 +48,7 @@ go test -race ./engine ./driver
 
 - 单进程、本地目录使用；不是多用户服务端，也不提供网络协议。
 - 适合中等数据量；`Close`/checkpoint 仍会重写表页与 state，大库维护成本尚未摊平。
-- autocommit 的无索引 INSERT/UPDATE/DELETE 走稀疏写路径；显式事务和索引表仍用完整快照。
+- autocommit 与显式事务 DML 都使用惰性快照；带索引表仍走完整页重写，旧快照读取仍可能物化。
 - 命令行工具在 `features/CLI` 分支开发，尚未合并；Python 包尚未发布。
 - 不建议直接承载生产数据；容量、故障注入和长期恢复矩阵仍在建设中。
 
