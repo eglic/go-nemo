@@ -89,7 +89,10 @@ type DB struct {
 	sequences map[string]*Sequence
 	views     map[string]string
 	indexes   map[string]*IndexMeta
-	schemas   map[string]uint32 // schema name -> catalog schema id
+	// constraints holds column CHECK/FK definitions. They are persisted in a
+	// sidecar file, not in NST1, to keep the reference byte layout intact.
+	constraints map[string][]columnConstraint
+	schemas     map[string]uint32 // schema name -> catalog schema id
 	nextTx    uint64
 	closed    bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
@@ -135,8 +138,13 @@ func Open(dir string) (*DB, error) {
 		views:     make(map[string]string),
 		indexes:   make(map[string]*IndexMeta),
 		schemas:   map[string]uint32{"main": 1},
-		active:    newActiveSnapshots(),
-		completed: make(map[uint64]bool),
+		active:      newActiveSnapshots(),
+		completed:   make(map[uint64]bool),
+		constraints: make(map[string][]columnConstraint),
+	}
+	if err := d.loadConstraints(); err != nil {
+		_ = pf.close()
+		return nil, err
 	}
 	wm, err := newWALManager(filepath.Join(dir, "wal"))
 	if err != nil {
@@ -520,6 +528,9 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 	}
 	d.walTxn = id
 	err := d.persistPages()
+	if err == nil {
+		err = d.saveConstraints()
+	}
 	d.walTxn = 0
 	if err != nil {
 		if _, abortErr := d.wal.append(walTypeTxnAbort, id, nil); abortErr != nil {

@@ -66,6 +66,7 @@ type (
 	likeExpr struct {
 		E, Pattern xexpr
 		Not        bool
+		I          bool // ILIKE: case-insensitive matching
 	}
 )
 
@@ -122,7 +123,14 @@ type xtable struct {
 	Sub   *xselect
 }
 
+type xcte struct {
+	Name  string
+	Cols  []string
+	Query *xselect
+}
+
 type xselect struct {
+	CTEs     []xcte
 	Distinct bool
 	Proj     []xproj
 	From     []xtable
@@ -183,10 +191,11 @@ type xddl struct {
 }
 
 type xalterAction struct {
-	Op      string // ADD, DROP, RENAME_COL, RENAME_TABLE, ALTER_COL
-	Col     string
-	NewName string
-	Column  Column
+	Op          string // ADD, DROP, RENAME_COL, RENAME_TABLE, ALTER_COL
+	Col         string
+	NewName     string
+	Column      Column
+	SetNullable bool // ALTER COLUMN: whether the nullable flag was specified
 }
 
 type xstmt interface{ xstmtNode() }
@@ -196,9 +205,15 @@ func (*xinsert) xstmtNode()  {}
 func (*xupdate) xstmtNode()  {}
 func (*xdelete) xstmtNode()  {}
 func (*xddl) xstmtNode()     {}
-func (*xcontrol) xstmtNode() {}
+func (*xcontrol) xstmtNode()  {}
+func (*xexplain) xstmtNode() {}
 
 type xcontrol struct{ Kind, Name string }
+
+// xexplain wraps a statement so the executor can report a plan instead of
+// executing it. EXPLAIN used to be a control statement with no operand, which
+// made the trailing-token check reject "EXPLAIN SELECT ...".
+type xexplain struct{ Stmt xstmt }
 
 type xparser struct {
 	toks         []token
@@ -410,27 +425,82 @@ func parseX(sql string) (xstmt, error) {
 	if p.cur().kind == tokEOF {
 		return nil, fmt.Errorf("empty SQL statement")
 	}
+	st, err := p.parseStatement()
+	if err != nil {
+		return nil, err
+	}
+	// Reject trailing tokens. Without this, "DELETE FROM t LIMIT 1" silently
+	// became "DELETE FROM t" and destroyed whole tables. A single trailing
+	// semicolon is accepted because the Python facade passes statements with
+	// one (e.g. "SAVEPOINT sp1;").
+	p.acceptSym(";")
+	if p.cur().kind != tokEOF {
+		return nil, fmt.Errorf("unexpected trailing token %q", p.cur().text)
+	}
+	return st, nil
+}
+
+// parseStatement parses one statement without consuming a trailing semicolon
+// or requiring EOF, so EXPLAIN can recursively parse its operand.
+func (p *xparser) parseStatement() (xstmt, error) {
 	var st xstmt
+	var err error
 	switch {
-	case p.acceptKw("SELECT") || p.acceptKw("WITH"):
-		// WITH clauses are parsed as SELECT with the leading CTE skipped.
-		if p.kw("RECURSIVE") {
-			p.next()
-		}
-		if p.acceptSym("(") {
-			depth := 1
-			for depth > 0 && p.cur().kind != tokEOF {
+	case p.kw("SELECT") || p.kw("WITH"):
+		var ctes []xcte
+		if p.acceptKw("WITH") {
+			if p.acceptKw("RECURSIVE") {
+				return nil, fmt.Errorf("recursive CTE is not supported")
+			}
+			for {
+				name, err := p.ident()
+				if err != nil {
+					return nil, err
+				}
+				var names []string
 				if p.acceptSym("(") {
-					depth++
-				} else if p.acceptSym(")") {
-					depth--
-				} else {
-					p.next()
+					for !p.sym(")") && p.cur().kind != tokEOF {
+						n, err := p.ident()
+						if err != nil {
+							return nil, err
+						}
+						names = append(names, strings.ToLower(n))
+						if !p.acceptSym(",") {
+							break
+						}
+					}
+					if err := p.expectSym(")"); err != nil {
+						return nil, err
+					}
+				}
+				if err := p.expectKw("AS"); err != nil {
+					return nil, err
+				}
+				if err := p.expectSym("("); err != nil {
+					return nil, err
+				}
+				query, err := p.parseSelect()
+				if err != nil {
+					return nil, err
+				}
+				if err := p.expectSym(")"); err != nil {
+					return nil, err
+				}
+				ctes = append(ctes, xcte{Name: strings.ToLower(name), Cols: names, Query: query})
+				if !p.acceptSym(",") {
+					break
 				}
 			}
-			p.acceptKw("SELECT")
+		}
+		if !p.kw("SELECT") {
+			return nil, fmt.Errorf("WITH must be followed by SELECT")
 		}
 		st, err = p.parseSelect()
+		if err == nil {
+			if sel, ok := st.(*xselect); ok {
+				sel.CTEs = ctes
+			}
+		}
 	case p.acceptKw("INSERT"):
 		st, err = p.parseInsert()
 	case p.acceptKw("UPDATE"):
@@ -463,7 +533,11 @@ func parseX(sql string) (xstmt, error) {
 		name, _ := p.ident()
 		st = &xcontrol{Kind: "RELEASE", Name: name}
 	case p.acceptKw("EXPLAIN"):
-		st = &xcontrol{Kind: "EXPLAIN"}
+		inner, err := p.parseStatement()
+		if err != nil {
+			return nil, err
+		}
+		st = &xexplain{Stmt: inner}
 	case p.acceptKw("ANALYZE"):
 		p.ident()
 		st = &xcontrol{Kind: "ANALYZE"}
@@ -478,14 +552,6 @@ func parseX(sql string) (xstmt, error) {
 	}
 	if err != nil {
 		return nil, err
-	}
-	// Reject trailing tokens. Without this, "DELETE FROM t LIMIT 1" silently
-	// became "DELETE FROM t" and destroyed whole tables. A single trailing
-	// semicolon is accepted because the Python facade passes statements with
-	// one (e.g. "SAVEPOINT sp1;").
-	p.acceptSym(";")
-	if p.cur().kind != tokEOF {
-		return nil, fmt.Errorf("unexpected trailing token %q", p.cur().text)
 	}
 	return st, nil
 }
@@ -1122,7 +1188,10 @@ func (p *xparser) parseColumnDef() (Column, error) {
 	if err != nil {
 		return Column{}, err
 	}
-	col := Column{Name: strings.ToLower(name)}
+	// SQL columns are nullable unless NOT NULL or PRIMARY KEY is stated.
+	// The on-disk nullable flag mirrors this (the C++ reference writes 1 for
+	// ordinary columns), so enforcement and serialization stay consistent.
+	col := Column{Name: strings.ToLower(name), Nullable: true}
 	typeName, err := p.ident()
 	if err != nil {
 		return Column{}, err
@@ -1185,26 +1254,37 @@ func (p *xparser) parseColumnDef() (Column, error) {
 			}
 		case "REFERENCES":
 			p.next()
-			p.ident()
+			refTable, err := p.ident()
+			if err != nil {
+				return col, err
+			}
+			col.RefTable = strings.ToLower(refTable)
 			if p.acceptSym("(") {
-				for !p.sym(")") && p.cur().kind != tokEOF {
-					p.next()
+				refCol, err := p.ident()
+				if err != nil {
+					return col, err
 				}
+				col.RefColumn = strings.ToLower(refCol)
 				p.acceptSym(")")
 			}
 		case "CHECK":
 			p.next()
 			if p.acceptSym("(") {
 				depth := 1
+				var parts []string
 				for depth > 0 && p.cur().kind != tokEOF {
-					if p.acceptSym("(") {
+					t := p.next()
+					if t.kind == tokSymbol && t.text == "(" {
 						depth++
-					} else if p.acceptSym(")") {
+					} else if t.kind == tokSymbol && t.text == ")" {
 						depth--
-					} else {
-						p.next()
+						if depth == 0 {
+							break
+						}
 					}
+					parts = append(parts, tokenSource(t))
 				}
+				col.Check = strings.Join(parts, " ")
 			}
 		case "GENERATED":
 			for p.cur().kind != tokEOF && !p.sym(",") && !p.sym(")") {
@@ -1321,9 +1401,89 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.Actions = append(s.Actions, xalterAction{Op: "ALTER_COL", Col: strings.ToLower(col)})
+		if !p.acceptKw("TYPE") {
+			return nil, fmt.Errorf("ALTER COLUMN %s: only TYPE is supported", col)
+		}
+		full, err := p.parseTypeSpec()
+		if err != nil {
+			return nil, err
+		}
+		typ, err := ParseType(full)
+		if err != nil {
+			return nil, err
+		}
+		action := xalterAction{Op: "ALTER_COL", Col: strings.ToLower(col)}
+		action.Column = Column{Name: strings.ToLower(col), Type: typ}
+		if p.acceptKw("NOT") {
+			if err := p.expectKw("NULL"); err != nil {
+				return nil, err
+			}
+			action.Column.Nullable = false
+			action.SetNullable = true
+		} else if p.acceptKw("NULL") {
+			action.Column.Nullable = true
+			action.SetNullable = true
+		}
+		s.Actions = append(s.Actions, action)
 	}
 	return s, nil
+}
+
+// parseTypeSpec reads a type name plus optional parenthesised arguments and
+// returns the canonical string accepted by ParseType.
+// tokenSource restores a token to SQL text. tokString carries the literal
+// without quotes, so it must be re-quoted before reparsing.
+func tokenSource(t token) string {
+	if t.kind == tokString {
+		return "'" + strings.ReplaceAll(t.text, "'", "''") + "'"
+	}
+	return t.text
+}
+
+// parseExprOnly parses a standalone expression (used for stored CHECK text).
+func parseExprOnly(sql string) (xexpr, error) {
+	toks, err := tokenizeX(sql)
+	if err != nil {
+		return nil, err
+	}
+	p := &xparser{toks: toks}
+	e, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	p.acceptSym(";")
+	if p.cur().kind != tokEOF {
+		return nil, fmt.Errorf("unexpected trailing token %q", p.cur().text)
+	}
+	return e, nil
+}
+
+func (p *xparser) parseTypeSpec() (string, error) {
+	name, err := p.ident()
+	if err != nil {
+		return "", err
+	}
+	if strings.EqualFold(name, "DOUBLE") && p.acceptKw("PRECISION") {
+		name = "DOUBLE"
+	}
+	if strings.EqualFold(name, "CHARACTER") {
+		p.acceptKw("VARYING")
+		name = "VARCHAR"
+	}
+	full := name
+	if p.acceptSym("(") {
+		var args []string
+		for p.cur().kind != tokEOF && !p.sym(")") {
+			t := p.next()
+			args = append(args, t.text)
+			if !p.acceptSym(",") {
+				break
+			}
+		}
+		p.acceptSym(")")
+		full = name + "(" + strings.Join(args, ",") + ")"
+	}
+	return full, nil
 }
 
 // ---- expression parsing ----------------------------------------------------
@@ -1448,12 +1608,13 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 		}
 		return &betweenExpr{E: e, Lo: lo, Hi: hi, Not: neg}, nil
 	case "LIKE", "ILIKE":
+		caseInsensitive := op == "ILIKE"
 		p.next()
 		pat, err := p.parseAdd()
 		if err != nil {
 			return nil, err
 		}
-		return &likeExpr{E: e, Pattern: pat, Not: neg}, nil
+		return &likeExpr{E: e, Pattern: pat, Not: neg, I: caseInsensitive}, nil
 	default:
 		if neg {
 			return nil, fmt.Errorf("unexpected NOT before %q", p.cur().text)

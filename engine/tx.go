@@ -30,6 +30,7 @@ type Tx struct {
 	id         uint64
 	mu         sync.Mutex
 	views      map[string]*Table
+	ctes       map[string]*Table // statement-scoped CTE relations, never persisted
 	savepoints []txSavepoint
 	snapshotTS uint64
 	commitTS   uint64
@@ -44,6 +45,7 @@ func newTx(db *DB, id uint64, implicit bool, snapshotTS uint64) *Tx {
 		implicit:   implicit,
 		snapshotTS: snapshotTS,
 		views:      make(map[string]*Table),
+		ctes:       make(map[string]*Table),
 	}
 }
 

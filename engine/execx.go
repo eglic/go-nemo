@@ -63,11 +63,73 @@ type aggState struct {
 	visible bool
 	rows    []*rowCtx
 	e       xexpr
+	empty   bool // synthetic group for an empty input with no GROUP BY
+}
+
+// explainStatement reports the operators the executor will actually run for
+// a parsed statement. It is deliberately a structural walk, not a cost model.
+func explainStatement(st xstmt) ResultSet {
+	rows := []Row{}
+	add := func(format string, args ...any) {
+		rows = append(rows, Row{StringValue(fmt.Sprintf(format, args...))})
+	}
+	switch s := st.(type) {
+	case *xselect:
+		for i, t := range s.From {
+			if t.Sub != nil {
+				add("%d: SUBQUERY SCAN", i+1)
+			} else if t.Alias != "" {
+				add("%d: SCAN %s AS %s", i+1, t.Name, t.Alias)
+			} else {
+				add("%d: SCAN %s", i+1, t.Name)
+			}
+			if t.Join != "" {
+				add("%d: %s JOIN", i+1, t.Join)
+			}
+		}
+		if s.Where != nil {
+			add("FILTER")
+		}
+		if len(s.GroupBy) > 0 || s.Having != nil || containsAggProj(s.Proj) {
+			add("AGGREGATE")
+		}
+		if s.Distinct {
+			add("DEDUPLICATE")
+		}
+		if len(s.OrderBy) > 0 {
+			add("SORT")
+		}
+		if s.SetOp != "" {
+			add("SET %s", s.SetOp)
+		}
+		if s.Offset != nil {
+			add("OFFSET")
+		}
+		if s.Limit != nil {
+			add("LIMIT")
+		}
+	case *xinsert:
+		add("INSERT INTO %s", s.Table)
+	case *xupdate:
+		add("UPDATE %s", s.Table)
+	case *xdelete:
+		add("DELETE FROM %s", s.Table)
+	case *xddl:
+		add("%s %s", s.Kind, s.Name)
+	default:
+		add("CONSTANT")
+	}
+	if len(rows) == 0 {
+		add("RESULT")
+	}
+	return ResultSet{Columns: []string{"QUERY PLAN"}, Rows: rows}
 }
 
 func (d *DB) execX(ctx context.Context, st xstmt, args []any, tx *Tx) (Result, error) {
 	switch s := st.(type) {
 	case *xselect:
+		return Result{}, fmt.Errorf("statement is not executable")
+	case *xexplain:
 		return Result{}, fmt.Errorf("statement is not executable")
 	case *xinsert:
 		return d.insertX(s, args, tx)
@@ -97,10 +159,9 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 			tx = stmt
 		}
 		return d.selectX(ctx, s, args, tx)
+	case *xexplain:
+		return explainStatement(s.Stmt), nil
 	case *xcontrol:
-		if s.Kind == "EXPLAIN" {
-			return ResultSet{Columns: []string{"QUERY PLAN"}, Rows: []Row{{StringValue("SCAN")}}}, nil
-		}
 		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
 	case *xinsert:
 		if len(s.Returning) > 0 {
@@ -257,9 +318,13 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 						MinVal: 1, MaxVal: math.MaxInt64}
 				}
 			}
-			t.Cols = append(t.Cols, c)
+		t.Cols = append(t.Cols, c)
+		if err := d.setConstraint(s.Name, c); err != nil {
+			d.mu.Unlock()
+			return Result{}, err
 		}
-		d.tables[s.Name] = t
+	}
+	d.tables[s.Name] = t
 		for _, c := range t.Cols {
 			if c.Unique && !c.PrimaryKey {
 				name := hiddenUniqueIndexName(s.Name, c.Name)
@@ -273,6 +338,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		_, ok := d.tables[s.Name]
 		if ok {
 			delete(d.tables, s.Name)
+			d.dropTableConstraints(s.Name)
 			for name, idx := range d.indexes {
 				if idx.Table == s.Name {
 					delete(d.indexes, name)
@@ -312,6 +378,23 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		t, err := d.table(s.Name)
 		if err != nil {
 			return Result{}, err
+		}
+		// Constraint metadata lives on DB, so update it before taking t.mu
+		// (the established lock order is d.mu -> t.mu).
+		for _, a := range s.Actions {
+			switch a.Op {
+			case "ADD":
+				d.mu.Lock()
+				err := d.setConstraint(s.Name, a.Column)
+				d.mu.Unlock()
+				if err != nil {
+					return Result{}, err
+				}
+			case "DROP":
+				d.mu.Lock()
+				d.dropColumnConstraint(s.Name, a.Col)
+				d.mu.Unlock()
+			}
 		}
 		t.mu.Lock()
 		var renameErr error
@@ -355,6 +438,38 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 					if t.Cols[i].Name == a.Col {
 						t.Cols[i].Name = a.NewName
 					}
+				}
+			case "ALTER_COL":
+				idx := -1
+				for i, c := range t.Cols {
+					if c.Name == a.Col {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					renameErr = fmt.Errorf("column %q does not exist in table %q", a.Col, s.Name)
+					continue
+				}
+				oldType := t.Cols[idx].Type
+				t.Cols[idx].Type = a.Column.Type
+				if a.SetNullable {
+					t.Cols[idx].Nullable = a.Column.Nullable
+				}
+				for i := range t.Rows {
+					if idx >= len(t.Rows[i]) {
+						continue
+					}
+					converted, err := t.Rows[i][idx].CastTo(a.Column.Type)
+					if err != nil && !t.Rows[i][idx].IsNull() {
+						renameErr = fmt.Errorf("ALTER COLUMN %s: cannot convert row %d: %w", a.Col, i+1, err)
+						continue
+					}
+					t.Rows[i][idx] = converted
+				}
+				if renameErr == nil && oldType != a.Column.Type {
+					// t.mu is already held; invalidateIndexCache would relock it.
+					t.indexCache = nil
 				}
 			case "RENAME_TABLE":
 				d.mu.Lock()
@@ -490,6 +605,10 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		}
 	}
 	d.mu.RUnlock()
+	prepared, err := d.prepareConstraints(s.Table)
+	if err != nil {
+		return d.insertAbort(tx, err)
+	}
 
 	for _, values := range rows {
 		row := make(Row, len(cols))
@@ -557,6 +676,12 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			}
 		}
 		_ = autoColIdx
+		if err := checkNotNull(s.Table, cols, row); err != nil {
+			return d.insertAbort(tx, err)
+		}
+		if err := prepared.validate(s.Table, cols, row); err != nil {
+			return d.insertAbort(tx, err)
+		}
 		candidates = append(candidates, row)
 	}
 
@@ -647,8 +772,16 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 							t.mu.Unlock()
 							return d.insertAbort(tx, err)
 						}
-						merged[idx], _ = v.CastTo(cols[idx].Type)
-					}
+					merged[idx], _ = v.CastTo(cols[idx].Type)
+				}
+				if err := checkNotNull(s.Table, cols, merged); err != nil {
+					t.mu.Unlock()
+					return d.insertAbort(tx, err)
+				}
+				if err := prepared.validate(s.Table, cols, merged); err != nil {
+					t.mu.Unlock()
+					return d.insertAbort(tx, err)
+				}
 				updates[found] = merged
 				t.markDirty(t.RowIDs[found])
 				indices = append(indices, found)
@@ -693,6 +826,18 @@ func firstConflictCol(m map[int]bool) int {
 		return i
 	}
 	return 0
+}
+
+// checkNotNull enforces column-level NOT NULL on a complete candidate row.
+// PRIMARY KEY and AUTOINCREMENT columns carry Nullable=false as well.
+func checkNotNull(table string, cols []Column, row Row) error {
+	for i, c := range cols {
+		if c.Nullable || i >= len(row) || !row[i].IsNull() {
+			continue
+		}
+		return fmt.Errorf("NOT NULL constraint failed: %s.%s", table, c.Name)
+	}
+	return nil
 }
 
 func (d *DB) insertAbort(tx *Tx, err error) (Result, error) {
@@ -754,6 +899,10 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 		return Result{}, err
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
+	prepared, err := d.prepareConstraints(s.Table)
+	if err != nil {
+		return d.dmlAbort(tx, err)
+	}
 	updated := 0
 	changed := map[int]bool{}
 	t.mu.Lock()
@@ -791,6 +940,14 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			}
 			next[idx], _ = v.CastTo(t.Cols[idx].Type)
 			c.values = next
+		}
+		if err := checkNotNull(s.Table, t.Cols, next); err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
+		}
+		if err := prepared.validate(s.Table, t.Cols, next); err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
 		}
 		t.Rows[i] = next
 		t.markDirty(t.RowIDs[i])
@@ -955,7 +1112,52 @@ func rowVisibleForTx(table string, flags []uint8, i int, tx *Tx) bool {
 
 // ---- SELECT -----------------------------------------------------------------
 
+// materializeCTEs evaluates WITH relations into statement-scoped tables. They
+// are attached to the transaction rather than the catalog, so they never get
+// persisted and cannot collide with concurrent statements.
+func (d *DB) materializeCTEs(ctx context.Context, ctes []xcte, args []any, tx *Tx) error {
+	if len(ctes) == 0 {
+		return nil
+	}
+	if tx == nil {
+		return fmt.Errorf("CTE requires a transaction context")
+	}
+	for _, c := range ctes {
+		rs, err := d.selectX(ctx, c.Query, args, tx)
+		if err != nil {
+			return fmt.Errorf("CTE %s: %w", c.Name, err)
+		}
+		t := &Table{Name: c.Name}
+		for i, name := range rs.Columns {
+			typ := TypeText
+			for _, row := range rs.Rows {
+				if i < len(row) && !row[i].IsNull() {
+					typ = row[i].Kind
+					break
+				}
+			}
+			if i < len(c.Cols) {
+				name = c.Cols[i]
+			}
+			t.Cols = append(t.Cols, Column{Name: name, Table: c.Name, Type: typ, Nullable: true})
+		}
+		for _, row := range rs.Rows {
+			t.Rows = append(t.Rows, cloneRow(row))
+			t.Flags = append(t.Flags, flagCommitted)
+			t.RowIDs = append(t.RowIDs, t.versionStore().allocID())
+			t.RecordIDs = append(t.RecordIDs, RecordID{})
+		}
+		tx.mu.Lock()
+		tx.ctes[c.Name] = t
+		tx.mu.Unlock()
+	}
+	return nil
+}
+
 func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (ResultSet, error) {
+	if err := d.materializeCTEs(ctx, s.CTEs, args, tx); err != nil {
+		return ResultSet{}, err
+	}
 	if s.SetOp != "" {
 		leftSel := *s
 		leftSel.SetOp = ""
@@ -1005,7 +1207,7 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	if hasAgg {
 		groups := groupRows(rows, s.GroupBy, env)
 		for _, g := range groups {
-			env.agg = &aggState{visible: true, rows: g.rows}
+			env.agg = &aggState{visible: true, rows: g.rows, empty: g.empty}
 			if s.Having != nil {
 				v, err := evalX(s.Having, g.rows[0], env)
 				if err != nil {
@@ -1092,8 +1294,12 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	}
 	if tx != nil {
 		tx.mu.Lock()
+		cte := tx.ctes[name]
 		v := tx.views[name]
 		tx.mu.Unlock()
+		if cte != nil {
+			return cte, nil
+		}
 		if v != nil {
 			return v, nil
 		}
@@ -1428,14 +1634,17 @@ func evalProjection(proj []xproj, c *rowCtx, env *evalEnv) (Row, error) {
 }
 
 type group struct {
-	key  string
-	rows []*rowCtx
+	key   string
+	rows  []*rowCtx
+	empty bool
 }
 
 func groupRows(rows []*rowCtx, keys []xexpr, env *evalEnv) []group {
 	if len(keys) == 0 {
 		if len(rows) == 0 {
-			return []group{{key: "", rows: []*rowCtx{{}}}}
+			// SQL still emits one row for the whole-table aggregate, but the
+			// synthetic row must not make COUNT(*) report one input row.
+			return []group{{key: "", rows: []*rowCtx{{}}, empty: true}}
 		}
 		return []group{{key: "", rows: rows}}
 	}
@@ -2064,7 +2273,11 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		if v.IsNull() || pat.IsNull() {
 			return NullValue(), nil
 		}
-		ok := likeMatch(v.String(), pat.String())
+		s, pattern := v.String(), pat.String()
+		if x.I {
+			s, pattern = strings.ToLower(s), strings.ToLower(pattern)
+		}
+		ok := likeMatch(s, pattern)
 		return BoolValue(ok != x.Not), nil
 	case *funcExpr:
 		if x.Over != nil && env.window != nil {
@@ -2399,6 +2612,17 @@ func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (V
 	if env.agg == nil || !env.agg.visible {
 		return NullValue(), nil
 	}
+	if env.agg.empty {
+		// COUNT over zero rows is 0; every other aggregate is NULL. Never
+		// evaluate the argument against the synthetic row: it has no columns.
+		if name == "count" {
+			return IntValue(0), nil
+		}
+		if name == "total" {
+			return FloatValue(0), nil
+		}
+		return NullValue(), nil
+	}
 	if name == "count" && x.Star {
 		return IntValue(int64(len(env.agg.rows))), nil
 	}
@@ -2408,6 +2632,7 @@ func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (V
 	} else {
 		arg = &litExpr{V: IntValue(1)}
 	}
+	seen := map[string]bool{}
 	var sum float64
 	count := 0
 	var min, max Value
@@ -2418,6 +2643,13 @@ func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (V
 		}
 		if v.IsNull() {
 			continue
+		}
+		if x.Distinct {
+			key := v.String()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 		}
 		if count == 0 {
 			min, max = v, v

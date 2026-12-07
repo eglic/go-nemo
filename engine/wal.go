@@ -153,6 +153,12 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 		if err != nil {
 			return nil, nil, 0, err
 		}
+		if len(b) == 0 {
+			// A crash between creating the segment and writing its header
+			// leaves a 0-byte file. There are no records to replay, so treat
+			// it as an empty segment instead of refusing to open the database.
+			continue
+		}
 		if len(b) < walSegHeaderSize {
 			return nil, nil, 0, fmt.Errorf("WAL segment %d: header too short", id)
 		}
