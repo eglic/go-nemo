@@ -112,8 +112,8 @@ type DB struct {
 	views     map[string]string
 	indexes   map[string]*IndexMeta
 	// pendingIndexRoots holds B+ tree roots built by an in-flight commit.
-	// They are published to indexes + sidecar only after the WAL commit
-	// record is durable, so an aborted transaction cannot expose its tree.
+	// They are published to indexes only after the WAL commit record is
+	// durable, so an aborted transaction cannot expose its tree.
 	pendingIndexRoots map[string]uint64
 	// pendingVersionEntries holds encoded version deltas for the in-flight
 	// commit, written into the version page chain by persistPagesWith.
@@ -121,8 +121,8 @@ type DB struct {
 	pendingVersionRoot    uint64
 	versionLogRoot        uint64
 	persistVersions       bool
-	// constraints holds column CHECK/FK definitions. They are persisted in a
-	// sidecar file, not in NST1, to keep the reference byte layout intact.
+	// constraints holds column CHECK/FK definitions. They are serialized in
+	// the state payload and commit with the table metadata.
 	constraints    map[string][]columnConstraint
 	contentVersion uint64
 	// rows is the bounded LRU window of decoded rows. Shared tables resolve
@@ -285,11 +285,10 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		d.nextTx = max
 	}
 	if !opts.ReadOnly && !fresh {
-		// B+ tree pages and the index-root sidecar share the same durability
-		// model as constraints.json: tree pages are WAL-logged before commit
-		// and the sidecar is published after it. WAL replay restores the tree
-		// images; rebuilding here would double-free pages before the bitmap
-		// is refreshed.
+		// B+ tree pages and their roots share one durability model: tree pages
+		// are WAL-logged before commit and the roots are published after it.
+		// WAL replay restores the tree images; rebuilding here would double-
+		// free pages before the bitmap is refreshed.
 		d.mu.Lock()
 		ckptErr := d.checkpointLocked()
 		d.mu.Unlock()

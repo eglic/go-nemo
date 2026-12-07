@@ -57,9 +57,8 @@ type Column struct {
 	Unique        bool   `json:"unique,omitempty"`
 	Default       Value  `json:"default,omitempty"`
 	HasDefault    bool   `json:"has_default,omitempty"`
-	// Check/RefTable/RefColumn are validated against constraints.json. They
-	// are intentionally absent from the NST1 payload so the byte layout stays
-	// identical to the C++ reference format.
+	// Check/RefTable/RefColumn are serialized in the state payload; the
+	// runtime check expression is rebuilt on load.
 	Check     string `json:"check,omitempty"`
 	RefTable  string `json:"ref_table,omitempty"`
 	RefColumn string `json:"ref_column,omitempty"`

@@ -72,8 +72,9 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 	return roots, nil
 }
 
-// publishIndexRoots installs roots built by the current commit and persists
-// the sidecar. d.mu must be held and the WAL commit record must be durable.
+// publishIndexRoots installs roots built by the current commit. The roots
+// were already serialized into the state payload; d.mu must be held and the
+// WAL commit record must be durable.
 func (d *DB) publishIndexRoots() error {
 	if len(d.pendingIndexRoots) == 0 {
 		return nil

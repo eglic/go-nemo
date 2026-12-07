@@ -15,7 +15,7 @@ type columnConstraint struct {
 	RefTable  string `json:"ref_table,omitempty"`
 	RefColumn string `json:"ref_column,omitempty"`
 
-	checkExpr xexpr // runtime only, rebuilt when the sidecar is loaded
+	checkExpr xexpr // runtime only, rebuilt when state is loaded
 }
 
 // setConstraint replaces any existing CHECK/FK for one column.
