@@ -247,6 +247,11 @@ type EnumValue struct {
 // PointValue is a 1D, 2D or 3D point. Dim is 1, 2 or 3; unused coordinates
 // are zero. Coordinates are stored at full float64 precision; display
 // precision is controlled separately by @@POINT_PRECISION.
+type EnumDef struct {
+	Name   string
+	Values []string
+}
+
 type PointValue struct {
 	Dim uint8
 	X   float64
@@ -368,7 +373,7 @@ func extraString(extra any) (string, bool) {
 		b, _ := json.Marshal(x)
 		return string(b), true
 	case EnumValue:
-		return fmt.Sprintf("%d:%s", x.ID, x.Label), true
+		return x.Label, true
 	default:
 		return "", false
 	}

@@ -327,6 +327,31 @@ func (d *DB) setComment(target, value string) error {
 	return d.Flush()
 }
 
+func (d *DB) normalizeEnums(cols []Column, row Row) error {
+	for i, c := range cols {
+		if c.Type != TypeEnum || i >= len(row) || row[i].IsNull() {
+			continue
+		}
+		def := d.enums[c.EnumName]
+		if def == nil {
+			return fmt.Errorf("unknown enum type %q", c.EnumName)
+		}
+		label := row[i].String()
+		idx := -1
+		for j, v := range def.Values {
+			if v == label {
+				idx = j
+				break
+			}
+		}
+		if idx < 0 {
+			return wrapError(ErrorConstraint, ErrConstraint, "invalid %s value %q", c.EnumName, label)
+		}
+		row[i] = Value{Kind: TypeEnum, Extra: EnumValue{ID: uint32(idx), Label: label}}
+	}
+	return nil
+}
+
 func tableColumnTypeError(t Type) error {
 	switch t {
 	case TypeJSON, TypeJSONB:
@@ -349,6 +374,25 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 	}
 	switch s.Kind {
+	case "CREATE_ENUM":
+		if len(s.EnumValues) == 0 {
+			return Result{}, fmt.Errorf("ENUM %q must have at least one value", s.Name)
+		}
+		seen := map[string]bool{}
+		for _, v := range s.EnumValues {
+			if seen[v] {
+				return Result{}, fmt.Errorf("duplicate ENUM value %q", v)
+			}
+			seen[v] = true
+		}
+		d.mu.Lock()
+		if _, exists := d.enums[s.Name]; exists {
+			d.mu.Unlock()
+			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "type %q already exists", s.Name)
+		}
+		d.enums[s.Name] = &EnumDef{Name: s.Name, Values: append([]string(nil), s.EnumValues...)}
+		d.mu.Unlock()
+		return Result{}, d.Flush()
 	case "CREATE_SCHEMA":
 		d.mu.Lock()
 		_, exists := d.schemas[s.Name]
@@ -413,6 +457,16 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			if err := tableColumnTypeError(c.Type); err != nil {
 				d.mu.Unlock()
 				return Result{}, err
+			}
+			if c.Type == TypeEnum {
+				if c.EnumName == "" {
+					d.mu.Unlock()
+					return Result{}, fmt.Errorf("ENUM columns require a named enum type")
+				}
+				if d.enums[c.EnumName] == nil {
+					d.mu.Unlock()
+					return Result{}, fmt.Errorf("unknown enum type %q", c.EnumName)
+				}
 			}
 			c.Table = s.Name
 			if c.AutoIncrement || c.PrimaryKey {
@@ -531,6 +585,11 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			if a.Op == "ADD" || a.Op == "ALTER_COL" {
 				if err := tableColumnTypeError(a.Column.Type); err != nil {
 					return Result{}, err
+				}
+				if a.Column.Type == TypeEnum {
+					if a.Column.EnumName == "" || d.enums[a.Column.EnumName] == nil {
+						return Result{}, fmt.Errorf("unknown enum type %q", a.Column.EnumName)
+					}
 				}
 			}
 		}
@@ -857,6 +916,9 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 					d.advanceSeqAtLeast(autoSeqName, row[i].I)
 				}
 			}
+		}
+		if err := d.normalizeEnums(cols, row); err != nil {
+			return d.insertAbort(tx, err)
 		}
 		if err := checkNotNull(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)

@@ -179,7 +179,7 @@ func TestSchemaStateUsesCppCompatibleBareNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, tables, _, schemas, _, err := deserializeStatePayload(state)
+	_, _, tables, _, schemas, _, _, err := deserializeStatePayload(state)
 	if err != nil {
 		t.Fatal(err)
 	}

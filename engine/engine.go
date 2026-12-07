@@ -147,6 +147,7 @@ type DB struct {
 	schemas         map[string]uint32 // schema name -> catalog schema id
 	externalSchemas map[string]bool
 	externalSources []*sqliteSource
+	enums           map[string]*EnumDef
 	nextTx          uint64
 	closed          bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
@@ -239,6 +240,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		pendingIndexRoots: make(map[string]uint64),
 		schemas:           map[string]uint32{"main": 1},
 		externalSchemas:   make(map[string]bool),
+		enums:             make(map[string]*EnumDef),
 		active:            newActiveSnapshots(),
 		completed:         make(map[uint64]bool),
 		constraints:       make(map[string][]columnConstraint),
@@ -416,7 +418,7 @@ func (d *DB) loadPages() error {
 	if err != nil {
 		return err
 	}
-	sequences, views, tables, indexes, schemas, constraints, err := deserializeStatePayload(payload)
+	sequences, views, tables, indexes, schemas, constraints, enums, err := deserializeStatePayload(payload)
 	if err != nil {
 		return err
 	}
@@ -449,6 +451,7 @@ func (d *DB) loadPages() error {
 	d.tables = tables
 	d.indexes = indexes
 	d.constraints = constraints
+	d.enums = enums
 	return nil
 }
 

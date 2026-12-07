@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 )
 
@@ -21,6 +22,7 @@ type ColumnInfo struct {
 	Default       string
 	Length        int
 	Comment       string
+	EnumName      string
 }
 
 // TableInfo is a catalog snapshot of one table.
@@ -61,6 +63,12 @@ type Catalog struct {
 	Views           map[string]string
 	Indexes         []IndexInfo
 	Sequences       []SequenceInfo
+	Enums           []EnumInfo
+}
+
+type EnumInfo struct {
+	Name   string
+	Values []string
 }
 
 // Catalog returns a deep snapshot of all metadata. Callers may freely mutate
@@ -86,6 +94,9 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	}
 	for name, sql := range d.views {
 		c.Views[name] = sql
+	}
+	for name, e := range d.enums {
+		c.Enums = append(c.Enums, EnumInfo{Name: name, Values: append([]string(nil), e.Values...)})
 	}
 	for _, idx := range d.indexes {
 		c.Indexes = append(c.Indexes, IndexInfo{Name: idx.Name, Table: idx.Table, Column: idx.Column, Unique: idx.Unique})
@@ -113,7 +124,7 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 				Name: col.Name, Type: col.Type.String(), Nullable: col.Nullable,
 				PrimaryKey: col.PrimaryKey, Unique: col.Unique,
 				AutoIncrement: col.AutoIncrement, HasDefault: col.HasDefault,
-				Default: col.Default.String(), Length: col.Length, Comment: col.Comment,
+				Default: col.Default.String(), Length: col.Length, Comment: col.Comment, EnumName: col.EnumName,
 			})
 		}
 		t.mu.RUnlock()
@@ -121,6 +132,7 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	}
 	sortStrings(c.Schemas)
 	sortStrings(c.ExternalSchemas)
+	sort.Slice(c.Enums, func(i, j int) bool { return c.Enums[i].Name < c.Enums[j].Name })
 	return c, nil
 }
 

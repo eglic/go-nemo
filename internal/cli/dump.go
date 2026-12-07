@@ -97,6 +97,9 @@ func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
 		externalSchemas[name] = true
 	}
 	if onlyTable == "" {
+		for _, e := range cat.Enums {
+			fmt.Fprintf(w, "CREATE TYPE %s AS ENUM (%s);\n", e.Name, quoteList(e.Values))
+		}
 		for _, name := range cat.Schemas {
 			if name == "main" || name == "" || externalSchemas[name] {
 				continue
@@ -148,6 +151,9 @@ func tableDDL(t engine.TableInfo) string {
 	var cols []string
 	for _, c := range t.Columns {
 		typ := c.Type
+		if strings.EqualFold(typ, "ENUM") && c.EnumName != "" {
+			typ = c.EnumName
+		}
 		if c.Length > 0 && (strings.EqualFold(typ, "VARCHAR") || strings.EqualFold(typ, "CHAR")) {
 			typ = fmt.Sprintf("%s(%d)", typ, c.Length)
 		}
@@ -311,4 +317,12 @@ func sqlLiteral(v engine.Value) string {
 
 func quoteSQL(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func quoteList(v []string) string {
+	parts := make([]string, len(v))
+	for i, s := range v {
+		parts[i] = quoteSQL(s)
+	}
+	return strings.Join(parts, ", ")
 }

@@ -62,6 +62,7 @@ type Column struct {
 	RefColumn string `json:"ref_column,omitempty"`
 	Length    int    `json:"length,omitempty"`
 	Comment   string `json:"comment,omitempty"`
+	EnumName  string `json:"enum_name,omitempty"`
 }
 
 type tupleColumn struct {

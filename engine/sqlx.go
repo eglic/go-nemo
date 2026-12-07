@@ -191,6 +191,7 @@ type xddl struct {
 	Actions         []xalterAction
 	ViewSQL         string
 	Seq             *Sequence
+	EnumValues      []string
 	Extra           string
 }
 
@@ -1086,6 +1087,36 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("OR") {
 		p.acceptKw("REPLACE")
 	}
+	if p.acceptKw("TYPE") {
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("AS"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("ENUM"); err != nil {
+			return nil, err
+		}
+		if err := p.expectSym("("); err != nil {
+			return nil, err
+		}
+		s := &xddl{Kind: "CREATE_ENUM", Name: strings.ToLower(name)}
+		for !p.sym(")") && p.cur().kind != tokEOF {
+			t := p.next()
+			if t.kind != tokString {
+				return nil, fmt.Errorf("ENUM values must be strings")
+			}
+			s.EnumValues = append(s.EnumValues, t.text)
+			if !p.acceptSym(",") {
+				break
+			}
+		}
+		if err := p.expectSym(")"); err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
 	if p.acceptKw("SCHEMA") {
 		s := &xddl{Kind: "CREATE_SCHEMA"}
 		if p.acceptKw("IF") {
@@ -1349,7 +1380,11 @@ func (p *xparser) parseColumnDef() (Column, error) {
 	}
 	col.Type, err = ParseType(full)
 	if err != nil {
-		return col, err
+		if strings.ToUpper(typeName) == "ENUM" {
+			return col, err
+		}
+		col.Type = TypeEnum
+		col.EnumName = strings.ToLower(typeName)
 	}
 	col.Table = ""
 	for p.cur().kind == tokIdent {

@@ -41,6 +41,17 @@
 
 复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；SQL 字面量与通用 `CAST` 支持不完整。`JSON`/`JSONB` 不能出现在普通表列定义中，`INTERVAL` 不能作为表列类型；JSON 表与原型是后续独立能力。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。
 
+### ENUM 类型
+
+ENUM 是全局类型，普通表可以直接使用：
+
+```sql
+CREATE TYPE mood AS ENUM ('happy', 'sad');
+CREATE TABLE t (id INT PRIMARY KEY, m mood);
+```
+
+不接受内联匿名 `ENUM(...)` 列定义；ENUM 定义随 state 持久化，`dump --ddl` 会输出 `CREATE TYPE`。
+
 ### POINT 与输出精度
 
 `POINT` 接受三种构造：
