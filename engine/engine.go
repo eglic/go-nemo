@@ -101,6 +101,10 @@ type DB struct {
 	sequences map[string]*Sequence
 	views     map[string]string
 	indexes   map[string]*IndexMeta
+	// pendingIndexRoots holds B+ tree roots built by an in-flight commit.
+	// They are published to indexes + sidecar only after the WAL commit
+	// record is durable, so an aborted transaction cannot expose its tree.
+	pendingIndexRoots map[string]uint64
 	// constraints holds column CHECK/FK definitions. They are persisted in a
 	// sidecar file, not in NST1, to keep the reference byte layout intact.
 	constraints map[string][]columnConstraint
@@ -176,18 +180,19 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		return fail(err)
 	}
 	d := &DB{
-		dir:         dir,
-		pf:          pf,
-		tables:      make(map[string]*Table),
-		sequences:   make(map[string]*Sequence),
-		views:       make(map[string]string),
-		indexes:     make(map[string]*IndexMeta),
-		schemas:     map[string]uint32{"main": 1},
-		active:      newActiveSnapshots(),
-		completed:   make(map[uint64]bool),
-		constraints: make(map[string][]columnConstraint),
-		readOnly:    opts.ReadOnly,
-		lock:        lock,
+		dir:               dir,
+		pf:                pf,
+		tables:            make(map[string]*Table),
+		sequences:         make(map[string]*Sequence),
+		views:             make(map[string]string),
+		indexes:           make(map[string]*IndexMeta),
+		pendingIndexRoots: make(map[string]uint64),
+		schemas:           map[string]uint32{"main": 1},
+		active:            newActiveSnapshots(),
+		completed:         make(map[uint64]bool),
+		constraints:       make(map[string][]columnConstraint),
+		readOnly:          opts.ReadOnly,
+		lock:              lock,
 	}
 	cleanup := func(err error) (*DB, error) {
 		if d.wal != nil {
@@ -236,6 +241,15 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 			return cleanup(err)
 		}
 	}
+	// Sidecars load after NST1 has populated tables and indexes. Logical row
+	// ids must be restored before index roots, otherwise a B+ tree would
+	// resolve to different rows after reopen.
+	if err := d.loadRowIDs(); err != nil {
+		return cleanup(err)
+	}
+	if err := d.loadIndexRoots(); err != nil {
+		return cleanup(err)
+	}
 	// Load the free page bitmap after WAL recovery: redo may have rewritten
 	// bitmap pages, and the header root is only final once recovery completes.
 	// C++ databases without a bitmap chain simply yield an empty free set.
@@ -247,6 +261,11 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		d.nextTx = max
 	}
 	if !opts.ReadOnly && !fresh {
+		// B+ tree pages and the index-root sidecar share the same durability
+		// model as constraints.json: tree pages are WAL-logged before commit
+		// and the sidecar is published after it. WAL replay restores the tree
+		// images; rebuilding here would double-free pages before the bitmap
+		// is refreshed.
 		d.mu.Lock()
 		ckptErr := d.checkpointLocked()
 		d.mu.Unlock()
@@ -571,7 +590,21 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 		}
 	}
 
-	// 4. Free page bitmap. Must come last: it may allocate its own metadata
+	// 4. B+ tree index pages. Build fresh trees from the persisted table
+	// images so an aborted view never becomes an index root. New roots stay
+	// pending until the WAL commit record is durable.
+	if len(d.indexes) > 0 {
+		roots, err := d.rebuildIndexTrees(overrides)
+		if err != nil {
+			return err
+		}
+		d.pendingIndexRoots = make(map[string]uint64, len(roots))
+		for name, root := range roots {
+			d.pendingIndexRoots[name] = root
+		}
+	}
+
+	// 5. Free page bitmap. Must come last: it may allocate its own metadata
 	// pages, and its contents describe the page set after all rewrites above.
 	if err := d.pf.persistFreeBitmap(); err != nil {
 		return err
@@ -614,6 +647,7 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 	}
 	d.walTxn = 0
 	if err != nil {
+		d.discardIndexRoots()
 		if _, abortErr := d.wal.append(walTypeTxnAbort, id, nil); abortErr != nil {
 			return abortErr
 		}
@@ -623,6 +657,9 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 		return err
 	}
 	if _, err := d.wal.append(walTypeTxnCommit, id, nil); err != nil {
+		return err
+	}
+	if err := d.publishIndexRoots(); err != nil {
 		return err
 	}
 	if err := d.syncContentVersion(); err != nil {

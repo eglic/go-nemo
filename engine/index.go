@@ -299,15 +299,62 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[i
 		return nil
 	}
 	indexes := d.tableIndexes(probe.table)
-	d.ensureIndexCache(t)
+
+	// A B+ tree is materialised at commit time. Only the shared table (the
+	// current committed state) may use it: a private view with its own writes
+	// or an older snapshot falls back to the in-memory hash cache so read-
+	// your-own-writes and statement snapshots stay correct.
+	d.mu.RLock()
+	shared := d.tables[probe.table]
+	d.mu.RUnlock()
+	treeOK := shared != nil && t == shared
+	if treeOK {
+		t.mu.RLock()
+		treeOK = len(t.dirty) == 0
+		t.mu.RUnlock()
+	}
+	if !treeOK {
+		d.ensureIndexCache(t)
+	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if t.indexCache == nil {
-		return nil
+
+	// Map logical row ids to positions in this view. The same id can appear
+	// in shared state and in a transaction view; tree lookups return ids, so
+	// converting through RowIDs keeps MVCC views consistent.
+	positions := make(map[uint64][]int, len(t.RowIDs))
+	for i, id := range t.RowIDs {
+		if id != 0 {
+			positions[id] = append(positions[id], i)
+		}
 	}
+
 	out := map[int]bool{}
 	for _, idx := range indexes {
 		if !strings.EqualFold(idx.Column, probe.column) {
+			continue
+		}
+		if treeOK && validPageID(idx.RootPage) {
+			var ids []uint64
+			var err error
+			if probe.op == "=" {
+				ids, err = d.pf.btreeLookup(idx.RootPage, indexValueKey(probe.lo))
+			} else {
+				ids, err = d.pf.btreeRange(idx.RootPage, probe)
+			}
+			if err != nil {
+				continue
+			}
+			for _, id := range ids {
+				for _, row := range positions[id] {
+					out[row] = true
+				}
+			}
+			continue
+		}
+		// Legacy in-memory hash fallback for indexes whose B+ tree has not
+		// been built yet (e.g. a freshly created index before the first Flush).
+		if t.indexCache == nil {
 			continue
 		}
 		keys, ok := t.indexCache[idx.Name]

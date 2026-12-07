@@ -251,6 +251,7 @@ func (t *Tx) finish(implicit bool) error {
 // abortTxnLocked emits the WAL records that close a failed transaction. d.mu
 // must be held; no in-memory versions were installed for this transaction.
 func (d *DB) abortTxnLocked(txID uint64) {
+	d.discardIndexRoots()
 	if _, err := d.wal.append(walTypeTxnAbort, txID, nil); err != nil {
 		return
 	}
@@ -320,6 +321,11 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 		shared.RootPage = overlay.RootPage
 		shared.pageCacheCurrent = true
 		shared.mu.Unlock()
+	}
+	// Sidecars are written after in-memory installation so they capture the
+	// committed row identities and B+ tree roots.
+	if err := d.publishIndexRoots(); err != nil {
+		return 0, err
 	}
 	atomic.StoreUint64(&d.publishTS, ts)
 	advanceCommitTS(d, ts)

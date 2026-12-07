@@ -176,6 +176,9 @@ type IndexMeta struct {
 	Table  string
 	Column string
 	Unique bool
+	// RootPage is the on-disk B+ tree root. It lives in index_roots.json
+	// rather than NST1 so the C++ byte layout stays untouched.
+	RootPage uint64
 }
 
 func bareTableName(name string) string {
