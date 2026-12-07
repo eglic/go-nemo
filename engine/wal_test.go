@@ -47,7 +47,7 @@ func TestWALSegmentStartsAtOne(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	if _, err := os.Stat(filepath.Join(dir, "wal", "0000000000000001.wal")); err != nil {
-		t.Fatalf("C++-style WAL segment missing: %v", err)
+		t.Fatalf("legacy-style WAL segment missing: %v", err)
 	}
 }
 

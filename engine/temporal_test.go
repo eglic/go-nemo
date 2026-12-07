@@ -44,7 +44,7 @@ func temporalScalar(t *testing.T, rs ResultSet) string {
 }
 
 // TestDatePartOnDateColumn: date_part on a DATE (days since 1970) must not
-// interpret the day count as microseconds (the old DS.md inconsistency).
+// interpret the day count as microseconds (the old review inconsistency).
 func TestDatePartOnDateColumn(t *testing.T) {
 	db := temporalDB(t)
 	temporalExec(t, db, "CREATE TABLE d (v DATE)")
@@ -79,7 +79,7 @@ func TestDatePartOnTimestampColumn(t *testing.T) {
 }
 
 // TestDatePartOnISOString: an ISO string argument must be parsed as a civil
-// time, matching the C++ reference behaviour.
+// time, matching the legacy reference behaviour.
 func TestDatePartOnISOString(t *testing.T) {
 	db := temporalDB(t)
 	rs := temporalQuery(t, db, "SELECT date_part('year', '2021-07-04T13:45:00'), date_part('month', '2021-07-04')")

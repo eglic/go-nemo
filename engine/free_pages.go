@@ -111,7 +111,7 @@ func (pf *PagedFile) pushFree(id uint64) {
 }
 
 // releasePage returns a page to the free set. Metadata pages and page 0 are
-// rejected, matching C++ DiskManager::deallocate_page.
+// rejected, matching legacy disk manager::deallocate_page.
 func (pf *PagedFile) releasePage(id uint64) error {
 	if id == 0 {
 		return fmt.Errorf("cannot free page 0")
@@ -175,7 +175,7 @@ func pageIDs(pages []Page) []uint64 {
 }
 
 // allocatePage reuses a freed page when one is available; otherwise it extends
-// the file, matching C++ DiskManager::allocate_page.
+// the file, matching legacy disk manager::allocate_page.
 func (pf *PagedFile) allocatePage() (uint64, Page, error) {
 	for len(pf.freePages) > 0 {
 		id := pf.freePages[len(pf.freePages)-1]

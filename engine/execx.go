@@ -3,7 +3,7 @@
 package engine
 
 // Extended execution layer. It evaluates the AST produced by sqlx.go against
-// the paged tables and mirrors the C++ engine's read-committed semantics.
+// the paged tables and mirrors the legacy engine's read-committed semantics.
 
 import (
 	"context"
@@ -208,7 +208,7 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 	case "VACUUM":
 		// persistPages repacks every table from the front and releases trailing
 		// empty pages into the free chain. Checkpoint also truncates the WAL,
-		// matching the C++ "compact on checkpoint or VACUUM" behaviour.
+		// matching the legacy "compact on checkpoint or VACUUM" behaviour.
 		return Result{}, d.checkpointLocked(true)
 	default:
 		return Result{}, nil
@@ -231,7 +231,7 @@ func ensureSchemaForTableLocked(d *DB, name string) error {
 }
 
 // ensureTableBareNameLocked rejects duplicate bare table names across schemas.
-// The C++ SQL state format indexes tables by bare name, so two schemas cannot
+// The legacy SQL state format indexes tables by bare name, so two schemas cannot
 // both contain "t" without breaking binary compatibility. d.mu must be held.
 func ensureTableBareNameLocked(d *DB, name, except string) error {
 	bare := bareTableName(name)
@@ -240,7 +240,7 @@ func ensureTableBareNameLocked(d *DB, name, except string) error {
 			continue
 		}
 		if bareTableName(existing) == bare {
-			return fmt.Errorf("table %q conflicts with %q: duplicate bare table name is not compatible with the C++ file format", name, existing)
+			return fmt.Errorf("table %q conflicts with %q: duplicate bare table name is not compatible with the legacy file format", name, existing)
 		}
 	}
 	return nil

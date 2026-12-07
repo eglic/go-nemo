@@ -2,7 +2,7 @@
 
 package engine
 
-// Extended SQL parser. It follows the C++ engine's binder/planner naming but
+// Extended SQL parser. It follows the legacy engine's binder/planner naming but
 // keeps the AST compact: one expression interface and one statement interface.
 
 import (
@@ -1192,7 +1192,7 @@ func (p *xparser) parseColumnDef() (Column, error) {
 		return Column{}, err
 	}
 	// SQL columns are nullable unless NOT NULL or PRIMARY KEY is stated.
-	// The on-disk nullable flag mirrors this (the C++ reference writes 1 for
+	// The on-disk nullable flag mirrors this (the legacy reference writes 1 for
 	// ordinary columns), so enforcement and serialization stay consistent.
 	col := Column{Name: strings.ToLower(name), Nullable: true}
 	typeName, err := p.ident()

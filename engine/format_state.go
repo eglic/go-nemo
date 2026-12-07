@@ -268,7 +268,7 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 	}
 	// Schema registry and table->schema mapping are encoded as reserved
 	// sequence entries so the NST1 payload layout stays byte-identical to the
-	// C++ reader's expectation. C++ indexes SQL state tables by bare name, so
+	// legacy reader's expectation. legacy indexes SQL state tables by bare name, so
 	// table names are stored bare here and expanded by Go on load.
 	for _, name := range schemaNames {
 		w.str(schemaSeqPrefix + name)
@@ -585,7 +585,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	if !r.empty() {
 		return nil, nil, nil, nil, nil, nil, fmt.Errorf("trailing bytes in state payload")
 	}
-	// NST1 stores bare table names for C++ compatibility. Restore Go's
+	// NST1 stores bare table names for legacy compatibility. Restore Go's
 	// internal schema-qualified keys from the reserved table/schema entries.
 	restoredTables := make(map[string]*Table, len(tables))
 	for bare, t := range tables {

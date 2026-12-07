@@ -15,17 +15,15 @@ const (
 	slotSize         = 12
 	tablePageHdrSize = 32
 
-	// nemo::storage::PageHeader::SIZE is 36, but C++ TablePage does all of its
-	// slotted-page pointer arithmetic with sizeof(PageHeader), which is 40 on
-	// the supported LP64 build. Its page_data origin is therefore four bytes
-	// before the serialized page. Golden .nm files use that shifted coordinate
-	// system for slot offsets and the upper bound.
-	cppPageHeaderStructSize = 40
-	tablePageCoordShift     = cppPageHeaderStructSize - pageHeaderSize // 4
+	// The legacy layout used a 40-byte in-memory page header while the serialized
+	// header is 36 bytes. Its page_data origin is four bytes before the
+	// serialized page; existing records use that shifted coordinate system.
+	legacyPageHeaderStructSize = 40
+	tablePageCoordShift        = legacyPageHeaderStructSize - pageHeaderSize // 4
 
 	// Actual byte offsets in the serialized page.
-	tablePageDataStart = pageHeaderSize + tablePageHdrSize          // 68
-	tablePageLowerInit = cppPageHeaderStructSize + tablePageHdrSize // 72
+	tablePageDataStart = pageHeaderSize + tablePageHdrSize             // 68
+	tablePageLowerInit = legacyPageHeaderStructSize + tablePageHdrSize // 72
 
 	recordFlagDeleted                   = 1 << 0
 	recordFlagHasNulls                  = 1 << 1

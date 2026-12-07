@@ -4,7 +4,7 @@ package engine
 
 // Binary-format primitives mirroring nemo::storage.
 //
-// Layout facts taken from the C++ implementation:
+// Layout facts taken from the legacy implementation:
 //   - all multi-byte integers are little endian
 //   - page size is 8192 bytes (core::DEFAULT_PAGE_SIZE)
 //   - page 0 is a 128-byte DatabaseHeader, not a regular PageHeader
@@ -164,7 +164,7 @@ func (h *DatabaseHeader) deserialize(b []byte) error {
 		h.ContentVersion = getU64(b, 116)
 	}
 	if h.FormatVersion == 1 {
-		// C++ upgrades v1 in memory: metadata root was stored in catalog_root_page.
+		// legacy format upgrades v1 in memory: metadata root was stored in catalog_root_page.
 		h.MetadataRootPage = h.CatalogRootPage
 		h.CatalogRootPage = 0
 		h.FormatVersion = 2
@@ -363,7 +363,7 @@ func (pf *PagedFile) readPage(id uint64) (Page, error) {
 }
 
 // pageBeforeImage mirrors DiskManager::write_page_impl: read the current on-disk
-// page, or synthesize the invalid empty page C++ uses when extending the file.
+// page, or synthesize the invalid empty page legacy layout uses when extending the file.
 func (pf *PagedFile) pageBeforeImage(id uint64) (Page, error) {
 	if id != 0 {
 		if p, ok := pf.cache.peek(id); ok {
@@ -522,7 +522,7 @@ func (pf *PagedFile) flushHeader() error {
 	pf.header.Checksum = calculateChecksum(page0[:dbHeaderSize])
 	pf.header.serialize(page0)
 
-	// Page 0 is replayed in WAL order by the C++ reference implementation.
+	// Page 0 is replayed in WAL order by the legacy reference implementation.
 	// Logging its before/after image closes the 8 KB in-place write window
 	// that otherwise left the database header torn after a crash.
 	if pf.walHook != nil {

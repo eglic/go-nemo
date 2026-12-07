@@ -3,7 +3,7 @@
 package engine
 
 // Row-level MVCC. Versions live in memory only: the on-disk record header
-// keeps its C++-compatible 40-byte layout, and restart starts a new epoch in
+// keeps its legacy-compatible 40-byte layout, and restart starts a new epoch in
 // which every surviving row has one initial version. This is sufficient
 // because no transaction can survive a process restart.
 

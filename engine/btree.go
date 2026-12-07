@@ -4,7 +4,7 @@ package engine
 
 // On-disk B+ tree index pages. Each index owns a root page stored in a
 // state payload, so the index and its rows commit in one WAL transaction.
-// and the C++ reference engine can still open the database. The tree stores
+// and the legacy reference engine can still open the database. The tree stores
 // normalised key strings mapped to logical row IDs; row values live in the
 // table pages and MVCC visibility is resolved after a tree lookup.
 //

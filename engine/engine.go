@@ -3,7 +3,7 @@
 package engine
 
 // DB is the paged, binary-compatible embedded engine. Its on-disk layout
-// follows the C++ reference implementation: data.nm contains 8192-byte pages,
+// follows the legacy reference implementation: data.nm contains 8192-byte pages,
 // page 0 is the DatabaseHeader, SQL state lives in an NST1 metadata page chain
 // and the catalog in an NCAT1 chain.
 
@@ -278,7 +278,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	}
 	// Load the free page bitmap after WAL recovery: redo may have rewritten
 	// bitmap pages, and the header root is only final once recovery completes.
-	// C++ databases without a bitmap chain simply yield an empty free set.
+	// legacy databases without a bitmap chain simply yield an empty free set.
 	if err := pf.initFreePages(); err != nil {
 		return cleanup(err)
 	}
@@ -667,7 +667,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	if err := d.pf.persistFreeBitmap(); err != nil {
 		return err
 	}
-	// Persist the MVCC watermark alongside the version log. C++ readers
+	// Persist the MVCC watermark alongside the version log. legacy readers
 	// ignore these header bytes, so the layout stays compatible.
 	d.pf.header.CommitTS = loadCommitTS(d)
 	d.pf.header.PublishTS = atomic.LoadUint64(&d.publishTS)
@@ -680,7 +680,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 }
 
 // Flush persists all in-memory state to data.nm inside an implicit WAL
-// transaction, matching the C++ autocommit path. DDL and manual flushes do
+// transaction, matching the legacy autocommit path. DDL and manual flushes do
 // not own row versions, so they never advance the visibility watermark.
 func (d *DB) Flush() error {
 	return d.flushWithVisibility(0)
@@ -831,13 +831,6 @@ func (d *DB) Close() error {
 	}
 	return err
 }
-
-// BinaryCompatibility marks the last nemo-py binary-compatible generation.
-// Commits from the second separation onward (0.4.0+) intentionally diverge:
-// B+ tree index pages, persistent MVCC version chains and a persisted commit
-// watermark are not understood by the C++ reference engine. NST1/NCAT1 table
-// bytes remain readable, but full bidirectional compatibility is not promised.
-const BinaryCompatibility = "nemo-py up to nss-nemo/0.3.0"
 
 // EngineVersion is exposed to the Python layer.
 func EngineVersion() string { return "nss-nemo/0.4.0" }

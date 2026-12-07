@@ -56,7 +56,7 @@ const (
 	TypeBytes  = TypeBytea
 )
 
-// Name returns the C++ TypeInfo name for the type.
+// Name returns the legacy TypeInfo name for the type.
 func (t Type) Name() string {
 	switch t {
 	case TypeNull:
@@ -156,7 +156,7 @@ func (t Type) FixedSize() int {
 	}
 }
 
-// ParseType maps both SQL spellings and C++ TypeInfo names to a TypeID.
+// ParseType maps both SQL spellings and legacy TypeInfo names to a TypeID.
 func ParseType(s string) (Type, error) {
 	name := strings.ToUpper(strings.TrimSpace(s))
 	if i := strings.IndexAny(name, "( "); i >= 0 {
