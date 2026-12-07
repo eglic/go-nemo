@@ -1351,6 +1351,18 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			next[idx], _ = v.CastTo(t.Cols[idx].Type)
 			c.values = next
 		}
+		if err := d.normalizeEnums(t.Cols, next); err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
+		}
+		if err := d.ensureJSONDoc(s.Table, t.Cols, next); err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
+		}
+		if err := checkLengths(s.Table, t.Cols, next); err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
+		}
 		if err := checkNotNull(s.Table, t.Cols, next); err != nil {
 			t.mu.Unlock()
 			return d.dmlAbort(tx, err)

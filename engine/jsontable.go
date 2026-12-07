@@ -204,6 +204,15 @@ func (d *DB) syncJSONArrays(t *Table, cols []Column, row Row, obj map[string]any
 			continue
 		}
 		child.mu.Lock()
+		for i := range child.Rows {
+			if !isRowVisible(child.Flags, i) {
+				continue
+			}
+			pr, err := child.rowAt(i)
+			if err == nil && len(pr) > 0 && equalValues(pr[0], row[keyIdx]) {
+				child.Flags[i] |= flagDeleted
+			}
+		}
 		for ordinal, item := range arr {
 			objItem, ok := item.(map[string]any)
 			if !ok {

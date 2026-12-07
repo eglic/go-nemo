@@ -123,4 +123,14 @@ func TestJSONObjectArrayChildTable(t *testing.T) {
 	if len(rs.Rows) != 2 || rs.Rows[1][0].String() != "B" {
 		t.Fatalf("child rows = %+v", rs.Rows)
 	}
+	if _, err := db.Exec(ctx, `UPDATE t SET $ = '{"id":1,"items":[{"sku":"C","qty":9}]}' WHERE id = 1`, nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err = db.Query(ctx, "SELECT sku, qty FROM t__items ORDER BY __ordinal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "C" {
+		t.Fatalf("updated child rows = %+v", rs.Rows)
+	}
 }

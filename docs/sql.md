@@ -56,7 +56,7 @@ SELECT user_setting.$ FROM user_setting;
 SELECT user_setting.$.user_id FROM user_setting;
 ```
 
-当前基础能力：原始 `$` JSONB 文档、原型标量字段、顶层默认值、顶层/嵌套 `$.field` 路径、数组下标路径 `$.items[1].sku`、`ALTER JSON TABLE ... MODIFY PROTOTYPE ADD`、原型元数据持久化。对象数组当前会生成隐藏子表 `<table>__<field>`，保存 `__parent`、`__ordinal` 和子字段；完整路径 JOIN/更新同步仍待实现。
+当前基础能力：原始 `$` JSONB 文档、原型标量字段、顶层默认值、顶层/嵌套 `$.field` 路径、数组下标路径 `$.items[1].sku`、`ALTER JSON TABLE ... MODIFY PROTOTYPE ADD`、原型元数据持久化。对象数组会生成隐藏子表 `<table>__<field>`，保存 `__parent`、`__ordinal` 和子字段；INSERT/UPDATE 会重新同步该父行的子表行，完整路径 JOIN 仍待实现。
 
 ### ENUM 类型
 
