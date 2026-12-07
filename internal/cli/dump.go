@@ -137,9 +137,6 @@ func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
 	return nil
 }
 
-// TODO(mainline): NST1 does not currently round-trip PrimaryKey/AutoIncrement
-// flags, so a reopened catalog loses them and DDL dump cannot restore PK or
-// AUTOINCREMENT. Remove this note once catalog persistence is fixed.
 func tableDDL(t engine.TableInfo) string {
 	var cols []string
 	for _, c := range t.Columns {

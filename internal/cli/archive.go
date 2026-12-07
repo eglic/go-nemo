@@ -24,21 +24,13 @@ import (
 
 const (
 	archiveFormat        = "nss-nemo-archive"
-	archiveFormatVersion = 1
+	archiveFormatVersion = 2
 	archiveManifestName  = "manifest.json"
 )
 
-// archive members are the data file plus every engine sidecar that must travel
-// with it. wal/, master.nm and lock are deliberately excluded: a fresh WAL is
-// created on extract and checkpoint rebuilds master.nm.
-var archiveMembers = []string{
-	"data.nm",
-	"meta.json",
-	"constraints.json",
-	"index_roots.json",
-	"row_ids.json",
-	"version_roots.json",
-}
+// Archive members are only the data file. Every metadata structure now lives
+// inside data.nm; wal/, master.nm and lock are recreated on extract.
+var archiveMembers = []string{"data.nm"}
 
 type archiveFile struct {
 	Name   string `json:"name"`

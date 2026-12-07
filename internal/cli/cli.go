@@ -52,8 +52,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "extract":
 		return runExtract(ctx, args[1:], stdout, stderr)
 	case "vacuum":
-		fmt.Fprintln(stderr, "vacuum is not implemented; use checkpoint or archive instead")
-		return exitNotImpl
+		return runVacuum(ctx, args[1:], stdout, stderr)
 	case "web":
 		// TODO(cli): web is the next phase.
 		fmt.Fprintf(stderr, "%s: not implemented yet\n", args[0])
@@ -75,7 +74,7 @@ func usage(w io.Writer) {
   nss-nemo checkpoint <db>
   nss-nemo archive <db> [-o out.nmz]
   nss-nemo extract file.nmz -o <dir> [--force]
-  nss-nemo vacuum <db>                 (not implemented)
+  nss-nemo vacuum <db>                 compact table pages and state
   nss-nemo web <db>                    (not implemented)
 `)
 }

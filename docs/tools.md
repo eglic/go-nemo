@@ -1,6 +1,6 @@
 # nss-nemo 命令行工具
 
-读者是使用 `nss-nemo` 排查数据、导入导出或做本地维护的开发者与运维人员。本文记录当前 CLI 的用法、边界与开发进展；SQL 语法见[SQL 参考](sql.md)，函数见[函数参考](functions.md)，存储设计见[架构](architecture.md)。
+读者是使用 `nss-nemo` 排查数据、导入导出或做本地维护的开发者与运维人员。本文记录 CLI 的用法、边界与开发进展；SQL 语法见[SQL 参考](sql.md)，函数见[函数参考](functions.md)，存储设计见[架构](architecture.md)。
 
 ## 适用对象与前置条件
 
@@ -16,10 +16,10 @@
 
 ```bash
 go build -o nss-nemo ./cmd/nss-nemo
-go test ./...
+go test ./internal/cli
 ```
 
-Windows 产物为 `nss-nemo.exe`。当前 CLI 在 `features/CLI` 分支开发，远端同名分支可获取。
+Windows 产物为 `nss-nemo.exe`。CLI 当前在 `features/CLI` 分支开发，已合并 master 0.4 线；远端同名分支可获取。
 
 ## 数据库路径
 
@@ -30,7 +30,7 @@ Windows 产物为 `nss-nemo.exe`。当前 CLI 在 `features/CLI` 分支开发，
 | `file:./data/mydb` | 去掉前缀后按目录路径 |
 | `nss-nemo://./data/mydb` | 去掉前缀后按目录路径 |
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库不存在时打开操作会创建空库，执行 `dump`、`info` 前应确认目标正确。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录只包含 `data.nm`、`wal/` 和 checkpoint 后的 `master.nm`，不再生成 JSON sidecar。
 
 ## 快速开始
 
@@ -70,7 +70,7 @@ stdin 不是终端时按脚本模式读取全部输入。当前没有 readline �
 | `dump <db> --data --table T --format csv [--header] [-o file]` | 导出 CSV |
 | `-o -` | 输出到 stdout，也是默认值 |
 
-DDL 导出会跳过内部隐藏唯一索引。当前 `PRIMARY KEY`/`AUTOINCREMENT` 在重开数据库后会从 Catalog 丢失，因此导出的 DDL 暂时不能恢复这两个标志；代码中已标记 `TODO(mainline)`。
+DDL 导出会跳过内部隐藏唯一索引。主键、UNIQUE、NOT NULL、DEFAULT 和 CHECK/FK 随 state 持久化，重开后可恢复。视图 SQL 仍按文本导出，复杂表达式可能丢失原始括号风格。
 
 ### load
 
@@ -88,7 +88,8 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 
 - `info <db>` 输出路径、引擎版本、content version、`data.nm` 大小、WAL 段数、schema/table/view/index/sequence 数量。
 - `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
-- `checkpoint <db>` 在独占锁下刷新数据与 WAL；存在活跃事务时会失败。
+- `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header；存在活跃事务时失败。
+- `checkpoint` 不再重写表页，也不压缩删除后的空间；需要压缩时执行 `vacuum`。
 
 ### archive 与 extract
 
@@ -97,11 +98,15 @@ nss-nemo archive <db> [-o out.nmz]
 nss-nemo extract out.nmz -o <dir> [--force]
 ```
 
-`archive` 以独占锁打开数据库、先 checkpoint，再把 `data.nm` 和全部 sidecar（`meta.json`、`constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json`，存在才打包）写入 zip（deflate level 5）。`wal/`、`master.nm` 和 `lock` 不打包。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
+`archive` 以独占锁打开数据库、先 checkpoint，再把 `data.nm` 写入 zip（deflate level 5）。`wal/`、`master.nm` 和 `lock` 不打包；所有元数据已经在 `data.nm` 内。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
 
-manifest 记录格式版本、引擎版本、content version、database id、页大小、数据大小与 sha256，并为每个 entry 记录大小与 sha256。`extract` 在写目标目录前逐个校验，校验失败不落盘；目标目录非空需 `--force`。解包后重建空 `wal/`，按 manifest 版本和解包后的 `data.nm` 重写 `meta.json` 指纹，避免 mtime 变化误增版本。
+manifest 记录格式版本、引擎版本、content version、database id、页大小、数据大小与 sha256，并为 entry 记录大小与 sha256。`extract` 在写目标目录前逐个校验，校验失败不落盘；目标目录非空需 `--force`。解包后重建空 `wal/`，不写 `meta.json`。
 
 归档必须 extract 后才能由引擎打开；引擎不接受 `.nmz` 作为数据库目录。
+
+### vacuum
+
+`vacuum <db>` 以独占锁打开数据库，执行全表重写和尾页回收，然后写 checkpoint。它等价于 SQL `VACUUM`，用于删除或 TRUNCATE 后回收空间。普通 `checkpoint` 不做压缩。
 
 ### 事务
 
@@ -111,41 +116,35 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 
 | 命令 | 状态 |
 | --- | --- |
-| `archive` | 可用；打包 data.nm 与全部 sidecar |
-| `extract` | 可用；逐 entry 校验 sha256，`--force` 覆盖非空目录 |
-| `vacuum` | 明确报未实现，退出码 3；等增量存储/空闲页回收 |
 | `web` | 未实现，下一步 |
 
 ## 开发进展
 
-当前分支为 `features/CLI`，骨架提交为 `754ef9e`。骨架状态：
+当前分支为 `features/CLI`，已合并 master 0.4 线。当前状态：
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | shell、`-c`、`-f`、stdin | 可用 | 基础交互与脚本 |
 | 事务控制 | 可用 | CLI 拦截 BEGIN/COMMIT/ROLLBACK |
-| `dump --ddl` | 可用 | PK/AUTOINCREMENT 待主线修复 |
+| `dump --ddl` | 可用 | 主键/UNIQUE/DEFAULT 随 state 持久化 |
 | `dump --data` SQL/CSV | 可用 | 128 行批量、CSV header |
 | `load` CSV | 可用 | header、null、batch |
-| `info`、`checkpoint` | 可用 | `info` 支持 `.nmz` 不解压列目录 |
-| `archive`、`extract` | 可用 | zip + sidecar + manifest，逐 entry sha256 校验 |
-| `vacuum` | 占位 | 退出码 3，不静默别名 checkpoint |
+| `info`、`checkpoint` | 可用 | archive info；checkpoint 只写元数据 |
+| `archive`、`extract` | 可用 | 只打包 data.nm，zip + manifest + sha256 |
+| `vacuum` | 可用 | 全表压缩并 checkpoint |
 | readline、多行编辑 | 未实现 | 后续接入纯 Go readline |
 | `web` | 未开始 | 按计划后置 |
 | `Tx.InsertRows` | 待主线 | 用于多 batch 原子导入 |
-| PK/AUTOINCREMENT 持久化 | 待主线 | 影响 DDL 回放；format v3 正在处理 |
 
-已知验证：`go test ./...` 与 `go vet` 通过；已冒烟验证 shell、dump SQL/CSV、SQL 回放、CSV 导入、事务回滚/提交、info 与 checkpoint。
+已知验证：`go test ./internal/cli`、`go test ./...` 通过；已冒烟验证 shell、dump SQL/CSV、SQL 回放、CSV 导入、事务回滚/提交、archive/extract、info 与 vacuum。
 
 ## 已知限制
 
 - 无行编辑、多行续行与语法高亮；交互体验有限。
-- `dump --ddl` 暂时不能恢复主键与自增。
 - `load` 多 batch 非原子；`--batch 0` 可整文件一次写入。
 - 复杂类型（ARRAY、DICT、JSON 等）在 CSV 中按文本处理，回读能力有限。
-- 没有 web；单文件备份用 `archive`，整目录备份仍可 `checkpoint` 后复制。
-- `.nmz` 归档必须先 extract，不能直接作为数据库目录打开。
 - CLI 不是多进程锁服务，不能替代 engine 的并发约束。
+- `archive` 只打包 `data.nm`，归档前必须 checkpoint；WAL 中未 checkpoint 的尾部不进入归档。
 
 ## 回滚方式
 
@@ -153,7 +152,7 @@ SQL 脚本用 `BEGIN`/`COMMIT` 包裹；失败时执行 `ROLLBACK`。CLI 退出�
 
 导入失败时，已提交 batch 不会自动撤销；需要整文件原子时使用 `--batch 0`，或先导入临时表再切换。
 
-DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；不要只复制 `data.nm`，`wal/`、`master.nm` 与 `constraints.json` 也需要保留。
+DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整个数据库目录包含 `data.nm`、`wal/` 和可能的 `master.nm`，不要只复制 `data.nm` 而丢掉 WAL。
 
 ## 常见问题
 
@@ -163,11 +162,10 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；不�
 | `database is locked` | 另一个进程持有锁；退出对方进程或换数据库 |
 | `unexpected trailing token` | 当前引擎语法限制，拆成单条语句或用 `-f` |
 | `load` 列数不匹配 | 检查 `--header`、`--null` 与表列顺序 |
-| dump 后主键丢失 | 主键持久化尚未修复，见开发进展 |
+| archive 后打不开 | 先 `extract` 到目录，再用目录打开 |
 
 ## 变更日志
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
-| 2026-12-07 | 0.2 | 新增 archive/extract/归档 info/vacuum 占位；archive 纳入全部 sidecar |
-| 2026-12-07 | 0.1 | 新增 CLI 工具文档与开发进展 |
+| 2026-12-07 | 0.3 | 合并 master 0.4 线；sidecar 删除、checkpoint 轻量化、vacuum/archive 更新 |

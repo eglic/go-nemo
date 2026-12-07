@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -79,26 +78,6 @@ func runExtract(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "wal"), 0o755); err != nil {
-		printError(stderr, err)
-		return exitError
-	}
-	// meta.json fingerprint must describe the extracted bytes, not the mtime
-	// or the original path. Version comes from the archive manifest.
-	sum, err := hashFile(filepath.Join(dir, "data.nm"))
-	if err != nil {
-		printError(stderr, err)
-		return exitError
-	}
-	meta := struct {
-		ContentVersion uint64 `json:"content_version"`
-		Fingerprint    string `json:"fingerprint"`
-	}{ContentVersion: manifest.ContentVersion, Fingerprint: sum}
-	mb, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		printError(stderr, err)
-		return exitError
-	}
-	if err := os.WriteFile(filepath.Join(dir, "meta.json"), mb, 0o644); err != nil {
 		printError(stderr, err)
 		return exitError
 	}

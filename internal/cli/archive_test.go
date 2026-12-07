@@ -53,9 +53,12 @@ func TestArchiveRoundTrip(t *testing.T) {
 	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitOK {
 		t.Fatalf("extract exit = %d", code)
 	}
-	for _, name := range []string{"data.nm", "meta.json", "constraints.json", "row_ids.json"} {
-		if _, err := os.Stat(filepath.Join(target, name)); err != nil {
-			t.Fatalf("extracted %s: %v", name, err)
+	if _, err := os.Stat(filepath.Join(target, "data.nm")); err != nil {
+		t.Fatalf("extracted data.nm: %v", err)
+	}
+	for _, name := range []string{"meta.json", "constraints.json", "index_roots.json", "row_ids.json", "version_roots.json"} {
+		if _, err := os.Stat(filepath.Join(target, name)); err == nil {
+			t.Fatalf("unexpected sidecar %s after extract", name)
 		}
 	}
 	if st, err := os.Stat(filepath.Join(target, "wal")); err != nil || !st.IsDir() {
