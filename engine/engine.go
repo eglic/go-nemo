@@ -798,5 +798,12 @@ func (d *DB) Close() error {
 	return err
 }
 
+// BinaryCompatibility marks the last nemo-py binary-compatible generation.
+// Commits from the second separation onward (0.4.0+) intentionally diverge:
+// B+ tree index pages, persistent MVCC version chains and a persisted commit
+// watermark are not understood by the C++ reference engine. NST1/NCAT1 table
+// bytes remain readable, but full bidirectional compatibility is not promised.
+const BinaryCompatibility = "nemo-py up to nss-nemo/0.3.0"
+
 // EngineVersion is exposed to the Python layer.
-func EngineVersion() string { return "nss-nemo/0.3.0" }
+func EngineVersion() string { return "nss-nemo/0.4.0" }
