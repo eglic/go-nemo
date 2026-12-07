@@ -57,8 +57,16 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "content_version: %d\n", db.ContentVersion())
 	fmt.Fprintf(stdout, "data.nm:         %d bytes\n", dataSize)
 	fmt.Fprintf(stdout, "wal:             %d segment(s)\n", walSegments)
+	externalTables := 0
+	for _, table := range cat.Tables {
+		if table.External {
+			externalTables++
+		}
+	}
 	fmt.Fprintf(stdout, "schemas:         %d\n", len(cat.Schemas))
+	fmt.Fprintf(stdout, "external_schemas: %d\n", len(cat.ExternalSchemas))
 	fmt.Fprintf(stdout, "tables:          %d\n", len(cat.Tables))
+	fmt.Fprintf(stdout, "external_tables: %d\n", externalTables)
 	fmt.Fprintf(stdout, "views:           %d\n", len(cat.Views))
 	fmt.Fprintf(stdout, "indexes:         %d\n", len(cat.Indexes))
 	fmt.Fprintf(stdout, "sequences:       %d\n", len(cat.Sequences))

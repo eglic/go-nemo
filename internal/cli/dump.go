@@ -92,9 +92,13 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
+	externalSchemas := make(map[string]bool, len(cat.ExternalSchemas))
+	for _, name := range cat.ExternalSchemas {
+		externalSchemas[name] = true
+	}
 	if onlyTable == "" {
 		for _, name := range cat.Schemas {
-			if name == "main" || name == "" {
+			if name == "main" || name == "" || externalSchemas[name] {
 				continue
 			}
 			fmt.Fprintf(w, "CREATE SCHEMA IF NOT EXISTS %s;\n", name)
@@ -104,6 +108,9 @@ func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
 		}
 	}
 	for _, t := range cat.Tables {
+		if t.External {
+			continue
+		}
 		if onlyTable != "" && !strings.EqualFold(t.Name, onlyTable) {
 			continue
 		}

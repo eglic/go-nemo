@@ -30,7 +30,9 @@ Windows 产物为 `nss-nemo.exe`。CLI 当前在 `features/CLI` 分支开发，�
 | `file:./data/mydb` | 去掉前缀后按目录路径 |
 | `nss-nemo://./data/mydb` | 去掉前缀后按目录路径 |
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录只包含 `data.nm`、`wal/` 和 checkpoint 后的 `master.nm`，不再生成 JSON sidecar。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 新段从 `00000001.wal` 起，`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+
+`.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔，表在首次查询时物化。
 
 ## 快速开始
 
@@ -70,7 +72,7 @@ stdin 不是终端时按脚本模式读取全部输入。当前没有 readline �
 | `dump <db> --data --table T --format csv [--header] [-o file]` | 导出 CSV |
 | `-o -` | 输出到 stdout，也是默认值 |
 
-DDL 导出会跳过内部隐藏唯一索引。主键、UNIQUE、NOT NULL、DEFAULT 和 CHECK/FK 随 state 持久化，重开后可恢复。视图 SQL 仍按文本导出，复杂表达式可能丢失原始括号风格。
+DDL 导出会跳过内部隐藏唯一索引和外部 SQLite schema。主键、UNIQUE、NOT NULL、DEFAULT 和 CHECK/FK 随 state 持久化，重开后可恢复。视图 SQL 仍按文本导出，复杂表达式可能丢失原始括号风格。
 
 ### load
 
@@ -89,6 +91,7 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 - `info <db>` 输出路径、引擎版本、content version、`data.nm` 大小、WAL 段数、schema/table/view/index/sequence 数量。
 - `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
 - `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header；存在活跃事务时失败。
+- `info` 会显示外部 SQLite schema 和表的数量；外部表不参与 checkpoint 或 dump DDL。
 - `checkpoint` 不再重写表页，也不压缩删除后的空间；需要压缩时执行 `vacuum`。
 
 ### archive 与 extract
@@ -102,11 +105,23 @@ nss-nemo extract out.nmz -o <dir> [--force]
 
 manifest 记录格式版本、引擎版本、content version、database id、页大小、数据大小与 sha256，并为 entry 记录大小与 sha256。`extract` 在写目标目录前逐个校验，校验失败不落盘；目标目录非空需 `--force`。解包后重建空 `wal/`，不写 `meta.json`。
 
-归档必须 extract 后才能由引擎打开；引擎不接受 `.nmz` 作为数据库目录。
+归档必须 extract 后才能由引擎打开；引擎不接受 `.nmz` 作为数据库目录。外部 `.db` 文件需要在部署时单独放到数据库目录。
 
 ### vacuum
 
 `vacuum <db>` 以独占锁打开数据库，执行全表重写和尾页回收，然后写 checkpoint。它等价于 SQL `VACUUM`，用于删除或 TRUNCATE 后回收空间。普通 `checkpoint` 不做压缩。
+
+### 错误日志与系统变量
+
+错误日志固定为 `<db>/error.log`，只记录失败事件，默认开启。SQL 可以控制：
+
+```sql
+SET @@ERROR_LOG = OFF;
+SET @@ERROR_LOG = ON;
+SELECT @@ERROR_LOG;
+```
+
+设置持久化在 `data.nm` header；关闭后失败事件不再写日志。只读打开时不能修改该开关。
 
 ### 事务
 
@@ -132,6 +147,8 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 | `info`、`checkpoint` | 可用 | archive info；checkpoint 只写元数据 |
 | `archive`、`extract` | 可用 | 只打包 data.nm，zip + manifest + sha256 |
 | `vacuum` | 可用 | 全表压缩并 checkpoint |
+| 外部 SQLite schema | 可用 | `*.db` 只读挂载，名称受限，不支持热插拔 |
+| `@@ERROR_LOG` / error.log | 可用 | 数据库级持久开关，只记失败 |
 | readline、多行编辑 | 未实现 | 后续接入纯 Go readline |
 | `web` | 未开始 | 按计划后置 |
 | `Tx.InsertRows` | 待主线 | 用于多 batch 原子导入 |
@@ -162,7 +179,8 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 | `database is locked` | 另一个进程持有锁；退出对方进程或换数据库 |
 | `unexpected trailing token` | 当前引擎语法限制，拆成单条语句或用 `-f` |
 | `load` 列数不匹配 | 检查 `--header`、`--null` 与表列顺序 |
-| archive 后打不开 | 先 `extract` 到目录，再用目录打开 |
+| archive 后缺少 region 表 | 把对应 `.db` 文件单独放回数据库目录；archive 不打包外部文件 |
+| 第二个进程打不开 | 数据库目录默认独占进程锁；关闭原进程再看 `lock` |
 
 ## 变更日志
 
