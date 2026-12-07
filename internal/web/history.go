@@ -37,10 +37,6 @@ func (e HistoryEntry) ShortSQL() string {
 	return s
 }
 
-func (e HistoryEntry) QueryEscape() string {
-	return strings.ReplaceAll(urlQueryEscape(e.SQL), "+", "%20")
-}
-
 type historyXML struct {
 	XMLName xml.Name      `xml:"Notebook"`
 	Entries []historyNode `xml:"Query"`
