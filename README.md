@@ -2,15 +2,15 @@
 
 ## 定位
 
-nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式链接进 Go 应用，不启动独立服务进程。数据库采用与 Nemo C++ 引擎兼容的 `.nm` 页格式，本验证矩阵内的存量文件可双向读取。项目处于 v0.1 前的工程化阶段，尚未达到生产可用标准。
+nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式链接进 Go 应用，不启动独立服务进程。项目使用自有磁盘格式，不再追求与 Nemo C++ 或 nemo-py 的二进制兼容；当前版本为 0.4 开发线，尚未达到生产可用标准。
 
-读者是准备在 Go 应用中嵌入 SQL 存储的开发者。SQL 类型与语法见[SQL 参考](docs/sql.md)，内部设计从[架构](docs/architecture.md)读起；当前实现边界与已知风险在[评审](DS.md)中（2026-12-07 快照）。
+读者是准备在 Go 应用中嵌入 SQL 存储的开发者。SQL 类型与语法见[SQL 参考](docs/sql.md)，内部设计从[架构](docs/architecture.md)读起；当前实现边界见[兼容性](docs/compatibility.md)，历史质量快照在[评审](DS.md)。
 
 ## 解决的问题
 
 - 嵌入式场景不想引入独立数据库服务与额外运维。
-- 已有 Nemo C++ 生成的 `.nm` 数据，需要可继续维护的 Go 实现。
 - 希望沿用 `database/sql` 与标准 Go 生态，减少业务侧适配。
+- 需要本地事务、崩溃恢复和可演进的自有存储格式，而不是只读文件或内存数据库。
 
 ## 核心能力
 
@@ -18,8 +18,9 @@ nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式链接�
 | --- | --- |
 | SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING、多 schema |
 | 事务 | 快照隔离、savepoint；提交先写 WAL 再发布 |
-| 存储 | 兼容 Nemo `.nm`；崩溃恢复 |
-| 类型 | 30 种；JSON、ARRAY、DICT、UUID、网络、范围 |
+| 存储 | 自有 `data.nm` 格式；页缓存、粗粒度行窗口、磁盘 B+ 树 |
+| 完整性 | 主键、UNIQUE、NOT NULL、CHECK、外键；约束随 state 提交 |
+| 版本 | content version 在 header；MVCC 水位与可选版本日志 |
 | 接入 | `database/sql`；C ABI |
 
 ## 快速开始
@@ -27,8 +28,8 @@ nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式链接�
 前置条件为 Go1.27 及以上，在仓库根目录执行：
 
 ```bash
-go test ./engine ./driver
-go vet ./engine ./driver
+go test ./...
+go vet ./...
 go test -race ./engine ./driver
 ```
 
@@ -41,25 +42,29 @@ go test -race ./engine ./driver
 3. 通过 `database/sql` 执行 SQL。
 4. 关闭 `*sql.DB` 释放资源；最后一个句柄关闭时触发 checkpoint。
 
+数据库目录包含 `data.nm`、`wal/` 和 checkpoint 后的 `master.nm`；不再生成 JSON sidecar。
+
 ## 适用边界
 
-- 当前版本适合中小数据量，内存占用随数据量增长；大库与高写入场景暂不适用。
-- CHECK、FOREIGN KEY、CTE、ALTER COLUMN TYPE 等尚未实现；不建议直接承载生产数据。
-- 命令行工具与 WebUI 尚未提供；Python 兼容层不随仓库发布。
+- 单进程、本地目录使用；不是多用户服务端，也不提供网络协议。
+- 适合中等数据量；`Close`/checkpoint 仍会重写表页与 state，大库维护成本尚未摊平。
+- autocommit 的无索引 INSERT/UPDATE/DELETE 走稀疏写路径；显式事务和索引表仍用完整快照。
+- 命令行工具在 `features/CLI` 分支开发，尚未合并；Python 包尚未发布。
+- 不建议直接承载生产数据；容量、故障注入和长期恢复矩阵仍在建设中。
 
 ## 文档
 
-从[架构](docs/architecture.md)开始读；写 SQL 前查[SQL 参考](docs/sql.md)，完成迁移或集成前读[兼容性](docs/compatibility.md)。
+从[架构](docs/architecture.md)开始读；写 SQL 前查[SQL 参考](docs/sql.md)，评估性能看[性能基线](docs/performance.md)。
 
 | 文档 | 内容 | 读者 |
 | --- | --- | --- |
 | [架构](docs/architecture.md) | 分层、存储、事务与 WAL 设计 | 开发者 |
 | [SQL 参考](docs/sql.md) | 类型、语句、表达式、窗口与限制 | 使用与迁移 |
 | [函数参考](docs/functions.md) | 聚合、窗口、标量函数与边界 | 使用与迁移 |
-| [兼容性](docs/compatibility.md) | Nemo `.nm` 兼容边界与验证范围 | 迁移与集成 |
-| [性能](docs/performance.md) | 本机基线与测量方法 | 评估者 |
+| [兼容性](docs/compatibility.md) | 格式版本、API 边界与升级规则 | 迁移与集成 |
+| [性能](docs/performance.md) | 本机读写基线与测量方法 | 评估者 |
 | [实现来源](docs/provenance.md) | 独立实现与代码来源声明 | 评审与合规 |
-| [评审](DS.md) | 2026-12-07 质量快照与已知风险 | 维护者 |
+| [评审](DS.md) | 2026-12-07 历史质量快照 | 维护者 |
 
 ## 许可
 
@@ -69,4 +74,4 @@ go test -race ./engine ./driver
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
-| 2026-12-07 | 0.3 | 重写 README，对齐写作规范；更新定位、能力边界与文档索引 |
+| 2026-12-07 | 0.4 | 自有格式、粗粒度行存储、B+ 树与稀疏写路径；移除 C++ 兼容承诺 |

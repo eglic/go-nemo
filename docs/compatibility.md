@@ -1,71 +1,56 @@
-# nss-nemo 兼容性边界
+# 兼容性与升级边界
 
-读者是负责迁移、集成与跨引擎验证的开发者。
+读者是准备把 nss-nemo 接进应用、或评估数据迁移风险的开发者。本文说明当前版本承诺什么、不承诺什么，以及格式或 API 发生不兼容变化时如何识别。
 
-## 结论
+## 当前基线
 
-nss-nemo 以 Nemo C++ 引擎的 `.nm` 磁盘格式为兼容对象。本测试矩阵覆盖的页布局、类型编号、记录编码、NST1/NCAT1 元数据、WAL 与 checkpoint 范围内，C++ 生成的数据库可由 Go 引擎打开，Go 新写的数据库也可由 C++ 引擎打开。
+当前开发线为 0.4。项目使用自有磁盘格式，不再读取或写出 Nemo C++、nemo-py 的完整格式；旧版 Go 格式也不保证可打开。0.4 的数据库目录包含：
 
-SCHEMA 是当前唯一有意保留的能力差异。Go 支持 `CREATE SCHEMA` 与 `schema.table`；C++ 不支持限定名，但可按裸表名访问非 main schema 中的表。
+```text
+data.nm
+wal/
+master.nm
+```
 
-兼容性只承诺矩阵内行为，不承诺矩阵外的 SQL 语义与错误类型。C++ 与 Go 的证据见[架构](architecture.md)与[性能](performance.md)。
+JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json` 或 `meta.json`。
 
-## 结构对齐
+## 承诺范围
 
-| 层面 | 对齐内容 |
+| 范围 | 当前承诺 |
 | --- | --- |
-| 数据库头 | 页 0 为 128 字节 `DatabaseHeader`，magic `NEMODB\0\0`，CRC32C |
-| 页格式 | 8192 字节页；36 字节 `PageHeader`；32 字节表页头；12 字节 slot；slot offset 使用 C++ `sizeof(PageHeader)=40` 的 4 字节偏移 |
-| 记录格式 | 40 字节记录头，含 32 字节多版本并发控制（MVCC）位、null bitmap、定长区、变长 offset 数组 |
-| 类型系统 | `TypeID` 数值与 C++ 一致，序列化小端，覆盖 0–29 |
-| SQL 状态 | `NEMOSTA1` 页链，持久化 schema、表、列、序列、视图与索引 |
-| Catalog | `NEMOCAT1` / `NCAT` 页链 |
-| SCHEMA | 内部 `schema.table`；NST1/catalog 写裸表名与真实 schema id；映射编码为保留 sequence |
-| WAL | 24 字节段头、41 字节记录头、magic `0x4b4c5741`、CRC32/IEEE、before/after 全页镜像 |
-| Checkpoint | `master.nm` 32 字节记录，`NEMOMCP1` magic 与 CRC32C |
-| 事务持久化 | 行版本链只在内存；记录头 MVCC 位保持兼容；重启进入新的 MVCC 纪元 |
+| Go API | `database/sql` 驱动入口；公开方法与错误类型按 0.x 版本演进 |
+| SQL | 文档列出的语法与类型；未列出的语法不保证 |
+| 磁盘格式 | 同一 0.x 小版本内保持可打开；跨小版本可能破坏 |
+| 崩溃恢复 | WAL、checkpoint、约束、索引根和 content version 的现有测试矩阵 |
+| Python | 重新设计中的 `nemo` 包；尚未发布，不承诺旧 API |
+
+项目处于 0.x，没有 1.0 格式稳定性承诺。版本号中的 minor 变化可能带来磁盘或 API 不兼容；出现不兼容时以 Git tag 和变更日志为准，不提供自动迁移器。
 
 ## 已验证
 
-| 项目 | 结果 |
-| --- | --- |
-| `go test ./...` | 通过 |
-| `go vet ./...` | 通过 |
-| `go test -race ./...` | 通过 |
-| `engine` 覆盖率 | 约 56% |
-| C++ golden → Go | 读取 `1|alpha`、`2|beta` |
-| Go golden → C++ | 读取相同两行 |
-| Go schema 库 → C++ | C++ 可按裸表名读到非 main 表 |
-| C++ crash → Go 恢复 | loser 行撤销，committed 行保留 |
-| Go crash → C++ 恢复 | loser 行撤销，committed 行保留 |
-| 差分矩阵 | 32 用例通过，12 个 C++ 已知差异标记为 `KNOWN` |
-| WAL 残尾 | 最后一条不完整记录可截断，后续记录损坏仍拒绝打开 |
-| page 0 | 写入 WAL，恢复时按页镜像重放 |
+- `data.nm` 重开后恢复表、行 ID、主键/UNIQUE/DEFAULT、CHECK/FK、索引根和 content version。
+- WAL 回放、checkpoint、崩溃恢复和 free page 复用有测试。
+- 数据库目录关闭后不产生 JSON sidecar。
+- 并发读写与 `-race` 通过现有测试。
 
-Python 兼容测试集不随仓库发布。README 所述 90 用例只能在本机自备测试集与 C ABI 库时运行，不构成仓库内可复现的验证项。
+验证范围是当前仓库的 Go 测试与单机场景，不代表所有文件系统、所有崩溃时序或所有 SQL 组合。
 
-## 不承诺的边界
+## 不承诺
 
-| 项目 | 说明 |
-| --- | --- |
-| 矩阵外的 SQL 语义 | 只验证差分矩阵覆盖的语句与错误类型 |
-| 全部 70+ 内置函数 | 只覆盖测试集使用的函数集合 |
-| CHECK、FOREIGN KEY、CTE、ALTER COLUMN TYPE | 未实现或未纳入兼容矩阵 |
-| B+ 树与多列索引 | 索引为内存结构，不支持多列与 ORDER BY 利用 |
-| C++ schema 限定名 | C++ SQL 解析器不能解析 `schema.table` |
-| 跨 schema 同名裸表 | Go 显式拒绝，C++ SQL state 无法无损表达 |
-| 多进程并发 | advisory lock 为 best-effort，不阻止跨进程误开同一目录 |
-| 空 WAL 段 | 0 字节或半写段头仍拒绝打开；只有尾部残记录可截断 |
-| CLI 与 WebUI | 尚未提供 |
+- 读取 0.3 或更早的 Go 数据库；旧库需要用旧二进制导出后重灌。
+- 读取或写出 C++ Nemo 的完整格式；页字节可能相似，但 state、索引、约束和版本日志不保证互操作。
+- Python 旧 facade、py-nemo 测试或任何外部 nemo 客户端的二进制兼容。
+- 跨平台数据库目录直接拷贝后的行为；路径、锁和 fsync 语义按本机文件系统测试。
 
-## 升级与风险
+## 升级规则
 
-存量 `.nm` 迁移前，先在副本上执行 `go test ./engine -run TestGolden` 与差分矩阵，确认 SQL、类型与页布局落在当前矩阵内。C++ 与 Go 交替写入时，Go 的 schema 映射与 MVCC 版本链不会跨引擎保留；C++ 侧只理解裸表名与磁盘页，不理解 Go 的内存扩展。
-
-跨引擎验证依赖本地 `tools/cpp/nemo_golden.exe` 与上游 C++ 库。干净 clone 缺少该 helper 时，C++ 侧测试会跳过，不能视为已验证。
+1. 读取 `@@engine_version` 与 `@@content_version` 识别库版本。
+2. 备份时停止写入，执行 `checkpoint`，再复制整个数据库目录。
+3. 跨 minor 升级前先在副本上打开并跑校验查询；不要直接覆盖生产目录。
+4. 发生不兼容时保留旧二进制和旧目录，按变更日志重灌，而不是尝试手工改 `data.nm`。
 
 ## 变更日志
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
-| 2026-12-07 | 1.0 | 重写兼容性文档：补充矩阵、验证结果、空 WAL 段与跨引擎风险 |
+| 2026-12-07 | 1.0 | 重写兼容性文档：移除 C++ 承诺，改为自有格式/API 边界 |
