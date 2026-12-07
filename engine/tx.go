@@ -350,7 +350,7 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 		d.abortTxnLocked(txID)
 		return 0, err
 	}
-	if err := d.syncContentVersion(); err != nil {
+	if err := d.bumpContentVersion(); err != nil {
 		return 0, err
 	}
 
@@ -378,9 +378,7 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	// Sidecars are written after in-memory installation so they capture the
 	// committed row identities and B+ tree roots.
 	if d.pendingVersionRoot != 0 {
-		if err := d.saveVersionLogRoot(d.pendingVersionRoot); err != nil {
-			return 0, err
-		}
+		d.versionLogRoot = d.pendingVersionRoot
 	}
 	d.pendingVersionEntries = nil
 	d.pendingVersionRoot = 0

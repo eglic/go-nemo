@@ -2,66 +2,13 @@
 
 package engine
 
-// B+ tree roots live in a sidecar so NST1/NCAT1 stay byte-compatible with the
-// C++ engine. The sidecar is rewritten atomically on every commit that changes
-// an index tree, alongside constraints.json.
+// B+ tree roots are part of the state payload. A commit rebuilds the trees
+// before the state is serialized and publishes the roots only after the WAL
+// commit record is durable.
 
 import (
-	"encoding/json"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 )
-
-const indexRootsFileName = "index_roots.json"
-
-func indexRootsPath(dir string) string { return filepath.Join(dir, indexRootsFileName) }
-
-func (d *DB) loadIndexRoots() error {
-	b, err := os.ReadFile(indexRootsPath(d.dir))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if len(b) == 0 {
-		return nil
-	}
-	var stored map[string]uint64
-	if err := json.Unmarshal(b, &stored); err != nil {
-		return fmt.Errorf("read %s: %w", indexRootsFileName, err)
-	}
-	for name, root := range stored {
-		if idx := d.indexes[name]; idx != nil {
-			idx.RootPage = root
-		}
-	}
-	return nil
-}
-
-func (d *DB) saveIndexRoots() error {
-	stored := make(map[string]uint64)
-	for name, idx := range d.indexes {
-		if idx.RootPage != 0 {
-			stored[name] = idx.RootPage
-		}
-	}
-	if len(stored) == 0 {
-		_ = os.Remove(indexRootsPath(d.dir))
-		return nil
-	}
-	b, err := json.MarshalIndent(stored, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := indexRootsPath(d.dir) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, indexRootsPath(d.dir))
-}
 
 // rebuildIndexTrees builds a fresh B+ tree for every declared index from the
 // given table views, releases the old trees, and returns the new roots.
@@ -137,10 +84,7 @@ func (d *DB) publishIndexRoots() error {
 		}
 	}
 	d.pendingIndexRoots = make(map[string]uint64)
-	if err := d.saveRowIDs(); err != nil {
-		return err
-	}
-	return d.saveIndexRoots()
+	return nil
 }
 
 // discardIndexRoots drops roots from a failed commit. The pages are still
@@ -148,66 +92,4 @@ func (d *DB) publishIndexRoots() error {
 // bitmap on the next flush.
 func (d *DB) discardIndexRoots() {
 	d.pendingIndexRoots = make(map[string]uint64)
-}
-
-const rowIDsFileName = "row_ids.json"
-
-func rowIDsPath(dir string) string { return filepath.Join(dir, rowIDsFileName) }
-
-// loadRowIDs restores logical row identities from the sidecar. Without this,
-// Open would reallocate ids and a persisted B+ tree would point at rows that
-// no longer exist under the same id.
-func (d *DB) loadRowIDs() error {
-	b, err := os.ReadFile(rowIDsPath(d.dir))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if len(b) == 0 {
-		return nil
-	}
-	var stored map[string][]uint64
-	if err := json.Unmarshal(b, &stored); err != nil {
-		return fmt.Errorf("read %s: %w", rowIDsFileName, err)
-	}
-	for name, ids := range stored {
-		t := d.tables[name]
-		if t == nil || len(ids) != len(t.Rows) {
-			continue
-		}
-		t.RowIDs = append([]uint64(nil), ids...)
-		store := t.versionStore()
-		for _, id := range ids {
-			if id > store.nextID {
-				store.nextID = id
-			}
-		}
-	}
-	return nil
-}
-
-// saveRowIDs persists one row id per visible row, in row order.
-func (d *DB) saveRowIDs() error {
-	stored := make(map[string][]uint64, len(d.tables))
-	for name, t := range d.tables {
-		if len(t.RowIDs) == 0 {
-			continue
-		}
-		stored[name] = append([]uint64(nil), t.RowIDs...)
-	}
-	if len(stored) == 0 {
-		_ = os.Remove(rowIDsPath(d.dir))
-		return nil
-	}
-	b, err := json.MarshalIndent(stored, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := rowIDsPath(d.dir) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, rowIDsPath(d.dir))
 }

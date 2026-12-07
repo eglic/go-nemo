@@ -3,16 +3,12 @@
 package engine
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
-// columnConstraint is a column-level CHECK or FOREIGN KEY. It lives in a
-// sidecar file so the NST1 byte layout stays compatible with the C++ engine;
-// the reference implementation simply ignores files it does not know.
+// columnConstraint is a column-level CHECK or FOREIGN KEY. It is serialized
+// in the state payload so it commits atomically with the table metadata.
 type columnConstraint struct {
 	Column    string `json:"column"`
 	Check     string `json:"check,omitempty"`
@@ -20,54 +16,6 @@ type columnConstraint struct {
 	RefColumn string `json:"ref_column,omitempty"`
 
 	checkExpr xexpr // runtime only, rebuilt when the sidecar is loaded
-}
-
-const constraintsFileName = "constraints.json"
-
-func constraintsPath(dir string) string {
-	return filepath.Join(dir, constraintsFileName)
-}
-
-func (d *DB) loadConstraints() error {
-	b, err := os.ReadFile(constraintsPath(d.dir))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if len(b) == 0 {
-		return nil
-	}
-	var stored map[string][]columnConstraint
-	if err := json.Unmarshal(b, &stored); err != nil {
-		return fmt.Errorf("read %s: %w", constraintsFileName, err)
-	}
-	d.constraints = make(map[string][]columnConstraint, len(stored))
-	for table, list := range stored {
-		for _, c := range list {
-			if c.Check != "" {
-				c.checkExpr, err = parseExprOnly(c.Check)
-				if err != nil {
-					return fmt.Errorf("constraint %s.%s: %w", table, c.Column, err)
-				}
-			}
-			d.constraints[table] = append(d.constraints[table], c)
-		}
-	}
-	return nil
-}
-
-func (d *DB) saveConstraints() error {
-	tmp := constraintsPath(d.dir) + ".tmp"
-	b, err := json.MarshalIndent(d.constraints, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, constraintsPath(d.dir))
 }
 
 // setConstraint replaces any existing CHECK/FK for one column.

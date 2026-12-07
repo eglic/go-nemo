@@ -92,6 +92,10 @@ type DatabaseHeader struct {
 	// Persisting the MVCC watermark lets version chains survive reopen.
 	CommitTS  uint64
 	PublishTS uint64
+	// VersionLogRoot points at the persistent MVCC version chain.
+	VersionLogRoot uint64
+	// ContentVersion advances once per committed mutation, not on checkpoint.
+	ContentVersion uint64
 }
 
 func newDatabaseHeader() DatabaseHeader {
@@ -121,6 +125,8 @@ func (h DatabaseHeader) serialize(b []byte) {
 	putU64(b, 84, h.MetadataRootPage)
 	putU64(b, 92, h.CommitTS)
 	putU64(b, 100, h.PublishTS)
+	putU64(b, 108, h.VersionLogRoot)
+	putU64(b, 116, h.ContentVersion)
 }
 
 func (h *DatabaseHeader) deserialize(b []byte) error {
@@ -150,6 +156,12 @@ func (h *DatabaseHeader) deserialize(b []byte) error {
 	if len(b) >= 108 {
 		h.CommitTS = getU64(b, 92)
 		h.PublishTS = getU64(b, 100)
+	}
+	if len(b) >= 116 {
+		h.VersionLogRoot = getU64(b, 108)
+	}
+	if len(b) >= 124 {
+		h.ContentVersion = getU64(b, 116)
 	}
 	if h.FormatVersion == 1 {
 		// C++ upgrades v1 in memory: metadata root was stored in catalog_root_page.

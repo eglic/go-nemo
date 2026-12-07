@@ -119,11 +119,12 @@ type DB struct {
 	// commit, written into the version page chain by persistPagesWith.
 	pendingVersionEntries []versionLogEntry
 	pendingVersionRoot    uint64
+	versionLogRoot        uint64
 	persistVersions       bool
 	// constraints holds column CHECK/FK definitions. They are persisted in a
 	// sidecar file, not in NST1, to keep the reference byte layout intact.
-	constraints map[string][]columnConstraint
-	meta        dbMeta // content version sidecar
+	constraints    map[string][]columnConstraint
+	contentVersion uint64
 	// rows is the bounded LRU window of decoded rows. Shared tables resolve
 	// rowAt() through it so resident row values stay O(buffer pool).
 	rows      *rowWindow
@@ -222,6 +223,8 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		readOnly:          opts.ReadOnly,
 		lock:              lock,
 		persistVersions:   opts.PersistVersions,
+		versionLogRoot:    pf.header.VersionLogRoot,
+		contentVersion:    pf.header.ContentVersion,
 		rowWindow:         opts.RowWindowCapacity,
 		rows:              newRowWindow(opts.RowWindowCapacity),
 	}
@@ -231,12 +234,6 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		}
 		_ = pf.close()
 		return fail(err)
-	}
-	if err := d.loadConstraints(); err != nil {
-		return cleanup(err)
-	}
-	if err := d.loadMeta(); err != nil {
-		return cleanup(err)
 	}
 	wm, err := newWALManager(filepath.Join(dir, "wal"))
 	if err != nil {
@@ -266,11 +263,6 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		} else if err := d.persistPages(); err != nil {
 			return cleanup(err)
 		}
-		// A mismatch between the data file and meta.json means bytes changed
-		// outside a committed version (for example during crash recovery).
-		if err := d.syncContentVersion(); err != nil {
-			return cleanup(err)
-		}
 	}
 	// Sidecars load after NST1 has populated tables and indexes. Logical row
 	// ids must be restored before index roots, otherwise a B+ tree would
@@ -279,13 +271,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	// recovered begin/end timestamps remain visible.
 	atomic.StoreUint64(&d.commitTS, pf.header.CommitTS)
 	atomic.StoreUint64(&d.publishTS, pf.header.PublishTS)
-	if err := d.loadRowIDs(); err != nil {
-		return cleanup(err)
-	}
 	if err := d.loadVersionLog(); err != nil {
-		return cleanup(err)
-	}
-	if err := d.loadIndexRoots(); err != nil {
 		return cleanup(err)
 	}
 	// Load the free page bitmap after WAL recovery: redo may have rewritten
@@ -390,7 +376,7 @@ func (d *DB) loadPages() error {
 	if err != nil {
 		return err
 	}
-	sequences, views, tables, indexes, schemas, err := deserializeStatePayload(payload)
+	sequences, views, tables, indexes, schemas, constraints, err := deserializeStatePayload(payload)
 	if err != nil {
 		return err
 	}
@@ -417,6 +403,7 @@ func (d *DB) loadPages() error {
 	d.views = views
 	d.tables = tables
 	d.indexes = indexes
+	d.constraints = constraints
 	return nil
 }
 
@@ -580,6 +567,20 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 		t.mu.Unlock()
 	}
 
+	// 4. B+ tree index pages. Build fresh trees from the persisted table
+	// images so an aborted view never becomes an index root. New roots stay
+	// pending until the WAL commit record is durable.
+	if len(d.indexes) > 0 {
+		roots, err := d.rebuildIndexTrees(overrides)
+		if err != nil {
+			return err
+		}
+		d.pendingIndexRoots = make(map[string]uint64, len(roots))
+		for name, root := range roots {
+			d.pendingIndexRoots[name] = root
+		}
+	}
+
 	// 2. NST1 state chain.
 	stateBytes, err := serializeStatePayloadWith(d, overrides)
 	if err != nil {
@@ -637,20 +638,6 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 		}
 	}
 
-	// 4. B+ tree index pages. Build fresh trees from the persisted table
-	// images so an aborted view never becomes an index root. New roots stay
-	// pending until the WAL commit record is durable.
-	if len(d.indexes) > 0 {
-		roots, err := d.rebuildIndexTrees(overrides)
-		if err != nil {
-			return err
-		}
-		d.pendingIndexRoots = make(map[string]uint64, len(roots))
-		for name, root := range roots {
-			d.pendingIndexRoots[name] = root
-		}
-	}
-
 	// 5. MVCC version log. Entries were encoded by the committing transaction
 	// before this call; they are appended here so page writes join the same
 	// WAL transaction as the table and index pages.
@@ -659,7 +646,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 		if err != nil {
 			return err
 		}
-		root, err := d.replaceVersionLog(encoded, d.loadVersionLogRoot())
+		root, err := d.replaceVersionLog(encoded, d.versionLogRoot)
 		if err != nil {
 			return err
 		}
@@ -675,6 +662,11 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	// ignore these header bytes, so the layout stays compatible.
 	d.pf.header.CommitTS = loadCommitTS(d)
 	d.pf.header.PublishTS = atomic.LoadUint64(&d.publishTS)
+	if d.pendingVersionRoot != 0 {
+		d.pf.header.VersionLogRoot = d.pendingVersionRoot
+	} else {
+		d.pf.header.VersionLogRoot = d.versionLogRoot
+	}
 	return d.pf.flushHeader()
 }
 
@@ -708,9 +700,6 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 	}
 	d.walTxn = id
 	err := d.persistPages()
-	if err == nil {
-		err = d.saveConstraints()
-	}
 	d.walTxn = 0
 	if err != nil {
 		d.discardIndexRoots()
@@ -728,7 +717,7 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 	if err := d.publishIndexRoots(); err != nil {
 		return err
 	}
-	if err := d.syncContentVersion(); err != nil {
+	if err := d.bumpContentVersion(); err != nil {
 		return err
 	}
 	if visibleTS > 0 {
@@ -774,9 +763,7 @@ func (d *DB) checkpointLocked() error {
 	if err := d.wal.truncateBefore(beginLSN); err != nil {
 		return err
 	}
-	// flushHeader rewrote data.nm after persistPages, so refresh the
-	// fingerprint only once all writes are done.
-	return d.refreshFingerprint()
+	return nil
 }
 
 // Checkpoint publishes a durable checkpoint master record.

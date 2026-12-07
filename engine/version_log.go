@@ -5,7 +5,7 @@ package engine
 // Persistent MVCC version log. Every committed row delta is appended as one
 // record; replaying the log rebuilds the in-memory rowVersionStore chains.
 // The log is stored in a metadata page chain (magic "NVER") whose root lives
-// in version_roots.json, keeping NST1/NCAT1 byte-compatible.
+// in the database header.
 //
 // Record layout:
 //	u32  record length
@@ -17,16 +17,11 @@ package engine
 //	row values encoded with binWriter.value
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 )
 
 var versionLogMagic = [4]byte{'N', 'V', 'E', 'R'}
-
-const versionLogFileName = "version_roots.json"
 
 type versionLogEntry struct {
 	table  string
@@ -36,8 +31,6 @@ type versionLogEntry struct {
 	op     byte
 	values Row
 }
-
-func versionLogPath(dir string) string { return filepath.Join(dir, versionLogFileName) }
 
 func encodeVersionLog(entries []versionLogEntry) ([]byte, error) {
 	w := &binWriter{}
@@ -92,38 +85,7 @@ func decodeVersionLog(b []byte) ([]versionLogEntry, error) {
 	return out, nil
 }
 
-func (d *DB) loadVersionLogRoot() uint64 {
-	b, err := os.ReadFile(versionLogPath(d.dir))
-	if err != nil || len(b) == 0 {
-		return 0
-	}
-	var stored struct {
-		Root uint64 `json:"root"`
-	}
-	if json.Unmarshal(b, &stored) != nil {
-		return 0
-	}
-	return stored.Root
-}
-
-func (d *DB) saveVersionLogRoot(root uint64) error {
-	path := versionLogPath(d.dir)
-	if root == 0 {
-		_ = os.Remove(path)
-		return nil
-	}
-	b, err := json.MarshalIndent(struct {
-		Root uint64 `json:"root"`
-	}{root}, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
+func (d *DB) loadVersionLogRoot() uint64 { return d.versionLogRoot }
 
 // replaceVersionLog rewrites the version page chain with a full snapshot.
 // Reusing the existing root keeps the chain bounded; surplus pages are
@@ -162,9 +124,10 @@ func (d *DB) replaceVersionLog(encoded []byte, root uint64) (uint64, error) {
 	return root, nil
 }
 
+// loadVersionLogRoot is kept for tests and diagnostics.
 // loadVersionLog rebuilds version chains from the persisted log.
 func (d *DB) loadVersionLog() error {
-	root := d.loadVersionLogRoot()
+	root := d.versionLogRoot
 	if !validPageID(root) {
 		return nil
 	}

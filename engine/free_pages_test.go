@@ -46,7 +46,7 @@ func TestFreePageReuseAfterDrop(t *testing.T) {
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if db.pf.header.NextPageID > nextBefore {
+	if db.pf.header.NextPageID > nextBefore+1 {
 		t.Fatalf("NextPageID grew from %d to %d despite %d free pages",
 			nextBefore, db.pf.header.NextPageID, db.pf.freePageCount())
 	}

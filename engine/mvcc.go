@@ -285,6 +285,11 @@ func (t *Table) ensureRowIDs() {
 		t.RowIDs = make([]uint64, len(t.Rows))
 	}
 	store := t.versionStore()
+	for _, id := range t.RowIDs {
+		if id > store.nextID {
+			store.nextID = id
+		}
+	}
 	for i, id := range t.RowIDs {
 		if id == 0 {
 			id = store.allocID()
@@ -302,6 +307,11 @@ func (t *Table) ensureRowIDsDisk() {
 		t.RowIDs = make([]uint64, len(t.RecordIDs))
 	}
 	store := t.versionStore()
+	for _, id := range t.RowIDs {
+		if id > store.nextID {
+			store.nextID = id
+		}
+	}
 	for i, id := range t.RowIDs {
 		if id == 0 {
 			id = store.allocID()
