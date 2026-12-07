@@ -61,9 +61,9 @@ func TestFastAppendPreservesExistingRows(t *testing.T) {
 	}
 }
 
-// TestFastAppendFallsBackForIndexedTable ensures indexed tables keep the full
-// persist path until index maintenance is incremental.
-func TestFastAppendFallsBackForIndexedTable(t *testing.T) {
+// TestFastAppendIndexedTable ensures indexed tables can use the append path
+// and still answer queries through the hash fallback after root invalidation.
+func TestFastAppendIndexedTable(t *testing.T) {
 	db, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +83,12 @@ func TestFastAppendFallsBackForIndexedTable(t *testing.T) {
 	}
 	if got := p0Scalar(t, db, "SELECT COUNT(*) FROM w WHERE id = 7"); got != "1" {
 		t.Fatalf("indexed lookup = %q", got)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	if got := p0Scalar(t, db, "SELECT COUNT(*) FROM w WHERE id = 7"); got != "1" {
+		t.Fatalf("indexed lookup after rebuild = %q", got)
 	}
 }
 

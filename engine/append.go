@@ -21,13 +21,6 @@ func (d *DB) canFastAppendLocked(name string, ds []rowDelta) bool {
 			return false
 		}
 	}
-	// Index roots are built from the full committed table. Keep indexed
-	// tables on the existing path until index maintenance is incremental.
-	for _, idx := range d.indexes {
-		if idx.Table == name {
-			return false
-		}
-	}
 	return true
 }
 
@@ -287,11 +280,6 @@ func (d *DB) canFastMutateLocked(name string, ds []rowDelta) bool {
 		switch delta.op {
 		case 'i', 'u', 'd':
 		default:
-			return false
-		}
-	}
-	for _, idx := range d.indexes {
-		if idx.Table == name {
 			return false
 		}
 	}

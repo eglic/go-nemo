@@ -55,12 +55,12 @@ flowchart LR
 提交在 `DB.mu` 内执行：
 
 1. `computeDeltasLocked` 生成行级变更并做按行写写冲突检测。
-2. 无索引表的 insert-only 提交走页追加；update/delete 走页内追加与 slot 擦除。其它表生成完整 overlay 并重写页链。
+2. insert-only 提交走页追加，update/delete 走页内追加与 slot 擦除；表有二级索引时，本次提交失效相关索引根，查询退回哈希缓存。其它无法走快速路径的表生成完整 overlay 并重写页链。
 3. 追加 WAL commit 记录。
 4. `installDeltasLocked` 把已持久化的变更安装到共享表与版本链。
 5. 推进 `publishTS` 与 `commitTS`，新快照才能看到本次提交。
 
-快速路径只写受影响的页，不 compact 已有 record slot，因此旧快照持有的 RecordID 仍然有效。索引表的 B+ 树在 state 序列化前重建，根写入 state，WAL 成功后才发布到内存索引。
+快速路径只写受影响的页，不 compact 已有 record slot，因此旧快照持有的 RecordID 仍然有效。索引根失效后 state 写 0，查询通过 `ensureIndexCache` 扫描当前行兜底；checkpoint 才从全表重建 B+ 树并发布新根。
 
 页写或 WAL append 失败时追加 abort/end，不安装内存版本；Checkpoint、Close 与 TRUNCATE 在存在活跃事务时拒绝执行。
 
@@ -90,7 +90,7 @@ WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存
 | --- | --- | --- |
 | checkpoint/Close | 仍重写表页与 state | 和 VACUUM/压缩一起做增量维护 |
 | UPDATE/DELETE | 无索引时扫描全表定位目标 | 写只改目标 slot，但读放大仍是 O(N) |
-| 索引表 | B+ 树每次提交重建 | 先保证根与 WAL 一致，后续做增量索引 |
+| 索引表 | DML 后根失效，checkpoint 重建 B+ 树 | 写入不再全表重写，但首次索引查询/checkpoint 有 O(N) 成本 |
 | Open 成本 | 从表页扫描重建 RecordID/RowID | 大库启动是 O(rows)，后续做增量句柄加载/校验 |
 | 行窗口容量 | 解码行按 LRU 保留 | 容量过小会重复解码，过大则内存上升 |
 | 多进程 | advisory lock 为 best-effort | 本地单进程优先 |

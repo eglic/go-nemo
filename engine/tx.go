@@ -316,6 +316,41 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	}
 	old := d.walTxn
 	d.walTxn = txID
+	// Fast table writes bypass the B+ tree rebuild. Invalidate affected roots
+	// before state is written; queries fall back to the hash index cache until
+	// the next checkpoint rebuild.
+	oldRoots := make(map[string]uint64)
+	d.skipIndexRebuild = false
+	fastIndexed := false
+	for name := range fast {
+		for _, idx := range d.indexes {
+			if idx.Table == name {
+				fastIndexed = true
+				break
+			}
+		}
+	}
+	if fastIndexed {
+		// A fast table with an index cannot reuse the B+ tree root. Invalidate
+		// every changed indexed table in this commit so no reader sees a stale
+		// tree; queries use the in-memory hash cache until checkpoint rebuilds.
+		for name := range deltas {
+			for idxName, idx := range d.indexes {
+				if idx.Table == name && idx.RootPage != 0 {
+					oldRoots[idxName] = idx.RootPage
+					idx.RootPage = 0
+				}
+			}
+		}
+		d.skipIndexRebuild = true
+	}
+	restoreRoots := func() {
+		for name, root := range oldRoots {
+			if idx := d.indexes[name]; idx != nil {
+				idx.RootPage = root
+			}
+		}
+	}
 	for name := range fast {
 		var overlay *Table
 		var appendErr error
@@ -330,6 +365,8 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 				delete(fast, name)
 				continue
 			}
+			restoreRoots()
+			d.skipIndexRebuild = false
 			d.walTxn = old
 			d.abortTxnLocked(txID)
 			return 0, appendErr
@@ -339,9 +376,12 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	err = d.persistPagesWithOptions(overrides, fast)
 	d.walTxn = old
 	if err != nil {
+		restoreRoots()
+		d.skipIndexRebuild = false
 		d.abortTxnLocked(txID)
 		return 0, err
 	}
+	d.skipIndexRebuild = false
 	if _, err := d.wal.append(walTypeTxnCommit, txID, nil); err != nil {
 		d.abortTxnLocked(txID)
 		return 0, err
@@ -380,6 +420,9 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	d.pendingVersionRoot = 0
 	if err := d.publishIndexRoots(); err != nil {
 		return 0, err
+	}
+	for _, root := range oldRoots {
+		d.pf.btreeReleaseTree(root)
 	}
 	atomic.StoreUint64(&d.publishTS, ts)
 	advanceCommitTS(d, ts)

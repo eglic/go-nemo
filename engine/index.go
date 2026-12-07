@@ -321,6 +321,14 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[i
 		treeOK = len(t.dirty) == 0
 		t.mu.RUnlock()
 	}
+	if treeOK {
+		for _, idx := range indexes {
+			if strings.EqualFold(idx.Column, probe.column) && !validPageID(idx.RootPage) {
+				treeOK = false
+				break
+			}
+		}
+	}
 	if !treeOK {
 		d.ensureIndexCache(t)
 	}

@@ -168,6 +168,9 @@ func TestBTreeUsedForCommittedQueries(t *testing.T) {
 			t.Fatalf("exec %q: %v", sql, err)
 		}
 	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
 	idx := db.indexes["bt_v"]
 	if !validPageID(idx.RootPage) {
 		t.Fatalf("index has no B+ tree root: %d", idx.RootPage)

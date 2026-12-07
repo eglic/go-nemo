@@ -53,6 +53,13 @@ go test ./engine -run '^$' -bench 'BenchmarkAutocommit(Insert|Update)' -benchtim
 | 1,000 | 14.8 ms | 1.62 MB |
 | 10,000 | 22.9 ms | 11.59 MB |
 
+带二级索引表的单行 autocommit INSERT：
+
+| 表行数 | 耗时 | 分配 |
+| --- | ---: | ---: |
+| 1,000 | 12.9 ms | 0.89 MB |
+| 10,000 | 16.7 ms | 4.20 MB |
+
 改造前，10,000 行表的单行 INSERT 为约 1.19 s、1.06 GB 分配。当前插入路径不再整表重写页链，也不在无索引/无约束的 autocommit 场景复制整表行。
 
 ## 解释
@@ -67,7 +74,7 @@ checkpoint、`Close` 和 VACUUM 仍会重写表页与 state；它们的耗时没
 
 - 只覆盖 10,000 行级别，没有百万行或并发压测。
 - 只覆盖单进程、本地文件系统；没有网络盘或低 fsync 环境。
-- UPDATE/DELETE 的索引快路径尚未实现；带索引表仍走完整页重写。
+- 带索引表的 DML 不再重写整表页，但索引根会失效；查询退回哈希缓存，checkpoint 时重建 B+ 树。
 - 显式事务 DML 与旧快照读取都使用惰性快照；剩余成本主要是改表页重建和 checkpoint。
 - Open 仍需扫描表页重建 `RecordID`/`RowID`，大库启动是 O(rows)。
 

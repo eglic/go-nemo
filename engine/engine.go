@@ -122,6 +122,7 @@ type DB struct {
 	pendingVersionRoot    uint64
 	versionLogRoot        uint64
 	persistVersions       bool
+	skipIndexRebuild      bool
 	// constraints holds column CHECK/FK definitions. They are serialized in
 	// the state payload and commit with the table metadata.
 	constraints    map[string][]columnConstraint
@@ -574,8 +575,9 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 
 	// 4. B+ tree index pages. Build fresh trees from the persisted table
 	// images so an aborted view never becomes an index root. New roots stay
-	// pending until the WAL commit record is durable.
-	if len(d.indexes) > 0 {
+	// pending until the WAL commit record is durable. Fast commits invalidate
+	// the roots instead; queries fall back to the in-memory index cache.
+	if len(d.indexes) > 0 && !d.skipIndexRebuild {
 		roots, err := d.rebuildIndexTrees(overrides)
 		if err != nil {
 			return err
@@ -766,6 +768,11 @@ func (d *DB) checkpointLocked() error {
 		return err
 	}
 	if err := d.wal.truncateBefore(beginLSN); err != nil {
+		return err
+	}
+	// The state payload already contains the pending roots; publish them to
+	// memory only after the checkpoint is durable.
+	if err := d.publishIndexRoots(); err != nil {
 		return err
 	}
 	return nil
