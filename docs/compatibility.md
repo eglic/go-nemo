@@ -23,7 +23,8 @@ SCHEMA 是唯一有意保留的能力差异：Go 支持 `CREATE SCHEMA` 与 `sch
 | Python API | `nemo.connect()`、`Database`、`SyncConnection`、`Transaction`、pool、`_nemo` facade |
 | 绑定方式 | Go `-buildmode=c-shared` + `ctypes`，替代 PyBind11 |
 | 事务语义 | Read-Committed；事务内写自见；提交可见；回滚不可见；SAVEPOINT 嵌套 |
-| SQL 覆盖 | JOIN、聚合、窗口、集合运算、RETURNING、UPSERT、DDL、内置函数与复合类型 |
+| SQL 覆盖 | JOIN、聚合、窗口函数（排名/取值/帧内聚合）、集合运算、RETURNING、UPSERT、DDL、内置函数与复合类型 |
+| 索引与约束 | 元数据与 C++ NST1/NCAT1 布局兼容；运行时为内存哈希索引，支持单列等值探测、UNIQUE/PRIMARY KEY 检查；不是 B+ 树 |
 
 ## 已验证
 

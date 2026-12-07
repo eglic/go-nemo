@@ -52,6 +52,7 @@ type Column struct {
 	AutoIncrement bool   `json:"autoincrement,omitempty"`
 	SequenceName  string `json:"sequence_name,omitempty"`
 	PrimaryKey    bool   `json:"primary_key,omitempty"`
+	Unique        bool   `json:"unique,omitempty"`
 	Default       Value  `json:"default,omitempty"`
 	HasDefault    bool   `json:"has_default,omitempty"`
 }

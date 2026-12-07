@@ -274,6 +274,7 @@ func (d *DB) applyViews(views map[string]*Table) error {
 		shared.RootPage = v.RootPage
 		shared.AutoColIdx = v.AutoColIdx
 		shared.AutoSeqName = v.AutoSeqName
+		shared.indexCache = nil
 		v.mu.RUnlock()
 		shared.mu.Unlock()
 	}

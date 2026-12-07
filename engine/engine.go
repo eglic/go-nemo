@@ -30,6 +30,7 @@ type Table struct {
 	RootPage         uint64
 	AutoColIdx       uint64
 	AutoSeqName      string
+	indexCache       map[string]map[string][]int
 	pageCacheCurrent bool
 }
 

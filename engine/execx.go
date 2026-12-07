@@ -13,9 +13,11 @@ import (
 )
 
 type rowCtx struct {
-	values []Value
-	names  []string
-	scopes map[string]int // table alias -> starting index
+	values   []Value
+	names    []string
+	scopes   map[string]int // table alias -> starting index
+	winRow   int            // original row index used by window evaluation
+	rowIndex int            // source table row position used by index scans
 }
 
 func (c *rowCtx) get(table, name string) (Value, bool) {
@@ -37,7 +39,7 @@ func (c *rowCtx) get(table, name string) (Value, bool) {
 }
 
 func (c *rowCtx) clone() *rowCtx {
-	n := &rowCtx{values: append([]Value(nil), c.values...), names: c.names, scopes: c.scopes}
+	n := &rowCtx{values: append([]Value(nil), c.values...), names: c.names, scopes: c.scopes, winRow: c.winRow}
 	return n
 }
 
@@ -46,7 +48,12 @@ type evalEnv struct {
 	args   []any
 	tx     *Tx
 	agg    *aggState
+	window *windowCtx
 	rowIdx int
+}
+
+type windowCtx struct {
+	values map[*funcExpr][]Value
 }
 
 type aggState struct {
@@ -241,6 +248,12 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			t.Cols = append(t.Cols, c)
 		}
 		d.tables[s.Name] = t
+		for _, c := range t.Cols {
+			if c.Unique && !c.PrimaryKey {
+				name := hiddenUniqueIndexName(s.Name, c.Name)
+				d.indexes[name] = &IndexMeta{Name: name, Table: s.Name, Column: c.Name, Unique: true}
+			}
+		}
 		d.mu.Unlock()
 		return Result{}, d.Flush()
 	case "DROP_TABLE":
@@ -363,11 +376,24 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 	case "CREATE_INDEX":
 		d.mu.Lock()
 		_, exists := d.indexes[s.Name]
-		if exists && s.IfNotExists {
+		if exists {
 			d.mu.Unlock()
-			return Result{}, nil
+			if s.IfNotExists {
+				return Result{}, nil
+			}
+			return Result{}, fmt.Errorf("index %q already exists", s.Name)
 		}
-		d.indexes[s.Name] = &IndexMeta{Name: s.Name, Table: s.Extra, Column: s.NewName}
+		t, ok := d.tables[s.Extra]
+		if !ok {
+			d.mu.Unlock()
+			return Result{}, fmt.Errorf("table %q does not exist", s.Extra)
+		}
+		if err := validateIndexColumn(t, s.NewName, s.Unique); err != nil {
+			d.mu.Unlock()
+			return Result{}, err
+		}
+		d.indexes[s.Name] = &IndexMeta{Name: s.Name, Table: s.Extra, Column: s.NewName, Unique: s.Unique}
+		invalidateIndexCache(t)
 		d.mu.Unlock()
 		return Result{}, d.Flush()
 	case "DROP_INDEX":
@@ -515,47 +541,54 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 	// append them together. A conflict in row N can no longer leave row 1..N-1
 	// behind.
 	t.mu.Lock()
-	conflictCols := map[int]bool{}
+	// Each unique constraint is a separate group. Combining PRIMARY KEY and
+	// UNIQUE columns into one composite key would miss conflicts where only
+	// one of them matches.
+	constraintGroups := [][]int{}
 	for _, name := range s.ConflictCols {
 		for j, c := range cols {
 			if strings.EqualFold(c.Name, name) {
-				conflictCols[j] = true
+				constraintGroups = append(constraintGroups, []int{j})
+				break
 			}
 		}
 	}
-	if len(conflictCols) == 0 {
+	if len(constraintGroups) == 0 {
 		for i, c := range cols {
 			if c.PrimaryKey {
-				conflictCols[i] = true
+				constraintGroups = append(constraintGroups, []int{i})
 			}
 		}
 		for i := range uniqueCols {
-			conflictCols[i] = true
+			constraintGroups = append(constraintGroups, []int{i})
 		}
 	}
 	updates := make(map[int]Row)
 	indices := make([]int, 0, len(candidates))
 	skipped := make(map[int]bool)
 	for rowNum, row := range candidates {
-		if len(conflictCols) > 0 {
-			colsIdx := make([]int, 0, len(conflictCols))
-			for i := range conflictCols {
-				colsIdx = append(colsIdx, i)
-			}
+		if len(constraintGroups) > 0 {
 			found := -1
-			for k, existing := range t.Rows {
-				if skipped[k] || !isRowVisible(t.Flags, k) {
-					continue
-				}
-				match := true
-				for _, ci := range colsIdx {
-					if ci >= len(existing) || existing[ci].IsNull() || row[ci].IsNull() || !equalValues(existing[ci], row[ci]) {
-						match = false
+			conflictCol := 0
+			for _, group := range constraintGroups {
+				for k, existing := range t.Rows {
+					if skipped[k] || !isRowVisible(t.Flags, k) {
+						continue
+					}
+					match := true
+					for _, ci := range group {
+						if ci >= len(existing) || existing[ci].IsNull() || row[ci].IsNull() || !equalValues(existing[ci], row[ci]) {
+							match = false
+							break
+						}
+					}
+					if match {
+						found = k
+						conflictCol = group[0]
 						break
 					}
 				}
-				if match {
-					found = k
+				if found >= 0 {
 					break
 				}
 			}
@@ -598,7 +631,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 					continue
 				}
 				t.mu.Unlock()
-				return d.insertAbort(tx, fmt.Errorf("UNIQUE constraint failed: %s.%s", s.Table, cols[firstConflictCol(conflictCols)].Name))
+				return d.insertAbort(tx, fmt.Errorf("UNIQUE constraint failed: %s.%s", s.Table, cols[conflictCol].Name))
 			}
 		}
 	}
@@ -616,6 +649,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		indices = append(indices, len(t.Rows)-1)
 	}
 	t.mu.Unlock()
+	invalidateIndexCache(t)
 
 	if tx.implicit {
 		if err := tx.commitImplicit(); err != nil {
@@ -692,6 +726,7 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	updated := 0
+	changed := map[int]bool{}
 	t.mu.Lock()
 	for i := range t.Rows {
 		if !isRowVisible(t.Flags, i) {
@@ -729,9 +764,14 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			c.values = next
 		}
 		t.Rows[i] = next
+		changed[i] = true
 		updated++
 	}
 	t.mu.Unlock()
+	invalidateIndexCache(t)
+	if err := d.validateUnique(t, changed); err != nil {
+		return d.dmlAbort(tx, err)
+	}
 	if tx.implicit {
 		if err := tx.commitImplicit(); err != nil {
 			return Result{}, err
@@ -813,6 +853,7 @@ func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
 		deleted++
 	}
 	t.mu.Unlock()
+	invalidateIndexCache(t)
 	if tx.implicit {
 		if err := tx.commitImplicit(); err != nil {
 			return Result{}, err
@@ -903,6 +944,15 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	if err != nil {
 		return ResultSet{}, err
 	}
+	if candidates := d.indexCandidates(s, args, tx, env); candidates != nil {
+		filtered := rows[:0]
+		for _, r := range rows {
+			if candidates[r.rowIndex] {
+				filtered = append(filtered, r)
+			}
+		}
+		rows = filtered
+	}
 	if s.Where != nil {
 		filtered := rows[:0]
 		for _, r := range rows {
@@ -949,15 +999,15 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	} else {
 		cols, names := expandProjection(s.Proj, d.projectionColumns(s.From, args, tx), "")
 		rs.Columns = names
-		for _, r := range rows {
+		src = append(src, rows...)
+		d.applyWindows(s, &rs, src, env)
+		for _, r := range src {
 			vals, err := evalProjection(cols, r, env)
 			if err != nil {
 				return ResultSet{}, err
 			}
 			rs.Rows = append(rs.Rows, vals)
-			src = append(src, r)
 		}
-		d.applyWindows(s, &rs, rows)
 	}
 	if s.Distinct {
 		rs.Rows, src = distinctRowsWithCtx(rs.Rows, src)
@@ -1087,7 +1137,7 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
 			// The execution layer treats row values as read-only: projection
 			// creates new Rows and join helpers copy before extending. Sharing
 			// the stored slice avoids one deep clone per scanned row.
-			rows = append(rows, &rowCtx{values: row, names: names, scopes: scopes})
+			rows = append(rows, &rowCtx{values: row, names: names, scopes: scopes, rowIndex: i})
 		}
 		t.mu.RUnlock()
 	}
@@ -1379,7 +1429,7 @@ func containsAggProj(proj []xproj) bool {
 func containsAgg(e xexpr) bool {
 	switch x := e.(type) {
 	case *funcExpr:
-		if isAggregate(x.Name) {
+		if x.Over == nil && isAggregate(x.Name) {
 			return true
 		}
 		for _, a := range x.Args {
@@ -1500,46 +1550,339 @@ func sortResultSet(rs *ResultSet, order []xorder, src []*rowCtx, env *evalEnv) {
 	}
 }
 
-func (d *DB) applyWindows(s *xselect, rs *ResultSet, rows []*rowCtx) {
-	idx := -1
-	for i, p := range s.Proj {
-		if f, ok := p.E.(*funcExpr); ok && f.Over != nil {
-			idx = i
-			break
+func collectWindowFuncs(e xexpr, out *[]*funcExpr) {
+	switch x := e.(type) {
+	case *funcExpr:
+		if x.Over != nil {
+			*out = append(*out, x)
 		}
+		for _, a := range x.Args {
+			collectWindowFuncs(a, out)
+		}
+	case *binaryExpr:
+		collectWindowFuncs(x.L, out)
+		collectWindowFuncs(x.R, out)
+	case *unaryExpr:
+		collectWindowFuncs(x.E, out)
+	case *castExpr:
+		collectWindowFuncs(x.E, out)
+	case *caseExpr:
+		for _, w := range x.Whens {
+			collectWindowFuncs(w[0], out)
+			collectWindowFuncs(w[1], out)
+		}
+		if x.Else != nil {
+			collectWindowFuncs(x.Else, out)
+		}
+	case *inExpr:
+		collectWindowFuncs(x.E, out)
+		for _, a := range x.List {
+			collectWindowFuncs(a, out)
+		}
+	case *betweenExpr:
+		collectWindowFuncs(x.E, out)
+		collectWindowFuncs(x.Lo, out)
+		collectWindowFuncs(x.Hi, out)
+	case *isNullExpr:
+		collectWindowFuncs(x.E, out)
+	case *isBoolExpr:
+		collectWindowFuncs(x.E, out)
+	case *likeExpr:
+		collectWindowFuncs(x.E, out)
+		collectWindowFuncs(x.Pattern, out)
 	}
-	if idx < 0 {
+}
+
+func (d *DB) applyWindows(s *xselect, rs *ResultSet, src []*rowCtx, env *evalEnv) {
+	funcs := []*funcExpr{}
+	for _, p := range s.Proj {
+		collectWindowFuncs(p.E, &funcs)
+	}
+	if len(funcs) == 0 {
 		return
 	}
-	f := s.Proj[idx].E.(*funcExpr)
-	order := f.Over.OrderBy
-	indices := make([]int, len(rows))
-	for i := range indices {
-		indices[i] = i
+	wc := &windowCtx{values: make(map[*funcExpr][]Value, len(funcs))}
+	env.window = wc
+	for i, r := range src {
+		r.winRow = i
 	}
-	if len(order) > 0 {
-		sort.SliceStable(indices, func(i, j int) bool {
-			for _, o := range order {
-				a, _ := evalX(o.E, rows[indices[i]], &evalEnv{db: d})
-				b, _ := evalX(o.E, rows[indices[j]], &evalEnv{db: d})
-				cmp := compareValues(a, b)
-				if cmp == 0 {
-					continue
-				}
-				if o.Desc {
-					return cmp > 0
-				}
-				return cmp < 0
+	for _, f := range funcs {
+		wc.values[f] = d.evalWindowColumn(f, src, env)
+	}
+}
+
+type windowPart struct {
+	order []int
+	keys  [][]Value
+}
+
+func (d *DB) evalWindowColumn(f *funcExpr, src []*rowCtx, env *evalEnv) []Value {
+	out := make([]Value, len(src))
+	if len(src) == 0 {
+		return out
+	}
+	over := f.Over
+	parts := map[string][]int{}
+	order := []string{}
+	for i, r := range src {
+		key := ""
+		for _, pe := range over.Partition {
+			v, err := evalX(pe, r, env)
+			if err != nil {
+				v = NullValue()
 			}
-			return false
-		})
+			key += v.String() + "\x00"
+		}
+		if _, ok := parts[key]; !ok {
+			order = append(order, key)
+		}
+		parts[key] = append(parts[key], i)
 	}
-	for pos, original := range indices {
-		if original < len(rs.Rows) {
-			v := IntValue(int64(pos + 1))
-			rs.Rows[original][idx] = v
+	name := strings.ToLower(f.Name)
+	for _, key := range order {
+		part := d.windowPartition(parts[key], src, over.OrderBy, env)
+		positions := make(map[int]int, len(part.order))
+		for i, idx := range part.order {
+			positions[idx] = i
+		}
+		for _, original := range parts[key] {
+			p := positions[original]
+			v, err := d.evalWindowAt(f, name, src, part, p, env)
+			if err != nil {
+				v = NullValue()
+			}
+			out[original] = v
 		}
 	}
+	return out
+}
+
+func (d *DB) windowPartition(idx []int, src []*rowCtx, keys []xorder, env *evalEnv) *windowPart {
+	part := &windowPart{order: append([]int(nil), idx...)}
+	type sortItem struct {
+		row  int
+		keys []Value
+	}
+	items := make([]sortItem, len(part.order))
+	for i, row := range part.order {
+		items[i].row = row
+		for _, k := range keys {
+			v, err := evalX(k.E, src[row], env)
+			if err != nil {
+				v = NullValue()
+			}
+			items[i].keys = append(items[i].keys, v)
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		for k, key := range keys {
+			a, b := items[i].keys[k], items[j].keys[k]
+			if a.IsNull() || b.IsNull() {
+				if a.IsNull() && b.IsNull() {
+					continue
+				}
+				first := key.Desc
+				if key.NullsFirst != nil {
+					first = *key.NullsFirst
+				}
+				if a.IsNull() {
+					return first
+				}
+				return !first
+			}
+			cmp := compareValues(a, b)
+			if cmp == 0 {
+				continue
+			}
+			if key.Desc {
+				return cmp > 0
+			}
+			return cmp < 0
+		}
+		return false
+	})
+	for i, item := range items {
+		part.order[i] = item.row
+		part.keys = append(part.keys, item.keys)
+	}
+	return part
+}
+
+func (d *DB) evalWindowAt(f *funcExpr, name string, src []*rowCtx, part *windowPart, p int, env *evalEnv) (Value, error) {
+	n := len(part.order)
+	current := src[part.order[p]]
+	switch name {
+	case "row_number":
+		return IntValue(int64(p + 1)), nil
+	case "rank", "dense_rank", "percent_rank", "cume_dist", "ntile":
+		peers := 1
+		for i := p - 1; i >= 0; i-- {
+			if !windowKeysEqual(part.keys[i], part.keys[p]) {
+				break
+			}
+			peers++
+		}
+		rank := p - peers + 2
+		switch name {
+		case "rank":
+			return IntValue(int64(rank)), nil
+		case "dense_rank":
+			dense := 1
+			for i := p - 1; i >= 0; i-- {
+				if !windowKeysEqual(part.keys[i], part.keys[i+1]) {
+					dense++
+				}
+			}
+			return IntValue(int64(dense)), nil
+		case "percent_rank":
+			if n <= 1 {
+				return FloatValue(0), nil
+			}
+			return FloatValue(float64(rank-1) / float64(n-1)), nil
+		case "cume_dist":
+			last := p
+			for last+1 < n && windowKeysEqual(part.keys[last+1], part.keys[p]) {
+				last++
+			}
+			return FloatValue(float64(last+1) / float64(n)), nil
+		case "ntile":
+			buckets := 1
+			if len(f.Args) > 0 {
+				v, err := evalX(f.Args[0], current, env)
+				if err != nil {
+					return NullValue(), err
+				}
+				buckets = int(valueNumber(v))
+			}
+			if buckets < 1 {
+				return NullValue(), fmt.Errorf("NTILE requires a positive bucket count")
+			}
+			return IntValue(int64((p*buckets)/n + 1)), nil
+		}
+	}
+	start, end, err := d.windowFrameBounds(f.Over, src, part, p, env)
+	if err != nil {
+		return NullValue(), err
+	}
+	if isAggregate(name) {
+		frameRows := []*rowCtx{}
+		for i := start; i <= end && i < n; i++ {
+			if i >= 0 {
+				frameRows = append(frameRows, src[part.order[i]])
+			}
+		}
+		sub := &evalEnv{db: d, args: env.args, tx: env.tx, agg: &aggState{visible: true, rows: frameRows}, window: env.window}
+		return d.evalAggregate(name, f, current, sub)
+	}
+	switch name {
+	case "lag", "lead":
+		offset := 1
+		if len(f.Args) > 1 {
+			v, err := evalX(f.Args[1], current, env)
+			if err != nil {
+				return NullValue(), err
+			}
+			offset = int(valueNumber(v))
+		}
+		target := p - offset
+		if name == "lead" {
+			target = p + offset
+		}
+		if target < 0 || target >= n {
+			if len(f.Args) > 2 {
+				return evalX(f.Args[2], current, env)
+			}
+			return NullValue(), nil
+		}
+		return evalX(f.Args[0], src[part.order[target]], env)
+	case "first_value", "last_value", "nth_value":
+		target := start
+		if name == "last_value" {
+			target = end
+		}
+		if name == "nth_value" {
+			pos := 1
+			if len(f.Args) > 1 {
+				v, err := evalX(f.Args[1], current, env)
+				if err != nil {
+					return NullValue(), err
+				}
+				pos = int(valueNumber(v))
+			}
+			target = start + pos - 1
+		}
+		if target < 0 || target >= n || (name == "nth_value" && (target < start || target > end)) {
+			return NullValue(), nil
+		}
+		return evalX(f.Args[0], src[part.order[target]], env)
+	}
+	return NullValue(), fmt.Errorf("unsupported window function %q", name)
+}
+
+func windowKeysEqual(a, b []Value) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !equalValues(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *DB) windowFrameBounds(over *overClause, src []*rowCtx, part *windowPart, p int, env *evalEnv) (int, int, error) {
+	n := len(part.order)
+	hasOrder := len(over.OrderBy) > 0
+	if over.Frame == nil {
+		if hasOrder {
+			return 0, p, nil
+		}
+		return 0, n - 1, nil
+	}
+	frame := over.Frame
+	resolve := func(b frameBound) (int, error) {
+		switch b.Kind {
+		case "unbounded preceding":
+			return 0, nil
+		case "unbounded following":
+			return n - 1, nil
+		case "current row":
+			return p, nil
+		case "preceding", "following":
+			if frame.Unit == "RANGE" {
+				return 0, fmt.Errorf("RANGE window frames with offsets are not supported")
+			}
+			v, err := evalX(b.Offset, src[part.order[p]], env)
+			if err != nil {
+				return 0, err
+			}
+			delta := int(valueNumber(v))
+			if b.Kind == "preceding" {
+				return p - delta, nil
+			}
+			return p + delta, nil
+		}
+		return 0, fmt.Errorf("unknown window frame bound %q", b.Kind)
+	}
+	start, err := resolve(frame.Start)
+	if err != nil {
+		return 0, -1, err
+	}
+	end, err := resolve(frame.End)
+	if err != nil {
+		return 0, -1, err
+	}
+	if start < 0 {
+		start = 0
+	}
+	if end > n-1 {
+		end = n - 1
+	}
+	if start > end {
+		return 0, -1, nil
+	}
+	return start, end, nil
 }
 
 // ---- expression evaluation --------------------------------------------------
@@ -1674,6 +2017,12 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		ok := likeMatch(v.String(), pat.String())
 		return BoolValue(ok != x.Not), nil
 	case *funcExpr:
+		if x.Over != nil && env.window != nil {
+			if vals := env.window.values[x]; vals != nil && c.winRow >= 0 && c.winRow < len(vals) {
+				return vals[c.winRow], nil
+			}
+			return NullValue(), fmt.Errorf("window function was not evaluated")
+		}
 		return env.db.evalFunc(x, c, env)
 	default:
 		return NullValue(), fmt.Errorf("unsupported expression")
@@ -1956,7 +2305,7 @@ func (d *DB) nextValRange(name string, count int64) (Value, error) {
 
 func (d *DB) evalFunc(x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {
 	name := strings.ToLower(x.Name)
-	if isAggregate(name) {
+	if x.Over == nil && isAggregate(name) {
 		return d.evalAggregate(name, x, c, env)
 	}
 	switch name {

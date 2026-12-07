@@ -84,6 +84,18 @@ func (*likeExpr) xexprNode()    {}
 type overClause struct {
 	OrderBy   []xorder
 	Partition []xexpr
+	Frame     *windowFrame
+}
+
+type windowFrame struct {
+	Unit  string // ROWS or RANGE
+	Start frameBound
+	End   frameBound
+}
+
+type frameBound struct {
+	Kind   string // unbounded preceding/following, current row, preceding, following
+	Offset xexpr
 }
 
 type xorder struct {
@@ -160,6 +172,8 @@ type xddl struct {
 	IfNotExists bool
 	IfExists    bool
 	Columns     []Column
+	UniqueCols  []string
+	Unique      bool
 	Actions     []xalterAction
 	ViewSQL     string
 	Seq         *Sequence
@@ -1061,12 +1075,9 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		s.ViewSQL = strings.Join(parts, " ")
 		return s, nil
 	}
-	if p.acceptKw("UNIQUE") {
-		p.acceptKw("INDEX")
-	} else {
-		p.acceptKw("INDEX")
-	}
-	s := &xddl{Kind: "CREATE_INDEX"}
+	unique := p.acceptKw("UNIQUE")
+	p.acceptKw("INDEX")
+	s := &xddl{Kind: "CREATE_INDEX", Unique: unique}
 	if p.acceptKw("IF") {
 		p.acceptKw("NOT")
 		p.acceptKw("EXISTS")
@@ -1149,6 +1160,7 @@ func (p *xparser) parseColumnDef() (Column, error) {
 			col.Nullable = true
 		case "UNIQUE":
 			p.next()
+			col.Unique = true
 		case "AUTOINCREMENT", "AUTO_INCREMENT", "IDENTITY":
 			p.next()
 			col.AutoIncrement = true
@@ -1722,13 +1734,33 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 							} else {
 								p.acceptKw("ASC")
 							}
+							if p.acceptKw("NULLS") {
+								first := p.acceptKw("FIRST")
+								if !first && !p.acceptKw("LAST") {
+									return nil, fmt.Errorf("expected FIRST or LAST after NULLS")
+								}
+								o.NullsFirst = &first
+							}
 							over.OrderBy = append(over.OrderBy, o)
 							if !p.acceptSym(",") {
 								break
 							}
 						}
 					}
-					p.acceptSym(")")
+					if p.cur().kind == tokIdent {
+						unit := strings.ToUpper(p.cur().text)
+						if unit == "ROWS" || unit == "RANGE" {
+							p.next()
+							frame, err := p.parseWindowFrame(unit)
+							if err != nil {
+								return nil, err
+							}
+							over.Frame = frame
+						}
+					}
+					if err := p.expectSym(")"); err != nil {
+						return nil, err
+					}
 				}
 				fn.Over = over
 			}
@@ -1737,6 +1769,61 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 		return &colExpr{Table: strings.ToLower(table), Name: strings.ToLower(name)}, nil
 	}
 	return nil, fmt.Errorf("unexpected token %q in expression", t.text)
+}
+
+func (p *xparser) parseWindowFrame(unit string) (*windowFrame, error) {
+	f := &windowFrame{Unit: unit}
+	if p.acceptKw("BETWEEN") {
+		start, err := p.parseFrameBound()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("AND"); err != nil {
+			return nil, err
+		}
+		end, err := p.parseFrameBound()
+		if err != nil {
+			return nil, err
+		}
+		f.Start, f.End = start, end
+		return f, nil
+	}
+	start, err := p.parseFrameBound()
+	if err != nil {
+		return nil, err
+	}
+	f.Start = start
+	f.End = frameBound{Kind: "current row"}
+	return f, nil
+}
+
+func (p *xparser) parseFrameBound() (frameBound, error) {
+	if p.acceptKw("UNBOUNDED") {
+		if p.acceptKw("PRECEDING") {
+			return frameBound{Kind: "unbounded preceding"}, nil
+		}
+		if p.acceptKw("FOLLOWING") {
+			return frameBound{Kind: "unbounded following"}, nil
+		}
+		return frameBound{}, fmt.Errorf("expected PRECEDING or FOLLOWING after UNBOUNDED")
+	}
+	if p.acceptKw("CURRENT") {
+		if err := p.expectKw("ROW"); err != nil {
+			return frameBound{}, err
+		}
+		return frameBound{Kind: "current row"}, nil
+	}
+	e, err := p.parseAdd()
+	if err != nil {
+		return frameBound{}, err
+	}
+	if p.acceptKw("PRECEDING") {
+		return frameBound{Kind: "preceding", Offset: e}, nil
+	}
+	if p.acceptKw("FOLLOWING") {
+		return frameBound{Kind: "following", Offset: e}, nil
+	}
+	return frameBound{}, fmt.Errorf("expected PRECEDING or FOLLOWING in window frame")
 }
 
 func (p *xparser) qualifiedNameAfter(first string) (string, string, error) {

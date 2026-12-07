@@ -18,14 +18,14 @@
 - WAL/ARIES、崩溃恢复、SQL 差分矩阵有可验证测试；
 - `DS.md` 指出的 P0 数据正确性问题已修复并有回归测试。
 
-当前已完成第一批 P1 修复：减法/NOT 谓词/IS 布尔/NULL 比较/ORDER BY 非投影列、BIGINT 精确整数运算、NUMERIC 解析与定点运算。仍需完成的是：真实索引/约束/窗口函数、行级 MVCC 与存储模型、API 完整度，以及性能/稳定性工程化。
+已完成两批 P1 修复：减法/NOT 谓词/IS 布尔/NULL 比较/ORDER BY 非投影列、BIGINT 精确整数运算、NUMERIC 定点运算；以及窗口函数真实语义、运行时索引与唯一约束。仍需完成的是：行级 MVCC 与存储模型、真实 B+ 树页结构、API 完整度，以及性能/稳定性工程化。
 
 | 领域 | 状态 |
 |---|---|
 | py-nemo 测试集 | 已通过：90 passed / 0 failed / 0 skipped |
 | C++ ↔ Go 文件双向读取 | 极小 golden 矩阵双向通过；带 schema 的 Go 库也可被 C++ 打开 |
 | WAL / ARIES 恢复链 | 双向 crash/loser undo 通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；Commit 崩溃窗口仍需继续收紧 |
-| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA 可用；窗口、索引、约束仍在实现路线中 |
+| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA、窗口函数、等值索引扫描、UNIQUE/PRIMARY KEY 约束可用 |
 | 类型系统 | 30 个 `TypeID` 数值与 C++ 对齐；BIGINT 走 int64 精确运算，NUMERIC 走定点小数运算 |
 | 事务与隔离 | 事务私有 copy-on-write view；UPDATE/DELETE/savepoint 回滚、读已提交、原子提交均有回归测试 |
 | 并发 | `writeMu` 串行化写事务，`txMu` 独立分配事务 ID；并发读写/自增与 Flush 竞态用例通过 `-race` |
@@ -137,7 +137,7 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 - `CREATE SCHEMA [IF NOT EXISTS] name` / `DROP SCHEMA [IF EXISTS] name`
 - 列约束：`PRIMARY KEY`、`AUTOINCREMENT`、`NOT NULL`、`DEFAULT`、`UNIQUE`、`REFERENCES`、`CHECK`、`GENERATED`
 
-注意：索引只是元数据、查询从不使用；列级 `UNIQUE`/`CHECK`/`FOREIGN KEY` 解析后直接丢弃；`ALTER COLUMN ... TYPE` 被接受但无动作。
+注意：`CREATE INDEX` / `CREATE UNIQUE INDEX` 会构建运行时哈希索引，单列等值谓词与 UNIQUE 检查走索引；列级 `UNIQUE` 会生成内部唯一索引。索引元数据持久化到 NST1/NCAT1，但底层仍是**内存哈希索引 + 全表快照导出**，不是 B+ 树页结构。`CHECK`/`FOREIGN KEY` 解析后丢弃；`ALTER COLUMN ... TYPE` 被接受但无动作。
 
 #### 多 SCHEMA 命名空间
 
@@ -185,7 +185,7 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 
 ### 窗口与事务控制
 
-- `OVER (...)` 子句可解析，但聚合窗口求值基本是死代码：`ROW_NUMBER()` 未注册，`SUM() OVER()` 被当普通聚合塌成 1 行，`PARTITION BY` 被忽略。
+- `OVER (PARTITION BY ... ORDER BY ... [ROWS/RANGE BETWEEN ...])` 已实现真实求值：`ROW_NUMBER` / `RANK` / `DENSE_RANK` / `PERCENT_RANK` / `CUME_DIST` / `NTILE`、`LAG` / `LEAD` / `FIRST_VALUE` / `LAST_VALUE` / `NTH_VALUE`，以及 `COUNT` / `SUM` / `AVG` / `MIN` / `MAX` / `TOTAL` 的帧内聚合。默认帧为有 ORDER BY 时的 `UNBOUNDED PRECEDING .. CURRENT ROW`、无 ORDER BY 时的整分区；带数值偏移的 RANGE 帧暂不支持。
 - SQL 层有 `BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` / `ROLLBACK TO` / `RELEASE`，INSERT/UPDATE/DELETE 的提交、回滚与 savepoint 语义均已由 P0 回归测试覆盖。
 - Go 侧通过 `database/sql` 的 `BeginTx` / `Commit` / `Rollback`；Python 侧通过 `Transaction` / `with` 上下文。
 
@@ -296,7 +296,7 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 差分矩阵：`passed=32 failed=0 known=12 total=32`（12 个差异均为 C++ 已知宽松/错误行为）。
 
-**重要**：上述测试是"功能走查 + P0/P1 回归"而非完整边界验证。`p0_test.go` 与 `p1_test.go` 覆盖事务/并发、SQL 谓词、NULL 语义、BIGINT/NUMERIC 精度；Commit 崩溃窗口、完整索引/约束、窗口函数、视图/子查询副作用仍不在当前验证矩阵内。
+**重要**：上述测试是"功能走查 + P0/P1 回归"而非完整边界验证。`p0_test.go`、`p1_test.go`、`window_test.go` 与 `index_test.go` 覆盖事务/并发、SQL 谓词、NULL 语义、BIGINT/NUMERIC 精度、窗口帧与唯一约束；Commit 崩溃窗口、视图/子查询副作用、范围索引扫描与多列索引仍不在当前验证矩阵内。
 
 ---
 
@@ -337,11 +337,17 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 - BIGINT 经 `float64` 丢精度：整数运算改为 `int64` 路径，超范围整数字面量直接报错。
 - NUMERIC 解析/比较/算术不可用：改为定点小数表示，加减乘与比较不再经 `float64`。
 
+**已修复的 P1 — 窗口与索引**
+
+- 窗口函数不可用：现在支持排名/取值/帧内聚合，`PARTITION BY`、`NULLS FIRST/LAST`、`ROWS BETWEEN` 均按语义求值。
+- 索引只是元数据：等值谓词现在走运行时哈希索引；索引元数据持久化，重开后仍生效。
+- 列级 `UNIQUE` 被丢弃：现在生成内部唯一索引并在 INSERT/UPDATE 时拒绝冲突；`CREATE UNIQUE INDEX` 会校验已有数据；UPDATE 不再能造出重复主键。
+- 普通索引与唯一索引名重复时不再静默覆盖。
+
 **P1 — 仍未完成**
 
-- 窗口函数不可用。
-- 索引不生效、约束被丢弃、UPDATE 可造重复主键。
 - 视图/子查询被重复执行（`nextval()` 多调）；日期时间模型矛盾。
+- 索引仅支持单列等值探测；范围谓词、多列索引、ORDER BY 利用索引尚未实现，且索引结构是内存哈希表而非 B+ 树。
 
 **P2 — API / 风格**
 
@@ -353,10 +359,10 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 1. **收紧 Commit 崩溃窗口**：保证 commit 记录与页刷盘的顺序可恢复，并在恢复后自动 checkpoint。
 2. **减小 COW 粒度**：利用记录头 32B MVCC 位承载事务信息与 undo 链，从整表 COW 过渡到行级版本。
-3. **索引/约束/窗口函数**：要么实现真实语义，要么在 API 层显式报错。
+3. **索引结构升级**：从内存哈希索引演进为 B+ 树页结构，支持范围扫描、多列索引与 ORDER BY 利用索引。
 4. **视图/子查询副作用**：修复 `nextval()` 被重复调用，统一求值次数。
 5. **类型边界**：补齐复合类型、日期时间模型和驱动层大整数映射。
-6. **对齐文档承诺**：窗口、`EXPLAIN`、`statistics` 等占位能力不应表现为可用。
+6. **对齐文档承诺**：`EXPLAIN`、`statistics` 等占位能力不应表现为可用。
 
 ---
 

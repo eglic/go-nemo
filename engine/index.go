@@ -1,0 +1,272 @@
+package engine
+
+// Runtime index support. Index metadata is persisted in NST1/NCAT1; the
+// lookup maps are rebuilt from the current table view and invalidated on
+// mutation. This keeps transaction copy-on-write views independent while
+// letting equality predicates and UNIQUE checks use hash lookups.
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+const hiddenUniquePrefix = "__nemo_unique__"
+
+func hiddenUniqueIndexName(table, column string) string {
+	return hiddenUniquePrefix + bareTableName(table) + "__" + column
+}
+
+func indexValueKey(v Value) string {
+	if v.IsNull() {
+		return "\x00NULL"
+	}
+	// Numeric literals may be BIGINT while the stored column is INTEGER;
+	// normalise numeric kinds so equality lookups match across representations.
+	if isNumericKind(v.Kind) {
+		if r := numericRat(v); r != nil {
+			return "N:" + r.RatString()
+		}
+	}
+	return fmt.Sprintf("%d:%s", uint16(v.Kind), v.String())
+}
+
+func (d *DB) tableIndexes(table string) []*IndexMeta {
+	d.mu.RLock()
+	out := make([]*IndexMeta, 0)
+	for _, idx := range d.indexes {
+		if idx.Table == table {
+			out = append(out, idx)
+		}
+	}
+	d.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// ensureIndexCache builds hash lookups for every index declared on the table.
+// The cache is tied to the table view, so a transaction-private copy never
+// observes entries added by another transaction.
+func (d *DB) ensureIndexCache(t *Table) {
+	indexes := d.tableIndexes(t.Name)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(indexes) == 0 {
+		t.indexCache = nil
+		return
+	}
+	if t.indexCache != nil {
+		complete := true
+		for _, idx := range indexes {
+			if _, ok := t.indexCache[idx.Name]; !ok {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			return
+		}
+	}
+	cache := make(map[string]map[string][]int, len(indexes))
+	for _, idx := range indexes {
+		cache[idx.Name] = make(map[string][]int)
+	}
+	columns := make(map[string]int, len(t.Cols))
+	for i, c := range t.Cols {
+		columns[c.Name] = i
+	}
+	for row, values := range t.Rows {
+		if !isRowVisible(t.Flags, row) {
+			continue
+		}
+		for _, idx := range indexes {
+			ci, ok := columns[strings.ToLower(idx.Column)]
+			if !ok || ci >= len(values) {
+				continue
+			}
+			key := indexValueKey(values[ci])
+			cache[idx.Name][key] = append(cache[idx.Name][key], row)
+		}
+	}
+	t.indexCache = cache
+}
+
+// validateIndexColumn checks the column exists and, for a unique index, that
+// the current rows contain no duplicate non-NULL values.
+func validateIndexColumn(t *Table, column string, unique bool) error {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	ci := -1
+	for i, c := range t.Cols {
+		if strings.EqualFold(c.Name, column) {
+			ci = i
+			break
+		}
+	}
+	if ci < 0 {
+		return fmt.Errorf("index column %q does not exist", column)
+	}
+	if !unique {
+		return nil
+	}
+	seen := map[string]bool{}
+	for i, row := range t.Rows {
+		if !isRowVisible(t.Flags, i) || ci >= len(row) || row[ci].IsNull() {
+			continue
+		}
+		key := indexValueKey(row[ci])
+		if seen[key] {
+			return fmt.Errorf("cannot create unique index: duplicate value %q in column %q", row[ci].String(), column)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func invalidateIndexCache(t *Table) {
+	t.mu.Lock()
+	t.indexCache = nil
+	t.mu.Unlock()
+}
+
+// indexProbe describes a recognised single-column equality predicate.
+type indexProbe struct {
+	table  string
+	column string
+	value  Value
+}
+
+func (d *DB) probeIndex(s *xselect, args []any, tx *Tx, env *evalEnv) *indexProbe {
+	if s.Where == nil || len(s.From) != 1 || s.From[0].Sub != nil {
+		return nil
+	}
+	b, ok := s.Where.(*binaryExpr)
+	if !ok || b.Op != "=" {
+		return nil
+	}
+	var col *colExpr
+	var valueExpr xexpr
+	if c, ok := b.L.(*colExpr); ok {
+		col, valueExpr = c, b.R
+	} else if c, ok := b.R.(*colExpr); ok {
+		col, valueExpr = c, b.L
+	} else {
+		return nil
+	}
+	switch valueExpr.(type) {
+	case *litExpr, *paramExpr:
+	default:
+		return nil
+	}
+	alias := s.From[0].Name
+	if s.From[0].Alias != "" {
+		alias = s.From[0].Alias
+	}
+	if col.Table != "" && !strings.EqualFold(col.Table, alias) && !strings.EqualFold(col.Table, s.From[0].Name) {
+		return nil
+	}
+	v, err := evalX(valueExpr, &rowCtx{}, env)
+	if err != nil {
+		return nil
+	}
+	for _, idx := range d.tableIndexes(s.From[0].Name) {
+		if strings.EqualFold(idx.Column, col.Name) {
+			return &indexProbe{table: s.From[0].Name, column: col.Name, value: v}
+		}
+	}
+	_ = tx
+	return nil
+}
+
+// indexCandidates returns the set of row positions matching the predicate, or
+// nil when the query cannot use an index. An empty (non-nil) set means the
+// index was used and no row matches.
+func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[int]bool {
+	probe := d.probeIndex(s, args, tx, env)
+	if probe == nil {
+		return nil
+	}
+	t, err := d.readTable(probe.table, tx)
+	if err != nil {
+		return nil
+	}
+	indexes := d.tableIndexes(probe.table)
+	d.ensureIndexCache(t)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.indexCache == nil {
+		return nil
+	}
+	out := map[int]bool{}
+	for _, idx := range indexes {
+		if !strings.EqualFold(idx.Column, probe.column) {
+			continue
+		}
+		rows, ok := t.indexCache[idx.Name]
+		if !ok {
+			continue
+		}
+		for _, row := range rows[indexValueKey(probe.value)] {
+			out[row] = true
+		}
+	}
+	return out
+}
+
+func (d *DB) uniqueColumnIndexes(t *Table) []int {
+	d.mu.RLock()
+	indexes := make([]*IndexMeta, 0, len(d.indexes))
+	for _, idx := range d.indexes {
+		if idx.Table == t.Name && idx.Unique {
+			indexes = append(indexes, idx)
+		}
+	}
+	d.mu.RUnlock()
+	columns := []int{}
+	seen := map[int]bool{}
+	for i, c := range t.Cols {
+		if c.PrimaryKey || c.Unique {
+			if !seen[i] {
+				seen[i] = true
+				columns = append(columns, i)
+			}
+		}
+	}
+	for _, idx := range indexes {
+		for i, c := range t.Cols {
+			if strings.EqualFold(c.Name, idx.Column) && !seen[i] {
+				seen[i] = true
+				columns = append(columns, i)
+			}
+		}
+	}
+	return columns
+}
+
+// validateUnique checks uniqueness after UPDATE. Rows that were not touched
+// cannot introduce a new conflict unless paired with a touched row.
+func (d *DB) validateUnique(t *Table, changed map[int]bool) error {
+	columns := d.uniqueColumnIndexes(t)
+	if len(columns) == 0 {
+		return nil
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, ci := range columns {
+		seen := map[string]int{}
+		for i, row := range t.Rows {
+			if !isRowVisible(t.Flags, i) || ci >= len(row) || row[ci].IsNull() {
+				continue
+			}
+			key := indexValueKey(row[ci])
+			if prev, ok := seen[key]; ok {
+				if changed[i] || changed[prev] {
+					return fmt.Errorf("UNIQUE constraint failed: %s.%s", t.Name, t.Cols[ci].Name)
+				}
+			} else {
+				seen[key] = i
+			}
+		}
+	}
+	return nil
+}

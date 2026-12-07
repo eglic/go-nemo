@@ -28,6 +28,7 @@
 ## 并发模型
 
 - `DB.mu` 保护表/序列/视图/索引映射；`Table.mu` 保护共享表行、标志与记录 ID。
+- 索引分两层：`IndexMeta` 持久化到 NST1/NCAT1；`Table.indexCache` 是当前视图的运行时哈希索引。DML 使缓存失效，下次查询按当前行重建；事务私有 view 持有独立缓存，互不污染。锁序固定为 `d.mu` → `t.mu`，避免与提交路径反转。
 - `DB.txMu` 独立分配事务 ID，避免与 `DB.mu` 形成锁序反转；`DB.writeMu` 从事务私有 view 创建一直持有到提交，串行化所有写事务，避免 copy-on-write 丢失更新。
 - 每个事务持有 `views map[string]*Table`，写操作只修改私有 view；提交时由 `applyViews()` 同时持 `DB.mu` 与 `shared.mu` 原子替换共享表内容。
 - 读路径直接读最近提交的共享表；未提交的 INSERT/UPDATE/DELETE 只对持有私有 view 的事务自身可见。
@@ -68,4 +69,4 @@
 
 ## 验证与剩余工作
 
-当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、P1 谓词/NULL/BIGINT/NUMERIC 回归、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。多值 `VALUES` 批量写入已验证，profiling 驱动的 `fromRows` 优化已完成；SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是收紧 Commit 崩溃窗口、把整表 COW 演进为行级 MVCC，并按需实现索引/约束/窗口函数，详见 `docs/performance.md`。
+当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、P1 谓词/NULL/BIGINT/NUMERIC/窗口/索引回归、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。多值 `VALUES` 批量写入已验证，profiling 驱动的 `fromRows` 优化已完成；SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是收紧 Commit 崩溃窗口、把整表 COW 演进为行级 MVCC，并把内存哈希索引升级为 B+ 树页结构，详见 `docs/performance.md`。
