@@ -449,6 +449,9 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		d.tables[s.Name] = t
 		d.bindTableLoader(t)
+		d.indexes[hiddenUniqueIndexName(s.Name, s.JSONKey)] = &IndexMeta{
+			Name: hiddenUniqueIndexName(s.Name, s.JSONKey), Table: s.Name, Column: s.JSONKey, Unique: true,
+		}
 		d.mu.Unlock()
 		return Result{}, d.Flush()
 	case "CREATE_ENUM":
