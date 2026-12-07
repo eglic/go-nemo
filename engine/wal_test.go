@@ -189,32 +189,3 @@ func TestCorruptWALRecordRejectedOnOpen(t *testing.T) {
 		t.Fatal("corrupt WAL record was accepted")
 	}
 }
-
-func TestLegacyWALSegmentNameReadable(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "db")
-	db, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE legacy (id INTEGER)", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(ctx, "INSERT INTO legacy VALUES (7)", nil); err != nil {
-		t.Fatal(err)
-	}
-	rawClose(t, db)
-	short := filepath.Join(dir, "wal", "00000001.wal")
-	legacy := filepath.Join(dir, "wal", "0000000000000001.wal")
-	if err := os.Rename(short, legacy); err != nil {
-		t.Fatal(err)
-	}
-	re, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer re.Close()
-	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM legacy"); got != "1" {
-		t.Fatalf("legacy WAL count = %q", got)
-	}
-}

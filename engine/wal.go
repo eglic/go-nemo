@@ -108,16 +108,7 @@ func parseWalRecord(b []byte) (walRecord, int, error) {
 }
 
 func walSegmentPath(dir string, id uint64) string {
-	short := filepath.Join(dir, fmt.Sprintf("%08d.wal", id))
-	if _, err := os.Stat(short); err == nil {
-		return short
-	}
-	// Databases created before the 8-digit scheme still use 16 digits.
-	legacy := filepath.Join(dir, fmt.Sprintf("%016d.wal", id))
-	if _, err := os.Stat(legacy); err == nil {
-		return legacy
-	}
-	return short
+	return filepath.Join(dir, fmt.Sprintf("%08d.wal", id))
 }
 
 // hasValidWalRecordAfter reports whether a checksum-valid record starts at or
@@ -146,6 +137,9 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 			continue
 		}
 		stem := strings.TrimSuffix(e.Name(), ".wal")
+		if len(stem) != 8 {
+			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", e.Name())
+		}
 		id, err := strconv.ParseUint(stem, 10, 64)
 		if err != nil || id == 0 {
 			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", e.Name())
@@ -588,7 +582,6 @@ func makePageImagePayload(id uint64, before, after []byte) []byte {
 type masterRecord struct {
 	CheckpointLSN uint64
 	Timestamp     uint64
-	Legacy        bool
 }
 
 func readMasterRecord(path string) (*masterRecord, error) {
@@ -598,13 +591,6 @@ func readMasterRecord(path string) (*masterRecord, error) {
 			return nil, nil
 		}
 		return nil, err
-	}
-	if len(b) == 16 {
-		lsn := binary.LittleEndian.Uint64(b[0:8])
-		if lsn == 0 {
-			return nil, fmt.Errorf("invalid legacy master record")
-		}
-		return &masterRecord{CheckpointLSN: lsn, Timestamp: binary.LittleEndian.Uint64(b[8:16]), Legacy: true}, nil
 	}
 	if len(b) != 32 || string(b[0:8]) != "NEMOMCP1" {
 		return nil, fmt.Errorf("invalid master record")
@@ -684,7 +670,7 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 	if err != nil {
 		return err
 	}
-	if master != nil && !master.Legacy {
+	if master != nil {
 		st, err := checkpointStateAt(records, master.CheckpointLSN)
 		if err != nil {
 			return err

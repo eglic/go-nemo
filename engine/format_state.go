@@ -405,7 +405,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	}
 	r := &binReader{b: b[8:]}
 	version := r.u32()
-	if version < 1 || version > stateFormatVersion {
+	if version != stateFormatVersion {
 		return nil, nil, nil, nil, nil, nil, fmt.Errorf("unsupported state version %d", version)
 	}
 	sequences := make(map[string]*Sequence)

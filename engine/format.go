@@ -138,7 +138,7 @@ func (h *DatabaseHeader) deserialize(b []byte) error {
 	}
 	h.FormatVersion = getU32(b, 8)
 	h.PageSize = getU32(b, 12)
-	if h.FormatVersion != 1 && h.FormatVersion != 2 {
+	if h.FormatVersion != 2 {
 		return fmt.Errorf("unsupported format version %d", h.FormatVersion)
 	}
 	if h.PageSize != pageSize {
