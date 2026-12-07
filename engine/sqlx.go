@@ -1222,8 +1222,23 @@ func (p *xparser) parseCreate() (xstmt, error) {
 					return nil, err
 				}
 				s.TableUniques = append(s.TableUniques, cols)
-			} else if p.anyKw("FOREIGN", "CHECK") {
-				// Table-level FK/CHECK is parsed but not enforced.
+			} else if p.acceptKw("CHECK") {
+				// Table-level CHECK is parsed but not enforced yet. Consume the
+				// balanced expression so commas inside it do not split the
+				// column list.
+				if err := p.expectSym("("); err != nil {
+					return nil, err
+				}
+				depth := 1
+				for depth > 0 && p.cur().kind != tokEOF {
+					t := p.next()
+					if t.kind == tokSymbol && t.text == "(" {
+						depth++
+					} else if t.kind == tokSymbol && t.text == ")" {
+						depth--
+					}
+				}
+			} else if p.acceptKw("FOREIGN") {
 				for p.cur().kind != tokEOF && !p.sym(",") && !p.sym(")") {
 					p.next()
 				}
