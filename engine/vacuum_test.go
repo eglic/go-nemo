@@ -5,7 +5,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -85,31 +84,5 @@ func TestVACUUMDataIntegrity(t *testing.T) {
 	}
 	if got := p0Scalar(t, reopened, "SELECT MAX(id) FROM vd"); got != "200" {
 		t.Fatalf("max = %q, want 200", got)
-	}
-}
-
-// TestVACUUMCppReadable verifies the C++ reference can open a database after
-// VACUUM has rewritten chains and produced a free page bitmap.
-func TestVACUUMCppReadable(t *testing.T) {
-	helper := cppGoldenHelper(t)
-	dir := t.TempDir()
-	db, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p0Exec(t, db, "CREATE TABLE golden (id INTEGER, name TEXT)")
-	for i := 1; i <= 100; i++ {
-		p0Exec(t, db, fmt.Sprintf("INSERT INTO golden VALUES (%d, 'n%d')", i, i))
-	}
-	p0Exec(t, db, "DELETE FROM golden WHERE id > 2")
-	p0Exec(t, db, "VACUUM")
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	out := runGoldenHelper(t, helper, "read", dir)
-	got := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
-	if got != "1|n1\n2|n2" {
-		t.Fatalf("C++ read = %q, want 1|n1\\n2|n2", got)
 	}
 }

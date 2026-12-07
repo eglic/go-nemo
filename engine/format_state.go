@@ -26,7 +26,7 @@ var (
 )
 
 const (
-	stateFormatVersion = 2
+	stateFormatVersion = 3
 	catalogVersion     = 1
 )
 
@@ -325,6 +325,25 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 				w.u8(0)
 			}
 			w.str(c.SequenceName)
+			if c.PrimaryKey {
+				w.u8(1)
+			} else {
+				w.u8(0)
+			}
+			if c.Unique {
+				w.u8(1)
+			} else {
+				w.u8(0)
+			}
+			if c.HasDefault {
+				w.u8(1)
+				if err := w.value(c.Default); err != nil {
+					t.mu.RUnlock()
+					return nil, err
+				}
+			} else {
+				w.u8(0)
+			}
 		}
 		w.u64(t.RootPage)
 		visible := 0
@@ -372,7 +391,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	}
 	r := &binReader{b: b[8:]}
 	version := r.u32()
-	if version != 1 && version != stateFormatVersion {
+	if version < 1 || version > stateFormatVersion {
 		return nil, nil, nil, nil, nil, fmt.Errorf("unsupported state version %d", version)
 	}
 	sequences := make(map[string]*Sequence)
@@ -452,6 +471,17 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 			col.AutoIncrement = r.u8() != 0
 			if col.SequenceName, err = r.str(); err != nil {
 				return nil, nil, nil, nil, nil, err
+			}
+			if version >= 3 {
+				col.PrimaryKey = r.u8() != 0
+				col.Unique = r.u8() != 0
+				col.HasDefault = r.u8() != 0
+				if col.HasDefault {
+					col.Default, err = r.value()
+					if err != nil {
+						return nil, nil, nil, nil, nil, err
+					}
+				}
 			}
 			t.Cols = append(t.Cols, col)
 		}

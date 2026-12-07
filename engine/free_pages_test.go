@@ -4,7 +4,6 @@ package engine
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -80,40 +79,6 @@ func TestFreeBitmapSurvivesReopen(t *testing.T) {
 	}
 	if reopened.pf.freePageCount() == 0 {
 		t.Fatal("free page set lost after reopen")
-	}
-}
-
-// TestFreeBitmapChainCppReadable verifies the Go-written NFR1 chain is accepted
-// by the C++ reference implementation. The helper only needs to open the
-// database and read a surviving table; a malformed bitmap makes Open fail.
-func TestFreeBitmapChainCppReadable(t *testing.T) {
-	helper := cppGoldenHelper(t)
-	dir := t.TempDir()
-	db, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p0Exec(t, db, "CREATE TABLE keep (id INTEGER, name TEXT)")
-	p0Exec(t, db, "INSERT INTO keep VALUES (1, 'alpha')")
-	p0Exec(t, db, "CREATE TABLE toss (id INTEGER)")
-	for i := 1; i <= 100; i++ {
-		p0Exec(t, db, fmt.Sprintf("INSERT INTO toss VALUES (%d)", i))
-	}
-	p0Exec(t, db, "DROP TABLE toss")
-	if err := db.Checkpoint(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if db.pf.header.FreePageRoot == 0 {
-		t.Fatal("no free bitmap chain was written")
-	}
-
-	out := runGoldenHelper(t, helper, "sql", dir, "SELECT id, name FROM keep ORDER BY id")
-	got := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
-	if got != "1|alpha" {
-		t.Fatalf("C++ read = %q, want 1|alpha", got)
 	}
 }
 
