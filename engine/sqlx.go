@@ -192,6 +192,9 @@ type xddl struct {
 	ViewSQL         string
 	Seq             *Sequence
 	EnumValues      []string
+	JSONKey         string
+	JSONFields      []JSONFieldDef
+	AllowExtra      bool
 	Extra           string
 }
 
@@ -1087,6 +1090,50 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("OR") {
 		p.acceptKw("REPLACE")
 	}
+	if p.acceptKw("JSON") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("PROTOTYPE"); err != nil {
+			return nil, err
+		}
+		if err := p.expectSym("{"); err != nil {
+			return nil, err
+		}
+		s := &xddl{Kind: "CREATE_JSON_TABLE", Name: strings.ToLower(name)}
+		for !p.sym("}") && p.cur().kind != tokEOF {
+			f, err := p.parseJSONField()
+			if err != nil {
+				return nil, err
+			}
+			s.JSONFields = append(s.JSONFields, f)
+			if !p.acceptSym(",") {
+				break
+			}
+		}
+		if err := p.expectSym("}"); err != nil {
+			return nil, err
+		}
+		if p.acceptKw("ALLOW") {
+			if err := p.expectKw("EXTRA"); err != nil {
+				return nil, err
+			}
+			s.AllowExtra = true
+		}
+		for _, f := range s.JSONFields {
+			if f.Key {
+				s.JSONKey = f.Name
+			}
+		}
+		if s.JSONKey == "" {
+			return nil, fmt.Errorf("JSON TABLE requires a PRIMARY KEY prototype field")
+		}
+		return s, nil
+	}
 	if p.acceptKw("TYPE") {
 		name, err := p.ident()
 		if err != nil {
@@ -1314,6 +1361,83 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	s.NewName = strings.ToLower(col)
 	p.acceptSym(")")
 	return s, nil
+}
+
+func (p *xparser) parseJSONField() (JSONFieldDef, error) {
+	f := JSONFieldDef{}
+	name, err := p.ident()
+	if err != nil {
+		return f, err
+	}
+	f.Name = strings.ToLower(name)
+	if err := p.expectSym(":"); err != nil {
+		return f, err
+	}
+	if p.cur().kind == tokIdent && strings.EqualFold(p.cur().text, "OBJECT") {
+		p.next()
+		p.acceptKw("ARRAY")
+		if p.acceptSym("{") {
+			depth := 1
+			for depth > 0 && p.cur().kind != tokEOF {
+				t := p.next()
+				if t.kind == tokSymbol && t.text == "{" {
+					depth++
+				} else if t.kind == tokSymbol && t.text == "}" {
+					depth--
+				}
+			}
+		}
+		f.Type = TypeJSONB
+	} else if p.acceptSym("{") {
+		depth := 1
+		for depth > 0 && p.cur().kind != tokEOF {
+			t := p.next()
+			if t.kind == tokSymbol && t.text == "{" {
+				depth++
+			} else if t.kind == tokSymbol && t.text == "}" {
+				depth--
+			}
+		}
+		f.Type = TypeJSONB
+	} else {
+		full, err := p.parseTypeSpec()
+		if err != nil {
+			return f, err
+		}
+		f.Type, err = ParseType(full)
+		if err != nil {
+			f.Type = TypeEnum
+			f.EnumName = strings.ToLower(strings.TrimSpace(strings.Split(full, "(")[0]))
+		}
+	}
+	for p.cur().kind == tokIdent {
+		switch strings.ToUpper(p.cur().text) {
+		case "REQUIRED":
+			p.next()
+			f.Required = true
+		case "PRIMARY":
+			p.next()
+			p.acceptKw("KEY")
+			f.Key = true
+			f.Required = true
+		case "DEFAULT":
+			p.next()
+			e, err := p.parseExpr()
+			if err != nil {
+				return f, err
+			}
+			if lit, ok := e.(*litExpr); ok {
+				f.Default = lit.V
+				f.HasDefault = true
+			}
+		case "COMMENT":
+			p.next()
+			p.next()
+		default:
+			return f, nil
+		}
+	}
+	return f, nil
 }
 
 func (p *xparser) parseColumnList() ([]string, error) {
@@ -2033,6 +2157,13 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 		table, name, err := p.qualifiedNameAfter(t.text)
 		if err != nil {
 			return nil, err
+		}
+		if strings.EqualFold(name, "$") && p.acceptSym(".") {
+			path, err := p.ident()
+			if err != nil {
+				return nil, err
+			}
+			return &colExpr{Table: strings.ToLower(table), Name: strings.ToLower(path)}, nil
 		}
 		if p.acceptSym("(") {
 			fn := &funcExpr{Name: strings.ToLower(name)}

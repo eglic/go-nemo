@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+)
+
+func TestJSONTableBasic(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE JSON TABLE user_setting PROTOTYPE {
+		user_id: BIGINT REQUIRED PRIMARY KEY,
+		view: { size: INT, lang: TEXT }
+	} ALLOW EXTRA`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO user_setting(user_id) VALUES (1)", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT $ FROM user_setting WHERE user_id = 1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 {
+		t.Fatalf("rows = %+v", rs.Rows)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(rs.Rows[0][0].S), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["user_id"] != float64(1) {
+		t.Fatalf("doc = %+v", doc)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rs, err = db.Query(ctx, "SELECT $ FROM user_setting", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 {
+		t.Fatalf("reopened rows = %+v", rs.Rows)
+	}
+}

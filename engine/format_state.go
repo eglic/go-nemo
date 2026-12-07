@@ -7,6 +7,7 @@ package engine
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -371,6 +372,12 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 		for _, name := range t.PrimaryKey {
 			w.str(name)
 		}
+		if t.JSON != nil {
+			b, _ := json.Marshal(t.JSON)
+			w.str(string(b))
+		} else {
+			w.str("")
+		}
 		t.mu.RUnlock()
 	}
 
@@ -591,6 +598,18 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 					return nil, nil, nil, nil, nil, nil, nil, err
 				}
 				t.PrimaryKey = append(t.PrimaryKey, name)
+			}
+			if !r.empty() {
+				jsonText, err := r.str()
+				if err != nil {
+					return nil, nil, nil, nil, nil, nil, nil, err
+				}
+				if jsonText != "" {
+					t.JSON = &JSONTableDef{}
+					if err := json.Unmarshal([]byte(jsonText), t.JSON); err != nil {
+						return nil, nil, nil, nil, nil, nil, nil, err
+					}
+				}
 			}
 		}
 		tables[t.Name] = t

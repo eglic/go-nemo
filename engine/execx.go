@@ -374,6 +374,35 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 	}
 	switch s.Kind {
+	case "CREATE_JSON_TABLE":
+		d.mu.Lock()
+		if _, exists := d.tables[s.Name]; exists {
+			d.mu.Unlock()
+			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "table %q already exists", s.Name)
+		}
+		t := &Table{Name: s.Name, JSON: &JSONTableDef{Key: s.JSONKey, AllowExtra: s.AllowExtra, Fields: append([]JSONFieldDef(nil), s.JSONFields...)}}
+		seen := map[string]bool{}
+		for _, f := range s.JSONFields {
+			if seen[f.Name] {
+				d.mu.Unlock()
+				return Result{}, fmt.Errorf("duplicate prototype field %q", f.Name)
+			}
+			seen[f.Name] = true
+			c := Column{Name: f.Name, Type: f.Type, Nullable: !f.Required, EnumName: f.EnumName, HasDefault: f.HasDefault, Default: f.Default}
+			if f.Key {
+				c.Nullable = false
+				c.PrimaryKey = true
+			}
+			if f.Type == TypeJSONB && f.EnumName == "" {
+				// nested object / object-array placeholder
+			}
+			t.Cols = append(t.Cols, c)
+		}
+		t.Cols = append(t.Cols, Column{Name: "$", Type: TypeJSONB, Nullable: true})
+		d.tables[s.Name] = t
+		d.bindTableLoader(t)
+		d.mu.Unlock()
+		return Result{}, d.Flush()
 	case "CREATE_ENUM":
 		if len(s.EnumValues) == 0 {
 			return Result{}, fmt.Errorf("ENUM %q must have at least one value", s.Name)
@@ -918,6 +947,9 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			}
 		}
 		if err := d.normalizeEnums(cols, row); err != nil {
+			return d.insertAbort(tx, err)
+		}
+		if err := d.ensureJSONDoc(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
 		if err := checkNotNull(s.Table, cols, row); err != nil {

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+import "encoding/json"
+
+// JSONTableDef is the persisted prototype for a CREATE JSON TABLE. The raw
+// document remains the source of truth; prototype fields are also kept as
+// ordinary physical columns for the first JSON-table slice.
+type JSONTableDef struct {
+	Key        string         `json:"key"`
+	AllowExtra bool           `json:"allow_extra"`
+	Fields     []JSONFieldDef `json:"fields"`
+}
+
+type JSONFieldDef struct {
+	Name       string `json:"name"`
+	Type       Type   `json:"type"`
+	Required   bool   `json:"required"`
+	HasDefault bool   `json:"has_default"`
+	Default    Value  `json:"default"`
+	EnumName   string `json:"enum_name,omitempty"`
+	Key        bool   `json:"key,omitempty"`
+}
+
+func (t *Table) jsonDef() *JSONTableDef {
+	if t == nil {
+		return nil
+	}
+	return t.JSON
+}
+
+func (d *DB) ensureJSONDoc(table string, cols []Column, row Row) error {
+	t := d.tables[table]
+	if t == nil || t.JSON == nil {
+		return nil
+	}
+	def := t.JSON
+	docIdx := -1
+	for i, c := range cols {
+		if c.Name == "$" {
+			docIdx = i
+			break
+		}
+	}
+	if docIdx < 0 {
+		return nil
+	}
+	// Build the object from prototype columns; the doc column is optional.
+	obj := map[string]any{}
+	for _, f := range def.Fields {
+		for i, c := range cols {
+			if c.Name != f.Name {
+				continue
+			}
+			if i < len(row) && !row[i].IsNull() {
+				obj[f.Name] = jsonValue(row[i])
+			} else if f.HasDefault {
+				obj[f.Name] = jsonValue(f.Default)
+				if i < len(row) && row[i].IsNull() {
+					row[i] = f.Default
+				}
+			} else if f.Required {
+				return wrapError(ErrorConstraint, ErrConstraint, "JSON field %s is required", f.Name)
+			}
+			break
+		}
+	}
+	if docIdx < len(row) && !row[docIdx].IsNull() {
+		var supplied map[string]any
+		if err := json.Unmarshal([]byte(row[docIdx].S), &supplied); err != nil {
+			return wrapError(ErrorConstraint, ErrConstraint, "invalid JSON document: %v", err)
+		}
+		for k, v := range supplied {
+			if !def.AllowExtra {
+				known := false
+				for _, f := range def.Fields {
+					if f.Name == k {
+						known = true
+						break
+					}
+				}
+				if !known {
+					return wrapError(ErrorConstraint, ErrConstraint, "unknown JSON field %q", k)
+				}
+			}
+			obj[k] = v
+		}
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	row[docIdx] = StringOf(TypeJSONB, string(b))
+	return nil
+}
+
+func jsonValue(v Value) any {
+	if v.IsNull() {
+		return nil
+	}
+	switch v.Kind {
+	case TypeBoolean:
+		return v.I != 0
+	case TypeSmallInt, TypeInteger, TypeBigInt:
+		return v.I
+	case TypeReal, TypeDouble:
+		return v.F
+	case TypeNumeric:
+		return v.String()
+	default:
+		return v.String()
+	}
+}

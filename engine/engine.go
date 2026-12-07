@@ -53,6 +53,7 @@ type Table struct {
 	Comment          string
 	UniqueGroups     [][]string
 	PrimaryKey       []string
+	JSON             *JSONTableDef
 	AutoColIdx       uint64
 	AutoSeqName      string
 	indexCache       map[string]map[string][]int
