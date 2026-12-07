@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: MIT
+
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"git.ziima.cn/eglic/nss-nemo/engine"
+)
+
+func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("info", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := parseFlags(fs, args); err != nil {
+		return exitUsage
+	}
+	dbArg := fs.Arg(0)
+	if dbArg == "" {
+		fmt.Fprintln(stderr, "info: database argument is required")
+		return exitUsage
+	}
+	dir, err := resolvePath(dbArg)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	db, err := engine.Open(dir)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	defer db.Close()
+	cat, err := db.Catalog(ctx)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	dataSize := int64(0)
+	if st, err := os.Stat(filepath.Join(dir, "data.nm")); err == nil {
+		dataSize = st.Size()
+	}
+	walSegments := 0
+	if entries, err := os.ReadDir(filepath.Join(dir, "wal")); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && filepath.Ext(e.Name()) == ".wal" {
+				walSegments++
+			}
+		}
+	}
+	fmt.Fprintf(stdout, "path:            %s\n", dir)
+	fmt.Fprintf(stdout, "engine:          %s\n", engine.EngineVersion())
+	fmt.Fprintf(stdout, "content_version: %d\n", db.ContentVersion())
+	fmt.Fprintf(stdout, "data.nm:         %d bytes\n", dataSize)
+	fmt.Fprintf(stdout, "wal:             %d segment(s)\n", walSegments)
+	fmt.Fprintf(stdout, "schemas:         %d\n", len(cat.Schemas))
+	fmt.Fprintf(stdout, "tables:          %d\n", len(cat.Tables))
+	fmt.Fprintf(stdout, "views:           %d\n", len(cat.Views))
+	fmt.Fprintf(stdout, "indexes:         %d\n", len(cat.Indexes))
+	fmt.Fprintf(stdout, "sequences:       %d\n", len(cat.Sequences))
+	return exitOK
+}
+
+func runCheckpoint(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("checkpoint", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := parseFlags(fs, args); err != nil {
+		return exitUsage
+	}
+	dbArg := fs.Arg(0)
+	if dbArg == "" {
+		fmt.Fprintln(stderr, "checkpoint: database argument is required")
+		return exitUsage
+	}
+	db, err := openDBLocked(dbArg)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	defer db.Close()
+	if err := db.Checkpoint(); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	fmt.Fprintln(stdout, "checkpoint complete")
+	return exitOK
+}

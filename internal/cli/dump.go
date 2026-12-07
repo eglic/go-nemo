@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT
+
+package cli
+
+import (
+	"context"
+	"encoding/csv"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+
+	"git.ziima.cn/eglic/nss-nemo/engine"
+)
+
+const dumpBatchRows = 128
+
+func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("dump", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	ddl := fs.Bool("ddl", false, "dump schema DDL")
+	data := fs.Bool("data", false, "dump table data")
+	table := fs.String("table", "", "table for --data")
+	format := fs.String("format", "sql", "data format: sql or csv")
+	outPath := fs.String("o", "-", "output file, or - for stdout")
+	header := fs.Bool("header", false, "write CSV header")
+	if err := parseFlags(fs, args); err != nil {
+		return exitUsage
+	}
+	if *ddl == *data {
+		fmt.Fprintln(stderr, "dump: choose exactly one of --ddl or --data")
+		return exitUsage
+	}
+	dbArg := fs.Arg(0)
+	if dbArg == "" {
+		fmt.Fprintln(stderr, "dump: database argument is required")
+		return exitUsage
+	}
+	if *data && *table == "" {
+		fmt.Fprintln(stderr, "dump: --data requires --table")
+		return exitUsage
+	}
+	db, err := openDB(dbArg)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	defer db.Close()
+
+	out := stdout
+	var file *os.File
+	if *outPath != "" && *outPath != "-" {
+		file, err = os.Create(*outPath)
+		if err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		defer file.Close()
+		out = file
+	}
+
+	if *ddl {
+		cat, err := db.Catalog(ctx)
+		if err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		if err := writeDDL(out, cat, ""); err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		return exitOK
+	}
+
+	switch strings.ToLower(*format) {
+	case "sql":
+		err = writeDataSQL(ctx, db, *table, out)
+	case "csv":
+		err = writeDataCSV(ctx, db, *table, *header, out)
+	default:
+		fmt.Fprintf(stderr, "dump: unsupported format %q\n", *format)
+		return exitUsage
+	}
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	return exitOK
+}
+
+func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
+	if onlyTable == "" {
+		for _, name := range cat.Schemas {
+			if name == "main" || name == "" {
+				continue
+			}
+			fmt.Fprintf(w, "CREATE SCHEMA IF NOT EXISTS %s;\n", name)
+		}
+		for _, s := range cat.Sequences {
+			fmt.Fprintln(w, sequenceDDL(s))
+		}
+	}
+	for _, t := range cat.Tables {
+		if onlyTable != "" && !strings.EqualFold(t.Name, onlyTable) {
+			continue
+		}
+		fmt.Fprintln(w, tableDDL(t))
+	}
+	for _, idx := range cat.Indexes {
+		if strings.HasPrefix(idx.Name, "__nemo_unique__") {
+			continue
+		}
+		if onlyTable != "" && !strings.EqualFold(idx.Table, onlyTable) {
+			continue
+		}
+		unique := ""
+		if idx.Unique {
+			unique = "UNIQUE "
+		}
+		fmt.Fprintf(w, "CREATE %sINDEX %s ON %s(%s);\n", unique, idx.Name, idx.Table, idx.Column)
+	}
+	if onlyTable == "" {
+		views := make([]string, 0, len(cat.Views))
+		for name := range cat.Views {
+			views = append(views, name)
+		}
+		sort.Strings(views)
+		for _, name := range views {
+			sqlText := strings.TrimSpace(cat.Views[name])
+			sqlText = strings.TrimSuffix(sqlText, ";")
+			fmt.Fprintf(w, "CREATE VIEW %s AS %s;\n", name, sqlText)
+		}
+	}
+	return nil
+}
+
+// TODO(mainline): NST1 does not currently round-trip PrimaryKey/AutoIncrement
+// flags, so a reopened catalog loses them and DDL dump cannot restore PK or
+// AUTOINCREMENT. Remove this note once catalog persistence is fixed.
+func tableDDL(t engine.TableInfo) string {
+	var cols []string
+	for _, c := range t.Columns {
+		parts := []string{c.Name, c.Type}
+		if c.PrimaryKey {
+			parts = append(parts, "PRIMARY KEY")
+		} else if c.Unique {
+			parts = append(parts, "UNIQUE")
+		}
+		if !c.Nullable && !c.PrimaryKey {
+			parts = append(parts, "NOT NULL")
+		}
+		if c.AutoIncrement {
+			parts = append(parts, "AUTOINCREMENT")
+		}
+		if c.HasDefault {
+			parts = append(parts, "DEFAULT", defaultLiteral(c.Type, c.Default))
+		}
+		cols = append(cols, strings.Join(parts, " "))
+	}
+	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n);", t.Name, strings.Join(cols, ",\n  "))
+}
+
+func sequenceDDL(s engine.SequenceInfo) string {
+	out := fmt.Sprintf("CREATE SEQUENCE %s START WITH %d INCREMENT BY %d MINVALUE %d MAXVALUE %d",
+		s.Name, s.StartWith, s.IncrementBy, s.MinVal, s.MaxVal)
+	if s.IsCycle {
+		out += " CYCLE"
+	}
+	return out + ";"
+}
+
+func defaultLiteral(typ, value string) string {
+	if strings.EqualFold(value, "NULL") {
+		return "NULL"
+	}
+	switch strings.ToUpper(typ) {
+	case "BOOLEAN", "SMALLINT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "NUMERIC",
+		"DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ":
+		if _, err := strconv.ParseFloat(value, 64); err == nil {
+			return value
+		}
+	}
+	return quoteSQL(value)
+}
+
+func writeDataSQL(ctx context.Context, db *engine.DB, table string, w io.Writer) error {
+	sc, err := db.Scan(ctx, table)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	fmt.Fprintln(w, "BEGIN;")
+	var batch []string
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		fmt.Fprintf(w, "INSERT INTO %s VALUES %s;\n", table, strings.Join(batch, ",\n  "))
+		batch = batch[:0]
+	}
+	for {
+		row, err := sc.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		vals := make([]string, len(row))
+		for i, v := range row {
+			vals[i] = sqlLiteral(v)
+		}
+		batch = append(batch, "("+strings.Join(vals, ", ")+")")
+		if len(batch) >= dumpBatchRows {
+			flush()
+		}
+	}
+	flush()
+	fmt.Fprintln(w, "COMMIT;")
+	return nil
+}
+
+func writeDataCSV(ctx context.Context, db *engine.DB, table string, header bool, w io.Writer) error {
+	sc, err := db.Scan(ctx, table)
+	if err != nil {
+		return err
+	}
+	defer sc.Close()
+	cw := csv.NewWriter(w)
+	defer cw.Flush()
+	cols := sc.Columns()
+	if header {
+		if err := cw.Write(cols); err != nil {
+			return err
+		}
+	}
+	for {
+		row, err := sc.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		cells := make([]string, len(row))
+		for i, v := range row {
+			cells[i] = csvCell(v)
+		}
+		if err := cw.Write(cells); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+func csvCell(v engine.Value) string {
+	if v.IsNull() {
+		return `\N`
+	}
+	return v.String()
+}
+
+func sqlLiteral(v engine.Value) string {
+	if v.IsNull() {
+		return "NULL"
+	}
+	switch v.Kind {
+	case engine.TypeBoolean:
+		if v.I != 0 {
+			return "TRUE"
+		}
+		return "FALSE"
+	case engine.TypeSmallInt, engine.TypeInteger, engine.TypeBigInt,
+		engine.TypeDate, engine.TypeTime, engine.TypeTimestamp, engine.TypeTimestampTZ:
+		return strconv.FormatInt(v.I, 10)
+	case engine.TypeReal, engine.TypeDouble:
+		return strconv.FormatFloat(v.F, 'g', -1, 64)
+	case engine.TypeNumeric:
+		return v.String()
+	case engine.TypeBytea, engine.TypeUUID:
+		return quoteSQL(v.String())
+	default:
+		return quoteSQL(v.String())
+	}
+}
+
+func quoteSQL(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
