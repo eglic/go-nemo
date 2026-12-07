@@ -25,7 +25,7 @@ func (d *DB) loadRowAt(t *Table, i int) (Row, error) {
 	if p.header().PageType != PageTable {
 		return nil, fmt.Errorf("record %d:%d refers to a non-table page", rid.Page, rid.Slot)
 	}
-	b, err := asTablePage(p).get(rid)
+	b, err := TablePage(p).get(rid)
 	if err != nil {
 		return nil, err
 	}
