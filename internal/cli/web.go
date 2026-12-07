@@ -35,6 +35,10 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		printError(stderr, err)
 		return exitError
 	}
+	if !databaseExists(dir) {
+		printError(stderr, missingDatabaseError(dir))
+		return exitError
+	}
 	db, err := engine.OpenWithOptions(dir, engine.OpenOptions{ReadOnly: *readonly})
 	if err != nil {
 		printError(stderr, err)

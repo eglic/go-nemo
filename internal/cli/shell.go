@@ -35,6 +35,7 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	cmd := fs.String("c", "", "execute SQL and exit")
 	file := fs.String("f", "", "execute SQL file and exit")
 	bail := fs.Bool("bail", true, "stop a SQL script on the first error")
+	create := fs.Bool("create", false, "create the database if it does not exist")
 	if err := parseFlags(fs, args); err != nil {
 		return exitUsage
 	}
@@ -43,7 +44,21 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		usage(stderr)
 		return exitUsage
 	}
-	db, err := openDB(dbArg)
+	dir, err := resolvePath(dbArg)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	exists := databaseExists(dir)
+	if !exists && (*cmd != "" || *file != "") {
+		printError(stderr, missingDatabaseError(dir))
+		return exitError
+	}
+	if !exists && !*create {
+		printError(stderr, missingDatabaseError(dir))
+		return exitError
+	}
+	db, err := engine.Open(dir)
 	if err != nil {
 		printError(stderr, err)
 		return exitError

@@ -47,7 +47,41 @@ func TestVersionCommand(t *testing.T) {
 	if code := Run(context.Background(), []string{"--version"}, strings.NewReader(""), &out, &errBuf); code != exitOK {
 		t.Fatalf("exit = %d, stderr = %s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "nss-nemo/") {
+	if !strings.Contains(out.String(), "nss-nemo/") || !strings.Contains(out.String(), "Copyright") || !strings.Contains(out.String(), "Source:") {
 		t.Fatalf("version output = %q", out.String())
+	}
+}
+
+func TestHelpIntro(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	if code := Run(context.Background(), []string{"--help"}, strings.NewReader(""), &out, &errBuf); code != exitOK {
+		t.Fatalf("exit = %d", code)
+	}
+	if !strings.Contains(out.String(), "embedded relational database") {
+		t.Fatalf("help lacks intro: %q", out.String())
+	}
+	if strings.Contains(out.String(), "not implemented") {
+		t.Fatalf("help has stale implemented marker: %q", out.String())
+	}
+}
+
+func TestMissingDatabaseRequiresCreate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	var out, errBuf bytes.Buffer
+	code := Run(context.Background(), []string{"-c", "SELECT 1", dir}, strings.NewReader(""), &out, &errBuf)
+	if code == exitOK || !strings.Contains(errBuf.String(), "does not exist") {
+		t.Fatalf("missing -c db: code=%d stderr=%q", code, errBuf.String())
+	}
+
+	errBuf.Reset()
+	code = Run(context.Background(), []string{"--create", "-c", "SELECT 1", dir}, strings.NewReader(""), &out, &errBuf)
+	if code == exitOK || !strings.Contains(errBuf.String(), "does not exist") {
+		t.Fatalf("-c unexpectedly created db: code=%d stderr=%q", code, errBuf.String())
+	}
+
+	errBuf.Reset()
+	code = Run(context.Background(), []string{"--create", dir}, strings.NewReader("SELECT 1"), &out, &errBuf)
+	if code != exitOK {
+		t.Fatalf("--create shell: code=%d stderr=%q", code, errBuf.String())
 	}
 }

@@ -37,7 +37,7 @@ Windows 产物为 `nss-nemo.exe`。CLI 当前在 `features/CLI` 分支开发，�
 ## 快速开始
 
 ```bash
-./nss-nemo mydb
+./nss-nemo --create mydb
 ./nss-nemo -c "SELECT 1" mydb
 ./nss-nemo -f schema.sql mydb
 ./nss-nemo dump mydb --ddl -o schema.sql
@@ -48,12 +48,13 @@ Windows 产物为 `nss-nemo.exe`。CLI 当前在 `features/CLI` 分支开发，�
 
 ### shell
 
-不带子命令时进入交互 shell。命令从 stdin 读取，支持多语句；输出为简单表格。
+不带子命令时进入交互 shell。数据库必须已存在；`--create` 允许在不存在时创建。`-c`/`-f` 不做隐式创建，库不存在直接报错。命令从 stdin 读取，支持多语句；输出为简单表格。
 
 | 选项或命令 | 说明 |
 | --- | --- |
 | `-c SQL` | 执行 SQL 后退出；可包含多条语句 |
 | `-f file` | 执行 SQL 文件后退出 |
+| `--create` | 仅交互 shell：数据库不存在时创建 |
 | `--bail` | 脚本遇错即停，默认 true |
 | `.tables` | 列出表 |
 | `.schema` | 输出当前 schema DDL |
@@ -127,15 +128,9 @@ SELECT @@ERROR_LOG;
 
 CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` 等语句在事务内交给引擎。DDL 不参与事务。脚本失败退出时，未提交事务会在进程结束前回滚。
 
-### 尚未实现
-
-| 命令 | 状态 |
-| --- | --- |
-| `web` | 可用；入口见 [Web 控制台](web.md) |
-
 ### web
 
-`nss-nemo web <db>` 启动本地 Web 控制台，参数与页面见 [Web 控制台](web.md)。
+`nss-nemo web <db>` 启动本地 Web 控制台，参数与页面见 [Web 控制台](web.md)。`--version` 输出引擎版本、版权和源码地址。
 
 ## 开发进展
 

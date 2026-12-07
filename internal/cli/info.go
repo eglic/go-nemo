@@ -29,7 +29,7 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		printError(stderr, err)
 		return exitError
 	}
-	db, err := engine.Open(dir)
+	db, err := openExistingDB(dir)
 	if err != nil {
 		printError(stderr, err)
 		return exitError

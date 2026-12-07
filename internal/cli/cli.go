@@ -23,6 +23,11 @@ const (
 	exitNotImpl = 3
 )
 
+const (
+	cliCopyright = "Copyright (c) 2026 北京重一科技有限公司"
+	cliSource    = "https://git.ziima.cn/eglic/nss-nemo"
+)
+
 // Run is the testable entry point; main only wires the standard streams.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -34,7 +39,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		usage(stdout)
 		return exitOK
 	case "version", "-V", "--version":
-		fmt.Fprintln(stdout, engine.EngineVersion())
+		printVersion(stdout)
 		return exitOK
 	case "dump":
 		return runDump(ctx, args[1:], stdout, stderr)
@@ -61,8 +66,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `usage:
-  nss-nemo <db>                         interactive shell
+	fmt.Fprint(w, `nss-nemo is a local embedded relational database CLI.
+
+usage:
+  nss-nemo <db> [--create]              interactive shell; --create makes a new database
   nss-nemo -c "SQL" <db>                execute one SQL string
   nss-nemo -f script.sql <db>           execute a SQL script
   nss-nemo dump <db> --ddl -o schema.sql
@@ -75,6 +82,12 @@ func usage(w io.Writer) {
   nss-nemo vacuum <db>                 compact table pages and state
   nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix /nss] [--dev ./web]
 `)
+}
+
+func printVersion(w io.Writer) {
+	fmt.Fprintln(w, engine.EngineVersion())
+	fmt.Fprintln(w, cliCopyright)
+	fmt.Fprintf(w, "Source: %s\n", cliSource)
 }
 
 func resolvePath(arg string) (string, error) {
@@ -94,18 +107,37 @@ func resolvePath(arg string) (string, error) {
 	return filepath.Join(cwd, ".nemo", s), nil
 }
 
+func databaseExists(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "data.nm"))
+	return err == nil
+}
+
+func missingDatabaseError(dir string) error {
+	return fmt.Errorf("database %q does not exist; create it with: nss-nemo %s --create", dir, dir)
+}
+
+func openExistingDB(dir string) (*engine.DB, error) {
+	if !databaseExists(dir) {
+		return nil, missingDatabaseError(dir)
+	}
+	return engine.Open(dir)
+}
+
 func openDB(arg string) (*engine.DB, error) {
 	dir, err := resolvePath(arg)
 	if err != nil {
 		return nil, err
 	}
-	return engine.Open(dir)
+	return openExistingDB(dir)
 }
 
 func openDBLocked(arg string) (*engine.DB, error) {
 	dir, err := resolvePath(arg)
 	if err != nil {
 		return nil, err
+	}
+	if !databaseExists(dir) {
+		return nil, missingDatabaseError(dir)
 	}
 	return engine.OpenWithOptions(dir, engine.OpenOptions{Lock: true})
 }

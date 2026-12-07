@@ -19,17 +19,11 @@ func TestArchiveRoundTrip(t *testing.T) {
 	dbArg := filepath.Join(dir, "src")
 	archive := filepath.Join(dir, "out.nmz")
 
-	steps := []struct {
-		args []string
-		want int
-	}{
-		{[]string{"-c", "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT UNIQUE, score INTEGER CHECK (score > 0))", dbArg}, exitOK},
-		{[]string{"-c", "INSERT INTO t VALUES (1, 'alice', 7); INSERT INTO t VALUES (2, 'bob', 9)", dbArg}, exitOK},
+	if code := runCLIInput(ctx, []string{"--create", dbArg}, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT UNIQUE, score INTEGER CHECK (score > 0))"); code != exitOK {
+		t.Fatalf("create db = %d", code)
 	}
-	for _, step := range steps {
-		if code := runCLI(ctx, step.args); code != step.want {
-			t.Fatalf("run %v = %d, want %d", step.args, code, step.want)
-		}
+	if code := runCLI(ctx, []string{"-c", "INSERT INTO t VALUES (1, 'alice', 7); INSERT INTO t VALUES (2, 'bob', 9)", dbArg}); code != exitOK {
+		t.Fatalf("seed db = %d", code)
 	}
 	if code := runCLI(ctx, []string{"archive", dbArg, "-o", archive}); code != exitOK {
 		t.Fatalf("archive exit = %d", code)
@@ -92,7 +86,7 @@ func TestArchiveRejectsTamperedMember(t *testing.T) {
 	dir := t.TempDir()
 	dbArg := filepath.Join(dir, "src")
 	archive := filepath.Join(dir, "out.nmz")
-	if code := runCLI(context.Background(), []string{"-c", "CREATE TABLE t (id INTEGER)", dbArg}); code != exitOK {
+	if code := runCLIInput(context.Background(), []string{"--create", dbArg}, "CREATE TABLE t (id INTEGER)"); code != exitOK {
 		t.Fatalf("create exit = %d", code)
 	}
 	if code := runCLI(context.Background(), []string{"archive", dbArg, "-o", archive}); code != exitOK {
@@ -166,6 +160,16 @@ func runCLI(ctx context.Context, args []string) int {
 
 func runCLIWith(ctx context.Context, args []string, out *bytes.Buffer) int {
 	return Run(ctx, args, strings.NewReader(""), out, &bytes.Buffer{})
+}
+
+func runCLIInput(ctx context.Context, args []string, input string) int {
+	var out, errBuf bytes.Buffer
+	code := Run(ctx, args, strings.NewReader(input), &out, &errBuf)
+	if code != exitOK && errBuf.Len() > 0 {
+		// Keep failures visible when a helper test is being debugged.
+		_ = out
+	}
+	return code
 }
 
 func readZipAll(f *zip.File) ([]byte, error) {
