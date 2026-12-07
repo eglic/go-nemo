@@ -56,6 +56,11 @@ type (
 		E   xexpr
 		Not bool
 	}
+	isBoolExpr struct {
+		E     xexpr
+		Value bool
+		Not   bool
+	}
 	likeExpr struct {
 		E, Pattern xexpr
 		Not        bool
@@ -73,6 +78,7 @@ func (*caseExpr) xexprNode()    {}
 func (*inExpr) xexprNode()      {}
 func (*betweenExpr) xexprNode() {}
 func (*isNullExpr) xexprNode()  {}
+func (*isBoolExpr) xexprNode()  {}
 func (*likeExpr) xexprNode()    {}
 
 type overClause struct {
@@ -337,7 +343,7 @@ func tokenizeX(s string) ([]token, error) {
 			} else {
 				out = append(out, token{kind: tokIdent, text: b.String()})
 			}
-		case unicode.IsDigit(r) || (r == '-' && i+1 < len(runes) && unicode.IsDigit(runes[i+1])):
+		case unicode.IsDigit(r):
 			start := i
 			i++
 			for i < len(runes) {
@@ -1349,6 +1355,7 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 	if err != nil {
 		return nil, err
 	}
+	neg := p.acceptKw("NOT")
 	op := ""
 	if t := p.cur(); t.kind == tokSymbol {
 		switch t.text {
@@ -1362,18 +1369,27 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 			op = upper
 		}
 	}
-	switch op {
-	case "":
+	if op == "" {
+		if neg {
+			return &unaryExpr{Op: "NOT", E: e}, nil
+		}
 		return e, nil
+	}
+	if neg && op == "IS" {
+		return nil, fmt.Errorf("unexpected NOT before IS")
+	}
+	switch op {
 	case "IS":
 		p.next()
 		not := p.acceptKw("NOT")
 		if p.acceptKw("NULL") {
 			return &isNullExpr{E: e, Not: not}, nil
 		}
-		if p.acceptKw("TRUE") || p.acceptKw("FALSE") {
-			cmp := &litExpr{V: BoolValue(!not)}
-			return &binaryExpr{Op: "=", L: e, R: cmp}, nil
+		if p.acceptKw("TRUE") {
+			return &isBoolExpr{E: e, Value: true, Not: not}, nil
+		}
+		if p.acceptKw("FALSE") {
+			return &isBoolExpr{E: e, Value: false, Not: not}, nil
 		}
 		return e, nil
 	case "IN":
@@ -1395,7 +1411,7 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 		if err := p.expectSym(")"); err != nil {
 			return nil, err
 		}
-		return &inExpr{E: e, List: list}, nil
+		return &inExpr{E: e, List: list, Not: neg}, nil
 	case "BETWEEN":
 		p.next()
 		lo, err := p.parseAdd()
@@ -1409,15 +1425,18 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &betweenExpr{E: e, Lo: lo, Hi: hi}, nil
+		return &betweenExpr{E: e, Lo: lo, Hi: hi, Not: neg}, nil
 	case "LIKE", "ILIKE":
 		p.next()
 		pat, err := p.parseAdd()
 		if err != nil {
 			return nil, err
 		}
-		return &likeExpr{E: e, Pattern: pat}, nil
+		return &likeExpr{E: e, Pattern: pat, Not: neg}, nil
 	default:
+		if neg {
+			return nil, fmt.Errorf("unexpected NOT before %q", p.cur().text)
+		}
 		p.next()
 		if op == "==" {
 			op = "="
@@ -1482,6 +1501,9 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 			return &litExpr{V: IntValue(v)}, nil
 		}
 		if v, err := strconv.ParseFloat(t.text, 64); err == nil {
+			if !strings.ContainsAny(t.text, ".eE") {
+				return nil, fmt.Errorf("integer literal %q out of range", t.text)
+			}
 			return &litExpr{V: FloatValue(v)}, nil
 		}
 		return &litExpr{V: StringValue(t.text)}, nil

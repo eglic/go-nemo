@@ -2,7 +2,9 @@
 
 ## 结论
 
-`nss-nemo` 已按 C++ Nemo 的**结构契约**实现磁盘格式与 API 形态，通过 py-nemo 的 90 个 Python 测试，并通过 C++ ↔ Go golden `.nm` 双向读取验证。因此在本测试矩阵覆盖的 SQL、类型和页布局范围内，存量 C++ `.nm` 文件可以被 Go 引擎打开，Go 新写文件也可以被 C++ 引擎打开。
+`nss-nemo` 是面向生产的嵌入式数据库引擎，兼容 C++ Nemo 的磁盘格式与 API 形态只是工程约束之一。它已通过 py-nemo 的 90 个 Python 测试，并通过 C++ ↔ Go golden `.nm` 双向读取验证。因此在本测试矩阵覆盖的 SQL、类型和页布局范围内，存量 C++ `.nm` 文件可以被 Go 引擎打开，Go 新写文件也可以被 C++ 引擎打开。
+
+SCHEMA 是唯一有意保留的能力差异：Go 支持 `CREATE SCHEMA` 与 `schema.table`，C++ 不支持该 SQL 语法，但能打开带 schema 的 Go 库并按裸表名访问非 main 表。
 
 ## 已实现且与 C++ 结构对齐
 

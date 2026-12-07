@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -467,6 +468,154 @@ func ParseLiteral(s string) Value {
 	return StringValue(s)
 }
 
+// isIntegerKind reports types stored in the inline I field as exact integers.
+func isIntegerKind(t Type) bool {
+	switch t {
+	case TypeBoolean, TypeSmallInt, TypeInteger, TypeBigInt, TypeDate,
+		TypeTime, TypeTimestamp, TypeTimestampTZ:
+		return true
+	}
+	return false
+}
+
+func pow10Big(scale uint8) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)
+}
+
+// parseDecimalValue converts a decimal string into the scaled integer form
+// used by TypeNumeric. The scale is the number of fractional digits.
+func parseDecimalValue(s string) (Value, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return NullValue(), fmt.Errorf("empty numeric literal")
+	}
+	neg := false
+	if s[0] == '+' || s[0] == '-' {
+		neg = s[0] == '-'
+		s = s[1:]
+	}
+	if s == "" {
+		return NullValue(), fmt.Errorf("invalid numeric literal")
+	}
+	scale := 0
+	digits := s
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		digits = s[:dot] + s[dot+1:]
+		scale = len(s) - dot - 1
+	}
+	if digits == "" || scale > 18 {
+		return NullValue(), fmt.Errorf("invalid numeric literal")
+	}
+	coef, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		f, ferr := strconv.ParseFloat(s, 64)
+		if ferr != nil {
+			return NullValue(), ferr
+		}
+		return Value{Kind: TypeNumeric, I: int64(math.Round(f * 100)), Scale: 2}, nil
+	}
+	if neg {
+		coef = -coef
+	}
+	return Value{Kind: TypeNumeric, I: coef, Scale: uint8(scale)}, nil
+}
+
+func numericRat(v Value) *big.Rat {
+	switch v.Kind {
+	case TypeNumeric:
+		return new(big.Rat).SetFrac(big.NewInt(v.I), pow10Big(v.Scale))
+	case TypeReal, TypeDouble:
+		if r := new(big.Rat).SetFloat64(v.F); r != nil {
+			return r
+		}
+	}
+	if isIntegerKind(v.Kind) {
+		return new(big.Rat).SetInt64(v.I)
+	}
+	return nil
+}
+
+func asNumericValue(v Value) (Value, error) {
+	switch v.Kind {
+	case TypeNumeric:
+		return v, nil
+	case TypeReal, TypeDouble:
+		return parseDecimalValue(strconv.FormatFloat(v.F, 'f', -1, 64))
+	case TypeText, TypeVarChar, TypeChar:
+		return parseDecimalValue(v.S)
+	}
+	if isIntegerKind(v.Kind) {
+		return Value{Kind: TypeNumeric, I: v.I}, nil
+	}
+	return NullValue(), fmt.Errorf("value %s is not numeric", v.Kind)
+}
+
+func scaleCoefficient(v Value, scale uint8) *big.Int {
+	z := big.NewInt(v.I)
+	if scale > v.Scale {
+		z.Mul(z, pow10Big(scale-v.Scale))
+	}
+	return z
+}
+
+func numericFromBig(z *big.Int, scale uint8) (Value, error) {
+	if !z.IsInt64() {
+		return NullValue(), fmt.Errorf("numeric overflow")
+	}
+	return Value{Kind: TypeNumeric, I: z.Int64(), Scale: scale}, nil
+}
+
+func numericArithmetic(op string, l, r Value) (Value, error) {
+	a, err := asNumericValue(l)
+	if err != nil {
+		return NullValue(), err
+	}
+	b, err := asNumericValue(r)
+	if err != nil {
+		return NullValue(), err
+	}
+	switch op {
+	case "+", "-":
+		scale := a.Scale
+		if b.Scale > scale {
+			scale = b.Scale
+		}
+		ai, bi := scaleCoefficient(a, scale), scaleCoefficient(b, scale)
+		z := new(big.Int)
+		if op == "+" {
+			z.Add(ai, bi)
+		} else {
+			z.Sub(ai, bi)
+		}
+		return numericFromBig(z, scale)
+	case "*":
+		scale := uint16(a.Scale) + uint16(b.Scale)
+		if scale > 255 {
+			return NullValue(), fmt.Errorf("numeric scale overflow")
+		}
+		z := new(big.Int).Mul(big.NewInt(a.I), big.NewInt(b.I))
+		return numericFromBig(z, uint8(scale))
+	case "/":
+		ar, br := numericRat(a), numericRat(b)
+		if ar == nil || br == nil || br.Sign() == 0 {
+			return NullValue(), nil
+		}
+		q := new(big.Rat).Quo(ar, br)
+		scale := a.Scale
+		if b.Scale > scale {
+			scale = b.Scale
+		}
+		scale += 4
+		if scale > 12 {
+			scale = 12
+		}
+		num := new(big.Int).Mul(q.Num(), pow10Big(scale))
+		num.Quo(num, q.Denom())
+		return numericFromBig(num, scale)
+	}
+	return NullValue(), fmt.Errorf("unsupported numeric operator %q", op)
+}
+
 // CastTo coerce a value to the column's declared type, mirroring TypeCast.
 func (v Value) CastTo(t Type) (Value, error) {
 	if v.IsNull() {
@@ -492,6 +641,8 @@ func (v Value) CastTo(t Type) (Value, error) {
 			return Value{Kind: t, I: v.I}, nil
 		case TypeReal, TypeDouble:
 			return Value{Kind: t, I: int64(v.F)}, nil
+		case TypeNumeric:
+			return Value{Kind: t, I: int64(numericFloat(v))}, nil
 		case TypeText, TypeVarChar, TypeChar:
 			i, err := strconv.ParseInt(v.S, 10, 64)
 			if err != nil {
@@ -505,6 +656,8 @@ func (v Value) CastTo(t Type) (Value, error) {
 			return Value{Kind: t, F: float64(v.I)}, nil
 		case TypeReal, TypeDouble:
 			return Value{Kind: t, F: v.F}, nil
+		case TypeNumeric:
+			return Value{Kind: t, F: numericFloat(v)}, nil
 		case TypeText, TypeVarChar, TypeChar:
 			f, err := strconv.ParseFloat(v.S, 64)
 			if err != nil {
@@ -517,16 +670,9 @@ func (v Value) CastTo(t Type) (Value, error) {
 		case TypeSmallInt, TypeInteger, TypeBigInt:
 			return Value{Kind: t, I: v.I}, nil
 		case TypeReal, TypeDouble:
-			return Value{Kind: t, I: int64(v.F * 100), Scale: 2}, nil
+			return parseDecimalValue(strconv.FormatFloat(v.F, 'f', -1, 64))
 		case TypeText, TypeVarChar, TypeChar:
-			var c int64
-			var scale uint8
-			if _, err := fmt.Sscanf(v.S, "%d.%d", &c, &scale); err == nil {
-				return Value{Kind: t, I: c, Scale: scale}, nil
-			}
-			if i, err := strconv.ParseInt(v.S, 10, 64); err == nil {
-				return Value{Kind: t, I: i}, nil
-			}
+			return parseDecimalValue(v.S)
 		}
 	case TypeChar, TypeVarChar, TypeText:
 		return StringOf(t, v.String()), nil
@@ -556,12 +702,16 @@ func (v Value) CastTo(t Type) (Value, error) {
 
 func equalValues(a, b Value) bool {
 	if a.IsNull() || b.IsNull() {
-		return a.IsNull() && b.IsNull()
+		return false
+	}
+	if isNumericKind(a.Kind) && isNumericKind(b.Kind) {
+		ar, br := numericRat(a), numericRat(b)
+		if ar != nil && br != nil {
+			return ar.Cmp(br) == 0
+		}
+		return numericFloat(a) == numericFloat(b)
 	}
 	if a.Kind != b.Kind {
-		if isNumericKind(a.Kind) && isNumericKind(b.Kind) {
-			return numericFloat(a) == numericFloat(b)
-		}
 		return false
 	}
 	switch a.Kind {
@@ -594,8 +744,10 @@ func numericFloat(v Value) float64 {
 	case TypeReal, TypeDouble:
 		return v.F
 	case TypeNumeric:
-		f, _ := strconv.ParseFloat(v.String(), 64)
-		return f
+		if v.Scale == 0 {
+			return float64(v.I)
+		}
+		return float64(v.I) / math.Pow10(int(v.Scale))
 	default:
 		return float64(v.I)
 	}
@@ -612,6 +764,10 @@ func compareValues(a, b Value) int {
 		return 1
 	}
 	if isNumericKind(a.Kind) && isNumericKind(b.Kind) {
+		ar, br := numericRat(a), numericRat(b)
+		if ar != nil && br != nil {
+			return ar.Cmp(br)
+		}
 		x, y := numericFloat(a), numericFloat(b)
 		if x < y {
 			return -1

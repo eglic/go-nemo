@@ -1,30 +1,44 @@
 # nss-nemo
 
-`nss-nemo` 是用 **Go 重新实现的嵌入式关系型数据库引擎**，以 C++ Nemo 为参考蓝本，按它的命名、架构、算法与磁盘布局对齐。项目有两条接入路径：
+`nss-nemo` 是用 **Go 实现的面向生产的嵌入式关系型数据库引擎**。C++ Nemo 是设计参考与存量文件兼容对象，但不是项目边界：项目目标是独立演进为一个可生产使用、具备完整 SQL/事务/恢复能力的数据库。当前处于 v0.1 达成前的工程化阶段。
+
+项目有两条接入路径：
 
 1. **Go 应用**：通过标准 `database/sql` 原生驱动接入；
 2. **Python 应用**：通过 `ctypes` facade + Go `c-shared` 动态库，复用 py-nemo 的 API 形态与测试集。
 
 ## 项目定位（务必先读）
 
-这是一个**兼容性工程 / 测试夹具**，目标是把外部契约做通：
+`nss-nemo` **不是兼容性工程或测试夹具**。兼容性只是工程约束之一：保持存量 `.nm` 文件可被读写、py-nemo 测试语义可通过，但最终目标是把这些能力做成生产可用的引擎。
 
-- py-nemo 的 90 个 Python 测试跑通；
-- C++ ↔ Go 的 golden `.nm` 文件双向可读；
-- WAL/ARIES、崩溃恢复、SQL 差分矩阵有可验证的骨架与测试。
+当前阶段：
 
-它**不是一个自洽、可用于生产的数据库引擎**。`DS.md` 指出的 P0 数据正确性问题（事务回滚、脏读、死锁、竞态、多行 INSERT 原子性、WAL 尾部与 page 0 等）已修复并有回归测试；剩余风险集中在 P1 语义缺陷、全内存快照式存储模型和 API 占位实现。下表把"已落地"和"仅骨架/未实现"分开陈述，避免把测试覆盖范围内的通过误读为通用正确性。
+- py-nemo 的 90 个 Python 测试全部通过；
+- C++ ↔ Go golden `.nm` 文件双向可读；
+- WAL/ARIES、崩溃恢复、SQL 差分矩阵有可验证测试；
+- `DS.md` 指出的 P0 数据正确性问题已修复并有回归测试。
+
+当前已完成第一批 P1 修复：减法/NOT 谓词/IS 布尔/NULL 比较/ORDER BY 非投影列、BIGINT 精确整数运算、NUMERIC 解析与定点运算。仍需完成的是：真实索引/约束/窗口函数、行级 MVCC 与存储模型、API 完整度，以及性能/稳定性工程化。
 
 | 领域 | 状态 |
 |---|---|
 | py-nemo 测试集 | 已通过：90 passed / 0 failed / 0 skipped |
-| C++ ↔ Go 文件双向读取 | 已在极小 golden 矩阵内验证（2 行 × 2 列、单页）；带 schema 的 Go 库也可被 C++ 打开 |
-| WAL / ARIES 恢复链 | 双向 crash/loser undo 测试通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；Commit 崩溃窗口仍需继续收紧 |
-| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA 可用；窗口、索引、约束为空壳或静默丢弃 |
-| 类型系统 | 30 个 `TypeID` 数值与 C++ 对齐；NUMERIC、BIGINT 运算等存在已知缺陷 |
+| C++ ↔ Go 文件双向读取 | 极小 golden 矩阵双向通过；带 schema 的 Go 库也可被 C++ 打开 |
+| WAL / ARIES 恢复链 | 双向 crash/loser undo 通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；Commit 崩溃窗口仍需继续收紧 |
+| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA 可用；窗口、索引、约束仍在实现路线中 |
+| 类型系统 | 30 个 `TypeID` 数值与 C++ 对齐；BIGINT 走 int64 精确运算，NUMERIC 走定点小数运算 |
 | 事务与隔离 | 事务私有 copy-on-write view；UPDATE/DELETE/savepoint 回滚、读已提交、原子提交均有回归测试 |
 | 并发 | `writeMu` 串行化写事务，`txMu` 独立分配事务 ID；并发读写/自增与 Flush 竞态用例通过 `-race` |
-| 持久化模型 | 全库常驻内存，每次提交全表重写；页面是快照导出格式，不是活存储结构 |
+| 持久化模型 | 当前为全库常驻内存 + 快照导出页链；目标是活页缓存、行级 MVCC 与增量刷盘 |
+
+**有意保留的差异**：SCHEMA 是 Go 相对 C++ 的唯一新增能力差异。C++ 不支持 `schema.table`，但能打开带 schema 的 Go 库并按裸表名访问非 main 表。差分矩阵里其余 `KNOWN` 项是 C++ 宽松/错误行为，Go 保持标准 SQL 语义。
+
+## 长期规划
+
+- **v0.1（主线目标）**：达成 py-nemo 对外宣称的能力口径——22+ 类型、70+ 内置函数、序列/自增、WAL/ARIES、Read-Committed、B+ 树索引、JOIN、窗口函数、集合运算、UPSERT/RETURNING，以及同步/异步 Python SDK。
+- **tiny 分支**：从 v0.1 派生，去掉 `JSON`、`JSONB`、`DICT`、`ARRAY` 数据类型支持，聚焦最小关系型核心，降低体积、依赖和复杂度。
+- **plus 分支**：从 v0.1 派生，新增 `POINT` 空间类型、`DISTANCE` 函数与 `NEARBY <POINT> RANGE 1000.0` 围栏/近邻查询。
+- **主线后续**：扩展函数库，增加 KV 表、向量表、存储过程与触发器，同时继续推进行级 MVCC 与增量持久化。
 
 ---
 
@@ -110,7 +124,7 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 | 复合 | `UUID`、`JSON`、`JSONB`、`DICT`、`ARRAY`、`ENUM`、`RANGE` |
 | 位/网络 | `BIT`、`VARBIT`、`INET`、`CIDR`、`MACADDR` |
 
-驱动层还提供 `INT`/`FLOAT`/`STRING`/`BOOL`/`BYTES` 等别名。注意：**类型被定义不等于语义正确**——`NUMERIC` 的解析/取值、`BIGINT` 运算精度、复合类型的运行时处理都有已知缺陷（见 [已知限制](#已知限制)）。
+驱动层还提供 `INT`/`FLOAT`/`STRING`/`BOOL`/`BYTES` 等别名。`BIGINT` 运算走 `int64`，`NUMERIC` 以定点小数（scaled `int64` + `big.Int` 运算辅助）实现，解析/比较/加减乘不再经 `float64`。复合类型的运行时处理仍有边界（见 [已知限制](#已知限制)）。
 
 ---
 
@@ -167,7 +181,7 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 - 表达式：`CASE WHEN`、`CAST`、算术/比较/逻辑运算、`IN`、`BETWEEN`、`IS NULL`、`LIKE`（标准 `%` / `_` 双端锚定）
 - 子查询：`FROM (SELECT ...)` 派生表
 
-注意：`ORDER BY` 只对出现在投影中的列生效，非投影列会导致排序失效；`5-2` 等减法被词法器误吞；`NOT IN`/`NOT LIKE`/`NOT BETWEEN` 不解析且被静默丢弃；`x IS FALSE` 被解析成 `x = TRUE`；`ILIKE` 与 `LIKE` 行为相同。CTE（`WITH ... AS`）未实现。
+注意：`ORDER BY` 可按非投影列、表达式或投影别名排序；`5-2` 减法、`NOT IN`/`NOT LIKE`/`NOT BETWEEN`、`IS TRUE/FALSE/NOT TRUE/NOT FALSE` 已按标准语义修复。`ILIKE` 与 `LIKE` 行为相同。CTE（`WITH ... AS`）未实现。
 
 ### 窗口与事务控制
 
@@ -271,7 +285,7 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 ```bash
 go test ./...
 go vet ./...
-go test -race ./...                                                # 含并发读写与 P0 回归用例
+go test -race ./...                                                # 含并发读写、P0 与 P1 回归用例
 go build -buildmode=c-shared -o python/nemo/_nemo_native.so ./bindings/go
 python tools/run_python_tests.py                                   # 90 passed / 0 failed / 0 skipped
 python tools/run_diff_tests.py                                     # 需先构建 tools/cpp/nemo_golden.exe
@@ -282,7 +296,7 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 差分矩阵：`passed=32 failed=0 known=12 total=32`（12 个差异均为 C++ 已知宽松/错误行为）。
 
-**重要**：上述测试是"功能走查 + P0 回归"而非完整边界验证。覆盖率约 44.5%；`DS.md` 中的 P0 问题已有针对性回归测试，但 Commit 崩溃窗口、完整索引/约束、窗口函数、类型精度等仍不在当前验证矩阵内。
+**重要**：上述测试是"功能走查 + P0/P1 回归"而非完整边界验证。`p0_test.go` 与 `p1_test.go` 覆盖事务/并发、SQL 谓词、NULL 语义、BIGINT/NUMERIC 精度；Commit 崩溃窗口、完整索引/约束、窗口函数、视图/子查询副作用仍不在当前验证矩阵内。
 
 ---
 
@@ -314,12 +328,19 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 - page 0 绕过 WAL：header before/after 写入 WAL；关闭前清除 WAL hook。
 - `substr(...)` panic、`DELETE ... LIMIT`、SQL 尾随垃圾：均已修复并有回归测试。
 
-**P1 — 静默错误答案**
+**已修复的 P1 — 静默错误答案**
 
-- `SELECT 5-2` → `5`；`NOT IN`/`NOT LIKE`/`NOT BETWEEN` 被静默丢弃；`IS FALSE` 解析为 `= TRUE`。
-- `ORDER BY` 非投影列导致完全不排序；窗口函数不可用。
+- `SELECT 5-2` 减号被词法器并入数字字面量：`5-2` 现在返回 `3`，`-2` 仍按一元负号解析。
+- `NOT IN`/`NOT LIKE`/`NOT BETWEEN` 被静默丢弃：现在进入 AST 并按三值逻辑求值。
+- `IS TRUE/FALSE/NOT TRUE/NOT FALSE` 语义错误：现在有独立的 `isBoolExpr`，NULL 也按标准语义处理。
+- `NULL = NULL` 为真、`ORDER BY` 非投影列失效：现在比较返回 UNKNOWN（显示 NULL），排序按源行上下文/表达式求值。
+- BIGINT 经 `float64` 丢精度：整数运算改为 `int64` 路径，超范围整数字面量直接报错。
+- NUMERIC 解析/比较/算术不可用：改为定点小数表示，加减乘与比较不再经 `float64`。
+
+**P1 — 仍未完成**
+
+- 窗口函数不可用。
 - 索引不生效、约束被丢弃、UPDATE 可造重复主键。
-- BIGINT 运算过 `float64` 丢精度；NUMERIC 基本不可用；`NULL = NULL` 为真。
 - 视图/子查询被重复执行（`nextval()` 多调）；日期时间模型矛盾。
 
 **P2 — API / 风格**
@@ -332,9 +353,9 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 1. **收紧 Commit 崩溃窗口**：保证 commit 记录与页刷盘的顺序可恢复，并在恢复后自动 checkpoint。
 2. **减小 COW 粒度**：利用记录头 32B MVCC 位承载事务信息与 undo 链，从整表 COW 过渡到行级版本。
-3. **解析器急救**：修 `-` 词法、补 `NOT IN/LIKE/BETWEEN`，引入 SQL 差分 fuzz。
-4. **类型精度**：修复 BIGINT 过 `float64` 与 NUMERIC 解析/比较，补齐类型回归。
-5. **索引/约束/窗口函数**：要么实现真实语义，要么在 API 层显式报错。
+3. **索引/约束/窗口函数**：要么实现真实语义，要么在 API 层显式报错。
+4. **视图/子查询副作用**：修复 `nextval()` 被重复调用，统一求值次数。
+5. **类型边界**：补齐复合类型、日期时间模型和驱动层大整数映射。
 6. **对齐文档承诺**：窗口、`EXPLAIN`、`statistics` 等占位能力不应表现为可用。
 
 ---

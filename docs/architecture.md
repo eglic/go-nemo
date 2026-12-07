@@ -2,10 +2,11 @@
 
 ## 设计原则
 
-1. **结构对齐优先**：磁盘格式、类型编号、元数据结构按 C++ Nemo 实现，而不是另起炉灶。
-2. **API 兼容用于验证**：Python facade 的目标是无修改运行 py-nemo 测试集。
-3. **兼容边界显式化**：文件结构对齐由 golden 文件双向验证背书，未覆盖的特性仍单独标注。
-4. **语义先于微优化**：先保证 Read-Committed、事务可见性、SAVEPOINT 与 DML 语义正确，再处理 SIMD 与性能基线。
+1. **生产引擎目标**：`nss-nemo` 是面向生产的嵌入式数据库引擎，C++ Nemo 是设计参考与存量文件兼容对象，不是项目边界。
+2. **结构对齐是约束**：磁盘格式、类型编号、元数据结构尽量按 C++ Nemo 实现，以保持存量 `.nm` 文件互通。
+3. **单一有意差异**：SCHEMA 是 Go 相对 C++ 的唯一新增能力差异；其余差异应尽量收敛到标准 SQL 语义。
+4. **语义先于微优化**：先保证事务可见性、SAVEPOINT、DML 与 NULL/类型语义正确，再处理 SIMD 与性能基线。
+5. **API 兼容用于验证**：Python facade 的目标是无修改运行 py-nemo 测试集，并作为 v0.1 口径的验收基线。
 
 ## 分层与 C++ 模块映射
 
@@ -67,4 +68,4 @@
 
 ## 验证与剩余工作
 
-当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。多值 `VALUES` 批量写入已验证，profiling 驱动的 `fromRows` 优化已完成；SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是收紧 Commit 崩溃窗口、把整表 COW 演进为行级 MVCC，并按需实现索引/约束/窗口函数，详见 `docs/performance.md`。
+当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、P1 谓词/NULL/BIGINT/NUMERIC 回归、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。多值 `VALUES` 批量写入已验证，profiling 驱动的 `fromRows` 优化已完成；SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是收紧 Commit 崩溃窗口、把整表 COW 演进为行级 MVCC，并按需实现索引/约束/窗口函数，详见 `docs/performance.md`。

@@ -549,7 +549,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 				}
 				match := true
 				for _, ci := range colsIdx {
-					if ci >= len(existing) || !equalValues(existing[ci], row[ci]) {
+					if ci >= len(existing) || existing[ci].IsNull() || row[ci].IsNull() || !equalValues(existing[ci], row[ci]) {
 						match = false
 						break
 					}
@@ -916,6 +916,9 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 		}
 		rows = filtered
 	}
+	// Keep the source row context aligned with projected rows so ORDER BY can
+	// evaluate expressions that are not present in the projection list.
+	src := make([]*rowCtx, 0, len(rows))
 	hasAgg := len(s.GroupBy) > 0 || s.Having != nil || containsAggProj(s.Proj)
 	rs := ResultSet{}
 	if hasAgg {
@@ -940,6 +943,7 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 				return ResultSet{}, err
 			}
 			rs.Rows = append(rs.Rows, vals)
+			src = append(src, g.rows[0])
 			env.agg = nil
 		}
 	} else {
@@ -951,14 +955,15 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 				return ResultSet{}, err
 			}
 			rs.Rows = append(rs.Rows, vals)
+			src = append(src, r)
 		}
 		d.applyWindows(s, &rs, rows)
 	}
 	if s.Distinct {
-		rs.Rows = distinctRows(rs.Rows)
+		rs.Rows, src = distinctRowsWithCtx(rs.Rows, src)
 	}
 	if len(s.OrderBy) > 0 {
-		sortResultSet(&rs, s.OrderBy)
+		sortResultSet(&rs, s.OrderBy, src, env)
 	}
 	if s.Offset != nil {
 		v, err := evalX(s.Offset, &rowCtx{}, env)
@@ -1407,50 +1412,75 @@ func isAggregate(name string) bool {
 }
 
 func distinctRows(rows []Row) []Row {
-	seen := map[string]bool{}
-	out := make([]Row, 0, len(rows))
-	for _, r := range rows {
-		parts := make([]string, len(r))
-		for i, v := range r {
-			parts[i] = v.String()
-		}
-		key := strings.Join(parts, "\x00")
-		if !seen[key] {
-			seen[key] = true
-			out = append(out, r)
-		}
-	}
+	out, _ := distinctRowsWithCtx(rows, nil)
 	return out
 }
 
-func sortResultSet(rs *ResultSet, order []xorder) {
+func distinctRowsWithCtx(rows []Row, src []*rowCtx) ([]Row, []*rowCtx) {
+	seen := map[string]bool{}
+	out := make([]Row, 0, len(rows))
+	outSrc := make([]*rowCtx, 0, len(rows))
+	for i, r := range rows {
+		parts := make([]string, len(r))
+		for j, v := range r {
+			parts[j] = v.String()
+		}
+		key := strings.Join(parts, "\x00")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, r)
+		var ctx *rowCtx
+		if i < len(src) {
+			ctx = src[i]
+		}
+		outSrc = append(outSrc, ctx)
+	}
+	return out, outSrc
+}
+
+func sortResultSet(rs *ResultSet, order []xorder, src []*rowCtx, env *evalEnv) {
 	type sortRow struct {
 		row Row
 		key []Value
 	}
 	items := make([]sortRow, len(rs.Rows))
 	for i, row := range rs.Rows {
-		items[i] = sortRow{row: row}
+		item := sortRow{row: row, key: make([]Value, 0, len(order))}
+		var ctx *rowCtx
+		if i < len(src) {
+			ctx = src[i]
+		}
+		if ctx == nil {
+			ctx = &rowCtx{}
+		}
 		for _, o := range order {
-			idx := -1
-			if c, ok := o.E.(*colExpr); ok {
-				for j, n := range rs.Columns {
-					if strings.EqualFold(n, c.Name) {
-						idx = j
-						break
+			if lit, ok := o.E.(*litExpr); ok {
+				if n, err := strconv.Atoi(lit.V.String()); err == nil && n >= 1 && n <= len(row) {
+					item.key = append(item.key, row[n-1])
+					continue
+				}
+			}
+			v, err := evalX(o.E, ctx, env)
+			if err != nil {
+				// ORDER BY may reference a projection alias instead of a
+				// source column. Fall back to the projected result column.
+				if col, ok := o.E.(*colExpr); ok {
+					for j, name := range rs.Columns {
+						if strings.EqualFold(name, col.Name) && j < len(row) {
+							v, err = row[j], nil
+							break
+						}
 					}
 				}
-			} else if lit, ok := o.E.(*litExpr); ok {
-				if n, err := strconv.Atoi(lit.V.String()); err == nil && n >= 1 && n <= len(row) {
-					idx = n - 1
-				}
 			}
-			if idx >= 0 && idx < len(row) {
-				items[i].key = append(items[i].key, row[idx])
-			} else {
-				items[i].key = append(items[i].key, NullValue())
+			if err != nil {
+				v = NullValue()
 			}
+			item.key = append(item.key, v)
 		}
+		items[i] = item
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		for k := range order {
@@ -1535,6 +1565,9 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 			return NullValue(), err
 		}
 		if x.Op == "NOT" {
+			if v.IsNull() {
+				return NullValue(), nil
+			}
 			return BoolValue(!truthy(v)), nil
 		}
 		if x.Op == "-" {
@@ -1571,14 +1604,25 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		if err != nil {
 			return NullValue(), err
 		}
+		if v.IsNull() {
+			return NullValue(), nil
+		}
+		sawNull := false
 		for _, item := range x.List {
 			other, err := evalX(item, c, env)
 			if err != nil {
 				return NullValue(), err
 			}
+			if other.IsNull() {
+				sawNull = true
+				continue
+			}
 			if equalValues(v, other) {
 				return BoolValue(!x.Not), nil
 			}
+		}
+		if sawNull {
+			return NullValue(), nil
 		}
 		return BoolValue(x.Not), nil
 	case *betweenExpr:
@@ -1594,6 +1638,9 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		if err != nil {
 			return NullValue(), err
 		}
+		if v.IsNull() || lo.IsNull() || hi.IsNull() {
+			return NullValue(), nil
+		}
 		ok := compareValues(v, lo) >= 0 && compareValues(v, hi) <= 0
 		return BoolValue(ok != x.Not), nil
 	case *isNullExpr:
@@ -1602,6 +1649,16 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 			return NullValue(), err
 		}
 		return BoolValue(v.IsNull() != x.Not), nil
+	case *isBoolExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if v.IsNull() {
+			return BoolValue(x.Not), nil
+		}
+		matched := v.Kind == TypeBoolean && (v.I != 0) == x.Value
+		return BoolValue(matched != x.Not), nil
 	case *likeExpr:
 		v, err := evalX(x.E, c, env)
 		if err != nil {
@@ -1610,6 +1667,9 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		pat, err := evalX(x.Pattern, c, env)
 		if err != nil {
 			return NullValue(), err
+		}
+		if v.IsNull() || pat.IsNull() {
+			return NullValue(), nil
 		}
 		ok := likeMatch(v.String(), pat.String())
 		return BoolValue(ok != x.Not), nil
@@ -1657,6 +1717,12 @@ func evalBinary(x *binaryExpr, c *rowCtx, env *evalEnv) (Value, error) {
 	if err != nil {
 		return NullValue(), err
 	}
+	if l.IsNull() || r.IsNull() {
+		switch x.Op {
+		case "=", "<>", "!=", "<", ">", "<=", ">=":
+			return NullValue(), nil
+		}
+	}
 	switch x.Op {
 	case "=":
 		return BoolValue(equalValues(l, r)), nil
@@ -1686,6 +1752,33 @@ func arithmetic(op string, l, r Value) (Value, error) {
 	}
 	if l.IsNull() || r.IsNull() {
 		return NullValue(), nil
+	}
+	if l.Kind == TypeNumeric || r.Kind == TypeNumeric {
+		switch op {
+		case "+", "-", "*", "/":
+			return numericArithmetic(op, l, r)
+		}
+	}
+	if isIntegerKind(l.Kind) && isIntegerKind(r.Kind) {
+		li, ri := l.I, r.I
+		switch op {
+		case "+":
+			return IntValue(li + ri), nil
+		case "-":
+			return IntValue(li - ri), nil
+		case "*":
+			return IntValue(li * ri), nil
+		case "/":
+			if ri == 0 {
+				return NullValue(), nil
+			}
+			return IntValue(li / ri), nil
+		case "%":
+			if ri == 0 {
+				return NullValue(), nil
+			}
+			return IntValue(li % ri), nil
+		}
 	}
 	lf, rf := valueNumber(l), valueNumber(r)
 	switch op {
