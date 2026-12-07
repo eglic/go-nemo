@@ -300,7 +300,7 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 			if v.IsNull() {
 				cells[i] = "NULL"
 			} else {
-				cells[i] = v.String()
+				cells[i] = s.cfg.DB.DisplayString(v)
 			}
 		}
 		rows = append(rows, cells)
@@ -567,7 +567,7 @@ func (s *Server) execute(sqlText, schema string) (*queryResult, error) {
 				if v.IsNull() {
 					cells[i] = "NULL"
 				} else {
-					cells[i] = v.String()
+					cells[i] = s.cfg.DB.DisplayString(v)
 				}
 			}
 			out.Rows = append(out.Rows, cells)

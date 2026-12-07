@@ -129,10 +129,12 @@ type DB struct {
 	skipIndexRebuild      bool
 	// constraints holds column CHECK/FK definitions. They are serialized in
 	// the state payload and commit with the table metadata.
-	constraints    map[string][]columnConstraint
-	contentVersion uint64
-	errorLogOn     atomic.Bool
-	errLog         *errorLogger
+	constraints      map[string][]columnConstraint
+	contentVersion   uint64
+	errorLogOn       atomic.Bool
+	pointPrecision   atomic.Int32
+	decimalPrecision atomic.Int32
+	errLog           *errorLogger
 	// rows is the bounded LRU window of decoded rows. Shared tables resolve
 	// rowAt() through it so resident row values stay O(buffer pool).
 	rows            *rowWindow
@@ -247,6 +249,8 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		rows:              newRowWindow(opts.RowWindowCapacity),
 	}
 	d.errorLogOn.Store(pf.header.Flags&headerFlagErrorLogDisabled == 0)
+	d.pointPrecision.Store(6)
+	d.decimalPrecision.Store(8)
 	cleanup := func(err error) (*DB, error) {
 		d.closeExternal()
 		if d.errLog != nil {

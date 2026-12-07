@@ -104,7 +104,49 @@ func parseISOTimeOrMicros(v Value) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("cannot parse temporal value %q", s)
 }
 
+func pointCoordinate(v Value) (float64, error) {
+	if v.IsNull() {
+		return 0, fmt.Errorf("POINT coordinates cannot be NULL")
+	}
+	switch v.Kind {
+	case TypeNumeric:
+		return numericFloat(v), nil
+	case TypeText, TypeVarChar, TypeChar:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v.S), 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid POINT coordinate %q", v.S)
+		}
+		return f, nil
+	case TypeBoolean, TypeSmallInt, TypeInteger, TypeBigInt, TypeReal, TypeDouble:
+		return valueNumber(v), nil
+	default:
+		return 0, fmt.Errorf("invalid POINT coordinate type %s", v.Kind)
+	}
+}
+
 func init() {
+	registerBuiltin("point", func(a []Value) (Value, error) {
+		if len(a) < 1 || len(a) > 3 {
+			return NullValue(), fmt.Errorf("POINT expects 1, 2 or 3 coordinates")
+		}
+		coords := make([]float64, len(a))
+		for i, v := range a {
+			f, err := pointCoordinate(v)
+			if err != nil {
+				return NullValue(), err
+			}
+			coords[i] = f
+		}
+		p := PointValue{Dim: uint8(len(coords)), X: coords[0]}
+		if len(coords) > 1 {
+			p.Y = coords[1]
+		}
+		if len(coords) > 2 {
+			p.Z = coords[2]
+		}
+		return Value{Kind: TypePoint, Extra: p}, nil
+	})
+
 	// ---- numeric ----
 	registerBuiltin("abs", func(a []Value) (Value, error) {
 		v := arg(a, 0)

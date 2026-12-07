@@ -47,6 +47,7 @@ const (
 	TypeMacAddr     Type = 27
 	TypeRange       Type = 28
 	TypeInvalid     Type = 29
+	TypePoint       Type = 30
 
 	// Backwards-compatible aliases used by the database/sql driver.
 	TypeInt    = TypeBigInt
@@ -117,6 +118,8 @@ func (t Type) Name() string {
 		return "MACADDR"
 	case TypeRange:
 		return "RANGE"
+	case TypePoint:
+		return "POINT"
 	default:
 		return "INVALID"
 	}
@@ -171,7 +174,7 @@ func ParseType(s string) (Type, error) {
 		return TypeSmallInt, nil
 	case "INT", "INT4", "INTEGER":
 		return TypeInteger, nil
-	case "BIGINT", "INT8", "SERIAL", "BIGSERIAL":
+	case "BIGINT", "INT8", "LONG", "SERIAL", "BIGSERIAL":
 		return TypeBigInt, nil
 	case "REAL", "FLOAT4":
 		return TypeReal, nil
@@ -221,6 +224,8 @@ func ParseType(s string) (Type, error) {
 		return TypeMacAddr, nil
 	case "RANGE":
 		return TypeRange, nil
+	case "POINT":
+		return TypePoint, nil
 	default:
 		return TypeInvalid, fmt.Errorf("unsupported type %q", s)
 	}
@@ -237,6 +242,16 @@ type IntervalValue struct {
 type EnumValue struct {
 	ID    uint32
 	Label string
+}
+
+// PointValue is a 1D, 2D or 3D point. Dim is 1, 2 or 3; unused coordinates
+// are zero. Coordinates are stored at full float64 precision; display
+// precision is controlled separately by @@POINT_PRECISION.
+type PointValue struct {
+	Dim uint8
+	X   float64
+	Y   float64
+	Z   float64
 }
 
 // Value is a tagged value. The scalar fields are stored inline to avoid
@@ -272,6 +287,16 @@ func UUIDValue(v []byte) Value {
 	b := make([]byte, 16)
 	copy(b, v)
 	return Value{Kind: TypeUUID, B: b}
+}
+
+func PointOf(dim uint8, x, y, z float64) Value {
+	if dim < 1 {
+		dim = 1
+	}
+	if dim > 3 {
+		dim = 3
+	}
+	return Value{Kind: TypePoint, Extra: PointValue{Dim: dim, X: x, Y: y, Z: z}}
 }
 
 type nullMarker struct{}
@@ -310,6 +335,9 @@ func (v Value) String() string {
 		return v.S
 	case TypeBytea, TypeUUID:
 		return hexEncode(v.B)
+	case TypePoint:
+		p, _ := v.Extra.(PointValue)
+		return formatPoint(p, -1)
 	}
 	if text, ok := extraString(v.Extra); ok {
 		return text
@@ -344,6 +372,67 @@ func extraString(extra any) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// DisplayString renders a value for a human-facing result set. It is kept
+// separate from String so @@POINT_PRECISION and @@DECIMAL_PRECISION can never
+// change storage, index keys or internal comparisons.
+func (d *DB) DisplayString(v Value) string {
+	if v.IsNull() {
+		return "NULL"
+	}
+	switch v.Kind {
+	case TypePoint:
+		p, _ := v.Extra.(PointValue)
+		return formatPoint(p, int(d.pointPrecision.Load()))
+	case TypeNumeric:
+		return formatDecimalAt(v.I, v.Scale, int(d.decimalPrecision.Load()))
+	default:
+		return v.String()
+	}
+}
+
+func formatPoint(p PointValue, precision int) string {
+	coords := []float64{p.X}
+	if p.Dim >= 2 {
+		coords = append(coords, p.Y)
+	}
+	if p.Dim >= 3 {
+		coords = append(coords, p.Z)
+	}
+	parts := make([]string, len(coords))
+	for i, c := range coords {
+		if precision < 0 {
+			parts[i] = strconv.FormatFloat(c, 'g', -1, 64)
+		} else {
+			parts[i] = strconv.FormatFloat(c, 'f', precision, 64)
+		}
+	}
+	return "POINT(" + strings.Join(parts, ", ") + ")"
+}
+
+func formatDecimalAt(coefficient int64, scale uint8, precision int) string {
+	if precision < 0 || int(scale) <= precision {
+		return formatDecimal(coefficient, scale)
+	}
+	drop := int(scale) - precision
+	div := int64(1)
+	for i := 0; i < drop; i++ {
+		div *= 10
+	}
+	q := coefficient / div
+	r := coefficient % div
+	if r < 0 {
+		r = -r
+	}
+	if r*2 >= div {
+		if coefficient < 0 {
+			q--
+		} else {
+			q++
+		}
+	}
+	return formatDecimal(q, uint8(precision))
 }
 
 func formatDecimal(coefficient int64, scale uint8) string {
@@ -441,6 +530,8 @@ func ValueFromAny(x any) (Value, error) {
 		return BytesValue(t), nil
 	case time.Time:
 		return IntValue(t.UnixMicro()), nil
+	case PointValue:
+		return PointOf(t.Dim, t.X, t.Y, t.Z), nil
 	default:
 		return NullValue(), fmt.Errorf("unsupported driver value type %T", x)
 	}
@@ -684,6 +775,11 @@ func (v Value) CastTo(t Type) (Value, error) {
 		}
 	case TypeJSONB:
 		return StringOf(t, v.String()), nil
+	case TypePoint:
+		if v.Kind == TypePoint {
+			return v, nil
+		}
+		return NullValue(), fmt.Errorf("cannot cast %s to POINT", v.Kind)
 	}
 	return v, nil
 }
@@ -710,6 +806,10 @@ func equalValues(a, b Value) bool {
 		return a.F == b.F
 	case TypeBytea, TypeUUID:
 		return string(a.B) == string(b.B)
+	case TypePoint:
+		pa, _ := a.Extra.(PointValue)
+		pb, _ := b.Extra.(PointValue)
+		return pa == pb
 	case TypeText, TypeVarChar, TypeChar, TypeJSON, TypeJSONB, TypeBit,
 		TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		return a.S == b.S
@@ -789,6 +889,8 @@ func cloneValue(v Value) Value {
 				m[k] = cloneValue(e)
 			}
 			v.Extra = m
+		case PointValue:
+			v.Extra = x
 		}
 	}
 	return v

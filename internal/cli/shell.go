@@ -204,7 +204,7 @@ func (s *session) execute(ctx context.Context, stmt string, stdout io.Writer) er
 		if err != nil {
 			return err
 		}
-		printResult(stdout, rs)
+		printResult(stdout, rs, s.db)
 		return nil
 	}
 	if s.tx != nil {
@@ -223,7 +223,7 @@ func isQuerySQL(sqlText string) bool {
 	return strings.Contains(s, " RETURNING")
 }
 
-func printResult(w io.Writer, rs engine.ResultSet) {
+func printResult(w io.Writer, rs engine.ResultSet, db *engine.DB) {
 	if len(rs.Columns) == 0 {
 		return
 	}
@@ -236,7 +236,7 @@ func printResult(w io.Writer, rs engine.ResultSet) {
 		cells := make([]string, len(rs.Columns))
 		for i := range rs.Columns {
 			if i < len(row) {
-				cells[i] = cellString(row[i])
+				cells[i] = cellString(db, row[i])
 			}
 			if n := runeLen(cells[i]); n > widths[i] {
 				widths[i] = n
@@ -270,11 +270,11 @@ func tableLine(cells []string, widths []int) string {
 	return b.String()
 }
 
-func cellString(v engine.Value) string {
+func cellString(db *engine.DB, v engine.Value) string {
 	if v.IsNull() {
 		return "NULL"
 	}
-	return v.String()
+	return db.DisplayString(v)
 }
 
 func runeLen(s string) int { return len([]rune(s)) }

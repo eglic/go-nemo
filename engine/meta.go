@@ -32,6 +32,10 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 			return IntValue(1), true
 		}
 		return IntValue(0), true
+	case "@@point_precision":
+		return IntValue(int64(d.pointPrecision.Load())), true
+	case "@@decimal_precision":
+		return IntValue(int64(d.decimalPrecision.Load())), true
 	case "@@engine_version":
 		return StringValue(engineVersionString), true
 	case "@@database":

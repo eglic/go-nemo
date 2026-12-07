@@ -206,14 +206,30 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 	case "ANALYZE":
 		return Result{}, d.Flush()
 	case "SET_VAR":
-		on, err := parseSwitch(s.Value)
-		if err != nil {
-			return Result{}, err
-		}
-		if s.Name != "error_log" {
+		switch s.Name {
+		case "error_log":
+			on, err := parseSwitch(s.Value)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{}, d.setErrorLog(on)
+		case "point_precision":
+			n, err := parsePrecision(s.Value, 15)
+			if err != nil {
+				return Result{}, err
+			}
+			d.pointPrecision.Store(int32(n))
+			return Result{}, nil
+		case "decimal_precision":
+			n, err := parsePrecision(s.Value, 18)
+			if err != nil {
+				return Result{}, err
+			}
+			d.decimalPrecision.Store(int32(n))
+			return Result{}, nil
+		default:
 			return Result{}, fmt.Errorf("system variable @@%s is not writable", s.Name)
 		}
-		return Result{}, d.setErrorLog(on)
 	case "VACUUM":
 		// persistPages repacks every table from the front and releases trailing
 		// empty pages into the free chain. Checkpoint also truncates the WAL,
@@ -2586,12 +2602,11 @@ func valueNumber(v Value) float64 {
 	if v.IsNull() {
 		return 0
 	}
+	if v.Kind == TypeNumeric {
+		return numericFloat(v)
+	}
 	if isFloatKind(v.Kind) {
 		return v.F
-	}
-	if v.Kind == TypeNumeric {
-		f, _ := strconv.ParseFloat(v.String(), 64)
-		return f
 	}
 	if v.Kind == TypeBoolean {
 		if v.I != 0 {

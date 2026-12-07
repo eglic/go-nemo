@@ -232,6 +232,8 @@ func (r *rows) ColumnTypeScanType(index int) reflect.Type {
 			return reflect.TypeOf(time.Time{})
 		case engine.TypeBytes, engine.TypeUUID:
 			return reflect.TypeOf([]byte(nil))
+		case engine.TypePoint:
+			return reflect.TypeOf("")
 		}
 	}
 	return reflect.TypeOf("")
@@ -284,6 +286,8 @@ func toDriverValue(v engine.Value) (sqldriver.Value, error) {
 		return v.I != 0, nil
 	case engine.TypeBytes, engine.TypeUUID:
 		return append([]byte(nil), v.B...), nil
+	case engine.TypePoint:
+		return v.String(), nil
 	default:
 		return nil, nil
 	}

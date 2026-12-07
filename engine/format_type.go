@@ -134,6 +134,16 @@ func serializeValue(v Value) ([]byte, error) {
 		b = append(b, []byte(e.Label)...)
 	case TypeBit, TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		b = append(b, []byte(v.S)...)
+	case TypePoint:
+		p, _ := v.Extra.(PointValue)
+		if p.Dim < 1 || p.Dim > 3 {
+			return nil, fmt.Errorf("invalid POINT dimension %d", p.Dim)
+		}
+		b = append(b, p.Dim)
+		coords := []float64{p.X, p.Y, p.Z}
+		for i := 0; i < int(p.Dim); i++ {
+			b = binary.LittleEndian.AppendUint64(b, math.Float64bits(coords[i]))
+		}
 	default:
 		return nil, fmt.Errorf("serialization not implemented for %s", v.Kind)
 	}
@@ -215,6 +225,26 @@ func deserializeValue(b []byte, t Type) (Value, error) {
 			Days:         int32(binary.LittleEndian.Uint32(p[4:8])),
 			Microseconds: int64(binary.LittleEndian.Uint64(p[8:16])),
 		}}, nil
+	case TypePoint:
+		p, err := take(1)
+		if err != nil {
+			return NullValue(), err
+		}
+		dim := p[0]
+		if dim < 1 || dim > 3 {
+			return NullValue(), fmt.Errorf("invalid POINT dimension %d", dim)
+		}
+		n := int(dim) * 8
+		p, err = take(n)
+		if err != nil {
+			return NullValue(), err
+		}
+		pt := PointValue{Dim: dim}
+		coords := []*float64{&pt.X, &pt.Y, &pt.Z}
+		for i := 0; i < int(dim); i++ {
+			*coords[i] = math.Float64frombits(binary.LittleEndian.Uint64(p[i*8:]))
+		}
+		return Value{Kind: TypePoint, Extra: pt}, nil
 	case TypeJSON:
 		if len(b) == 0 {
 			return NullValue(), fmt.Errorf("buffer too small for JSON")

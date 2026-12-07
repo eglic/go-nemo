@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,16 @@ func oneLine(s string) string {
 func errorKindName(err error) string {
 	k := ErrorKindOf(err)
 	return k.String()
+}
+
+func parsePrecision(s string, max int) (int, error) {
+	s = strings.TrimSpace(s)
+	s = strings.Trim(s, `"'`)
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > max {
+		return 0, fmt.Errorf("precision must be an integer between 0 and %d", max)
+	}
+	return n, nil
 }
 
 func parseSwitch(s string) (bool, error) {
