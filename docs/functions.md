@@ -135,6 +135,8 @@
 
 ### JSON 与 JSONB
 
+普通表不能使用 JSON/JSONB 列；JSON 文档请使用 JSON TABLE。以下函数仍可用于表达式和 JSON TABLE 的 `$` 文档。
+
 | 函数 | 参数 | 返回 | 说明 |
 | --- | --- | --- | --- |
 | `json_to_dict`、`json_to_array` | 文本 | DICT、ARRAY | JSON 解析 |

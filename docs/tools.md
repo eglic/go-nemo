@@ -73,7 +73,7 @@ stdin 不是终端时按脚本模式读取全部输入。当前没有 readline �
 | `dump <db> --data --table T --format csv [--header] [-o file]` | 导出 CSV |
 | `-o -` | 输出到 stdout，也是默认值 |
 
-DDL 导出会跳过内部隐藏唯一索引和外部 SQLite schema。主键、UNIQUE、NOT NULL、DEFAULT 和 CHECK/FK 随 state 持久化，重开后可恢复。视图 SQL 仍按文本导出，复杂表达式可能丢失原始括号风格。
+DDL 导出会跳过内部隐藏唯一索引和外部 SQLite schema。主键、复合 UNIQUE/PRIMARY KEY、NOT NULL、DEFAULT、CHECK/FK、COMMENT、VARCHAR 长度、全局 ENUM 和 JSON TABLE 原型随 state 持久化，重开后可恢复。视图 SQL 仍按文本导出，复杂表达式可能丢失原始括号风格。
 
 ### load
 
@@ -91,7 +91,7 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 
 - `info <db>` 输出路径、引擎版本、content version、`data.nm` 大小、WAL 段数、schema/table/view/index/sequence 数量。
 - `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
-- `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header；存在活跃事务时失败。
+- `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header，写 `master.nm` 并截断安全 WAL；SQL 也可执行 `CHECKPOINT`。存在活跃事务时失败。
 - `info` 会显示外部 SQLite schema 和表的数量；外部表不参与 checkpoint 或 dump DDL。
 - `checkpoint` 不再重写表页，也不压缩删除后的空间；需要压缩时执行 `vacuum`。
 
@@ -140,7 +140,7 @@ CLI 已合并到主线 0.4。当前状态：
 | --- | --- | --- |
 | shell、`-c`、`-f`、stdin | 可用 | 基础交互与脚本 |
 | 事务控制 | 可用 | CLI 拦截 BEGIN/COMMIT/ROLLBACK |
-| `dump --ddl` | 可用 | 主键/UNIQUE/DEFAULT 随 state 持久化 |
+| `dump --ddl` | 可用 | 主键/复合约束/COMMENT/ENUM/JSON 原型随 state 持久化 |
 | `dump --data` SQL/CSV | 可用 | 128 行批量、CSV header |
 | `load` CSV | 可用 | header、null、batch |
 | `info`、`checkpoint` | 可用 | archive info；checkpoint 只写元数据 |
@@ -186,3 +186,4 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-12-07 | 0.4 | 合并 master 0.4 线；CLI/Web 合并主线、Python 绑定移除 |
+| 2026-12-08 | 0.4 | state v6、CHECKPOINT、SQLite 下推、ENUM、JSON TABLE |

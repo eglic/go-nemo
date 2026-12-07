@@ -38,9 +38,12 @@ flowchart LR
 | `engine/tx.go` | 事务生命周期、私有写集、保存点、提交协议 |
 | `engine/mvcc.go` | 行版本链、快照物化、冲突检测、版本回收 |
 | `engine/row_access.go` | 共享表的按需行解码与有界 LRU 行窗口 |
+| `engine/external*.go` | 只读 SQLite schema、简单查询下推与回退 |
+| `engine/jsontable.go` | JSON TABLE 原型、原始 Doc、路径和对象数组子表 |
 | `engine/index.go`、`btree.go` | 索引探测与磁盘 B+ 树 |
 | `engine/wal.go` | WAL 段、记录、analysis/redo/undo、checkpoint |
 | `engine/engine.go` | 打开/关闭、刷页、checkpoint、恢复入口 |
+| `engine/format_state.go` | state v6：注释、长度、复合约束、ENUM、JSON 原型 |
 | `driver` | `database/sql` 适配、DSN、进程内句柄 registry |
 | `internal/cli`、`internal/web` | 命令行与本地 Web 控制台 |
 
@@ -82,6 +85,8 @@ flowchart LR
 
 WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存 before/after 全页镜像，page 0 也纳入 WAL。
 
+state v6 保存表/列 COMMENT、VARCHAR 长度、表级复合 UNIQUE/PRIMARY KEY、全局 ENUM 定义、JSON TABLE 原型与对象数组子表关系。对象数组的 `$` Doc 仍是真相，隐藏子表是用于关系查询的附加物化结构。
+
 ## 风险与取舍
 
 | 风险 | 现状 | 取舍 |
@@ -92,6 +97,8 @@ WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存
 | Open 成本 | 从表页扫描重建 RecordID/RowID | 大库启动是 O(rows)，后续做增量句柄加载/校验 |
 | 行窗口容量 | 解码行按 LRU 保留 | 容量过小会重复解码，过大则内存上升 |
 | 多进程 | 打开目录默认取独占进程锁；崩溃后按 PID 回收 | 不提供多进程协调；需要服务端模式 |
+| 外部 SQLite | 简单单表 SELECT 下推到 SQLite | JOIN/聚合/复杂表达式回退并可能整表物化 |
+| JSON 对象数组 | `$` 文档 + 隐藏子表，INSERT/UPDATE 同步 | 子表 JOIN/路径映射尚未自动化，复杂更新仍按父文档重写 |
 
 ## 验证
 

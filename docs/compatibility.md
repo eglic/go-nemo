@@ -14,13 +14,15 @@ master.nm
 
 JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json` 或 `meta.json`。
 
+当前 state 版本为 6，保存 COMMENT、VARCHAR 长度、复合唯一/主键、全局 ENUM 和 JSON TABLE 原型。普通表不允许 `JSON`/`JSONB` 列，`INTERVAL` 只能作为表达式/函数结果。
+
 ## 承诺范围
 
 | 范围 | 当前承诺 |
 | --- | --- |
 | Go API | `database/sql` 驱动入口；公开方法与错误类型按 0.x 版本演进 |
-| SQL | 文档列出的语法与类型；未列出的语法不保证 |
-| 磁盘格式 | 同一 0.x 小版本内保持可打开；跨小版本可能破坏 |
+| SQL | 文档列出的语法与类型；JSON TABLE/ENUM/复合 CHECK 见 SQL 参考 |
+| 磁盘格式 | 当前 state v6；只保证当前开发线，旧库按重建处理 |
 | 崩溃恢复 | WAL、checkpoint、约束、索引根和 content version 的现有测试矩阵 |
 | Python | 不提供；主线已移除 Python 绑定与 C ABI |
 
@@ -54,3 +56,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-12-07 | 1.0 | 重写兼容性文档：移除 外部 承诺，改为自有格式/API 边界 |
+| 2026-12-08 | 0.4 | state v6；JSON TABLE、ENUM、复合约束与 SQLite 只读下推 |

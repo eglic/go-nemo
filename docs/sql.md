@@ -17,7 +17,7 @@
 | 6 | `DOUBLE` | `DOUBLE PRECISION`、`FLOAT8`、`FLOAT` | 8 字节浮点 |
 | 7 | `NUMERIC` | `DECIMAL` | scaled `int64` 定点数 |
 | 8 | `CHAR` | `BPCHAR` | 长度不校验 |
-| 9 | `VARCHAR` | `STRING`、`CHARACTER VARYING` | 长度不校验 |
+| 9 | `VARCHAR` | `STRING`、`CHARACTER VARYING` | `VARCHAR(N)` 持久化并在写入时校验 |
 | 10 | `TEXT` | 无 | 变长文本 |
 | 11 | `BYTEA` | `BLOB`、`BINARY`、`BYTES` | 原始字节；文本输入按 hex 解析 |
 | 12 | `DATE` | 无 | epoch 天数 |
@@ -30,7 +30,7 @@
 | 19 | `JSONB` | 无 | 仅供 JSON 表内部使用；不能建普通表列 |
 | 20 | `DICT` | 无 | 字符串键到任意 `Value` 的映射，不是仅 `str:str` |
 | 21 | `ARRAY` | 无 | 值数组；无数组字面量语法 |
-| 22 | `ENUM` | 无 | 整数 id 加标签；无 enum DDL |
+| 22 | `ENUM` | 无 | 全局 `CREATE TYPE ... AS ENUM`；普通表可用 |
 | 23 | `BIT` | 无 | 位串文本 |
 | 24 | `VARBIT` | 无 | 变长位串文本 |
 | 25 | `INET` | 无 | 网络地址文本 |
@@ -117,12 +117,13 @@ SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
 - 列级 `PRIMARY KEY`/`UNIQUE` 走单列唯一索引；表级复合 `PRIMARY KEY`/`UNIQUE` 通过全行校验实现 CHECK 语义，不建复合 B+ 树索引。
 - `UNIQUE` 的 NULL 语义按当前实现处理：含 NULL 的复合键不参与冲突。
 - `VARCHAR(n)`/`CHAR(n)` 的 `n` 会持久化并在 INSERT/UPDATE 时按字符数校验。
+- 当前 state 版本为 v6；旧库按重建处理。
 - 列注释可内联 `COMMENT '...'`，表/列也支持 `COMMENT ON` 和 `ALTER TABLE ... COMMENT='...'`。
 - `NOT NULL` 可解析，但当前 INSERT/UPDATE 不强制执行。
 - `CHECK`、`REFERENCES` 可出现在列定义中，但解析后不建立约束；表级 `PRIMARY KEY`、`UNIQUE`、`FOREIGN KEY`、`CHECK` 不支持，可能直接解析失败。
 - `DEFAULT` 只接受字面量；表达式默认值会被忽略。
 - `ALTER TABLE ... ALTER COLUMN ... TYPE` 可解析，但当前不改变列类型。
-- `CREATE TABLE` 的类型修饰符（如 `VARCHAR(64)`、`NUMERIC(10,2)`）不校验长度或精度。
+- `VARCHAR(64)` 校验长度；`NUMERIC(10,2)` 的精度修饰符仍未作为约束执行，NUMERIC 使用 scaled int64。
 
 ### DML
 

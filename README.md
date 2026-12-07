@@ -19,7 +19,10 @@ nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式链接�
 | SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING、多 schema |
 | 事务 | 快照隔离、savepoint；提交先写 WAL 再发布 |
 | 存储 | 自有 `data.nm` 格式；页缓存、粗粒度行窗口、磁盘 B+ 树 |
-| 完整性 | 主键、UNIQUE、NOT NULL、CHECK、外键；约束随 state 提交 |
+| 完整性 | 主键、复合 UNIQUE/PRIMARY KEY（CHECK 语义）、NOT NULL、CHECK、外键；约束随 state 提交 |
+| 元数据 | 表/列 COMMENT、VARCHAR(N) 长度、全局 ENUM；state v6 自描述 |
+| JSON | JSON TABLE、PROTOTYPE 默认/校验、顶层/嵌套/数组下标路径、对象数组隐藏子表 |
+| 外部数据 | 只读 SQLite schema，简单 SELECT 下推；CSV 通过 load/import |
 | 版本 | content version 在 header；MVCC 水位与可选版本日志 |
 | 接入 | `database/sql`；独立 CLI 与本地 Web 控制台 |
 
@@ -87,3 +90,4 @@ Web 默认绑定 `127.0.0.1:8888`，模板和 assets 通过 `go:embed` 打进二
 | --- | --- | --- |
 | 2026-12-07 | 0.4 | 自有格式、粗粒度行存储、B+ 树与稀疏写路径；移除外部兼容承诺 |
 | 2026-12-07 | 0.4 | CLI/Web 合并主线；移除 Python 绑定与旧分支 |
+| 2026-12-08 | 0.4 | SQLite 只读下推、CHECKPOINT、state v6、ENUM、JSON TABLE |
