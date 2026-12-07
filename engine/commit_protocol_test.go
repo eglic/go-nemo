@@ -43,6 +43,11 @@ func rawClose(t *testing.T, db *DB) {
 	if err := db.pf.close(); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate process death: the OS would drop the lock handle.
+	if db.lock != nil {
+		_ = db.lock.release()
+		db.lock = nil
+	}
 }
 
 func queryIDs(t *testing.T, db *DB) string {

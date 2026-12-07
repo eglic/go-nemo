@@ -93,7 +93,7 @@ WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存
 | 索引表 | DML 后根失效，checkpoint 重建 B+ 树 | 写入不再全表重写，但首次索引查询/checkpoint 有 O(N) 成本 |
 | Open 成本 | 从表页扫描重建 RecordID/RowID | 大库启动是 O(rows)，后续做增量句柄加载/校验 |
 | 行窗口容量 | 解码行按 LRU 保留 | 容量过小会重复解码，过大则内存上升 |
-| 多进程 | advisory lock 为 best-effort | 本地单进程优先 |
+| 多进程 | 打开目录默认取独占进程锁；崩溃后按 PID 回收 | 不提供多进程协调；需要服务端模式 |
 | C ABI | JSON 传参/结果 | 大整数和类型映射仍需收紧 |
 
 ## 验证

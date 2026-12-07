@@ -203,6 +203,9 @@ func TestReadOnlyAndLockOptions(t *testing.T) {
 	if err := ro.Checkpoint(); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("read-only Checkpoint error = %v", err)
 	}
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	locked, err := OpenWithOptions(dir, OpenOptions{Lock: true})
 	if err != nil {
@@ -241,6 +244,9 @@ func copyDirForTest(t *testing.T, src, dst string) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
+		if e.Name() == "lock" {
+			continue
+		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if e.IsDir() {
 			if err := os.MkdirAll(to, 0o755); err != nil {
@@ -271,4 +277,25 @@ func itoa(v uint64) string {
 		v /= 10
 	}
 	return string(b[i:])
+}
+
+func TestOpenTakesExclusiveLockByDefault(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second open error = %v, want ErrLocked", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after close: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

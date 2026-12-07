@@ -33,12 +33,7 @@ func TestRecoveryAutoCheckpoint(t *testing.T) {
 	if _, err := db.exec(ctx, "INSERT INTO t VALUES (3)", nil, nil); err != nil {
 		t.Fatalf("exec: %v", err)
 	}
-	if err := db.wal.close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.pf.close(); err != nil {
-		t.Fatal(err)
-	}
+	rawClose(t, db)
 
 	// Remove master so we can prove recovery recreates/advances it.
 	masterPath := filepath.Join(dir, "master.nm")
@@ -121,12 +116,7 @@ func TestLoserWriteRolledBackBeforeCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Drop the transaction without commit/abort: emulate process death.
-	if err := db.wal.close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.pf.close(); err != nil {
-		t.Fatal(err)
-	}
+	rawClose(t, db)
 
 	recovered, err := Open(dir)
 	if err != nil {

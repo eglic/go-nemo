@@ -146,8 +146,13 @@ type DB struct {
 type OpenOptions struct {
 	// ReadOnly forbids all writes, including checkpoint and recovery replay.
 	ReadOnly bool
-	// Lock takes an OS-visible exclusive lock that is reclaimed after a crash.
+	// Lock is retained for source compatibility. Writable and read-only opens
+	// take the process lock by default; use NoLock only for tooling that owns
+	// external coordination.
 	Lock bool
+	// NoLock skips the process lock. Only callers that already coordinate
+	// access to the directory should set it.
+	NoLock bool
 	// PersistVersions writes MVCC version chains to a version log page chain
 	// and restores them on reopen. Off by default: the rewrite cost is high
 	// for write-heavy workloads and this is an opt-in capability of the
@@ -170,8 +175,11 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if dir == "" {
 		return nil, wrapError(ErrorInvalid, ErrInvalid, "database directory is empty")
 	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
 	var lock *dbLock
-	if opts.Lock {
+	if !opts.NoLock {
 		var err error
 		lock, err = acquireDBLock(dir)
 		if err != nil {
@@ -183,9 +191,6 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 			_ = lock.release()
 		}
 		return nil, err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fail(err)
 	}
 	dataPath := filepath.Join(dir, "data.nm")
 	fresh := false

@@ -42,11 +42,11 @@ go test -race ./engine ./driver
 3. 通过 `database/sql` 执行 SQL。
 4. 关闭 `*sql.DB` 释放资源；最后一个句柄关闭时触发 checkpoint。
 
-数据库目录包含 `data.nm`、`wal/` 和 checkpoint 后的 `master.nm`；不再生成 JSON sidecar。
+数据库目录包含 `data.nm`、`wal/`、进程锁文件和 checkpoint 后的 `master.nm`；不再生成 JSON sidecar。默认打开会取独占进程锁，同一目录不能被第二个进程同时打开，关闭时释放。
 
 ## 适用边界
 
-- 单进程、本地目录使用；不是多用户服务端，也不提供网络协议。
+- 单进程、本地目录使用；不是多用户服务端，也不提供网络协议。数据库目录默认加独占进程锁，多进程打开会返回 `ErrLocked`。
 - 适合中等数据量；checkpoint 只写元数据，VACUUM 才做全表压缩，大库启动仍要扫描表页。
 - autocommit、显式事务和旧快照读取都使用惰性快照；带索引表的写入增量持久化并失效索引根，查询回退哈希缓存，checkpoint 再重建 B+ 树。
 - 命令行工具在 `features/CLI` 分支开发，尚未合并；Python 包源码在 `python/nemo`，尚未发布 wheel。

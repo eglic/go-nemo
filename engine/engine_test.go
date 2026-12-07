@@ -98,6 +98,7 @@ func TestWALReplayWithoutCleanClose(t *testing.T) {
 	if _, err := writer.Exec(ctx, "INSERT INTO t VALUES (?)", []any{int64(7)}); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
+	rawClose(t, writer)
 
 	reader, err := Open(dir)
 	if err != nil {

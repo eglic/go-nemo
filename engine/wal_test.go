@@ -128,12 +128,7 @@ func TestRecoveryUndoesLoserPageWrite(t *testing.T) {
 	}
 	db.walTxn = 0
 	// Simulate a crash: no commit record, no checkpoint.
-	if err := db.wal.close(); err != nil {
-		t.Fatalf("close WAL: %v", err)
-	}
-	if err := db.pf.close(); err != nil {
-		t.Fatalf("close data file: %v", err)
-	}
+	rawClose(t, db)
 
 	recovered, err := Open(dir)
 	if err != nil {
