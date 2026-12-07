@@ -20,6 +20,9 @@ g++ -std=c++20 -I <nemo-include> tools/cpp/nemo_golden.cpp <libnemo.a> -o tools/
 
 python tools/run_bench.py
 python tools/run_readonly_bench.py
+
+# Go 侧查询路径微基准
+go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 ```
 
 可用环境变量调整规模：`NEMO_BENCH_ROWS`、`NEMO_BENCH_REPEATS`、`NEMO_READONLY_ROWS`、`NEMO_READONLY_REPEATS`、`NEMO_CPP_HELPER`。
@@ -37,7 +40,7 @@ python tools/run_readonly_bench.py
 
 ## 只读数据集基线（10,000 行）
 
-数据集由 `tools/go/nemo_golden.go bench_create` 在单个事务中生成一次，C++ 与 Go helper 随后通过 `bench_read` 打开**同一个** `data.nm`，执行：
+数据集由 `tools/go/nemo_golden.go bench_create` 在单个事务中用多值 `INSERT`（每批 100 行）生成一次，C++ 与 Go helper 随后通过 `bench_read` 打开**同一个** `data.nm`，执行：
 
 ```sql
 SELECT COUNT(*), SUM(value) FROM bench
@@ -50,16 +53,43 @@ SELECT id, name FROM bench ORDER BY id
 python tools/run_readonly_bench.py
 ```
 
-两次独立运行的中位数范围如下：
+两次独立运行的中位数范围如下（已完成下述 `fromRows` 优化）：
 
 | 阶段 | C++ (ms) | Go (ms) | Go / C++ |
 |---|---:|---:|---:|
-| 聚合查询 | 7.984 – 8.340 | 3.506 – 4.511 | 0.44x – 0.54x |
-| 全表扫描 | 2.438 – 2.627 | 4.999 – 5.515 | 1.90x – 2.26x |
+| 聚合查询 | 8.324 – 8.659 | 1.007 – 1.026 | 0.12x |
+| 全表扫描 | 2.760 – 2.985 | 2.001 – 4.001 | 0.70x – 1.45x |
 
-两次运行均校验 `rows=10000`、`sum=75007500.000000`，两侧结果一致。数据集生成本身约 `850 ms`、checkpoint 约 `670 ms`，不计入上面的查询时间。
+两次运行均校验 `rows=10000`、`sum=75007500.000000`，两侧结果一致。数据集生成本身约 `870–1005 ms`、checkpoint 约 `677–710 ms`，不计入上面的查询时间。
 
-结论：分离持久化成本后，Go 的聚合实现更快，但全表扫描约慢 2x。这说明 100 行基线里的巨大差异确实来自提交路径，而不是通用查询执行；后续优化应优先定位扫描路径，而不是急着引入 SIMD。
+结论：分离持久化成本并消除逐行深拷贝后，Go 聚合约快 8x；扫描在几次运行中与 C++ 接近（0.70x–1.45x，波动较大）。100 行基线里的巨大差异确实来自提交路径，而不是通用查询执行。
+
+## Go 扫描路径 profiling 与优化
+
+`go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k'` 使用固定 10,000 行数据集，Setup 在计时前完成。
+
+优化前：
+
+```text
+BenchmarkScan10k-18     8307297 ns/op
+BenchmarkAggregate10k-18 5285281 ns/op
+```
+
+CPU profile 中查询相关热点是 `evalProjection`、`sortResultSet`、`getU16`；`alloc_space` 中 `fromRows`、`cloneRow`、`columnNames` 占主要分配。根因是 `fromRows` 为每个可见行都做一次 `cloneRow`，并重复分配列名切片与作用域 map，而这些数据在查询执行中是只读的。
+
+优化内容（`engine/execx.go`）：
+
+- `fromRows` 与 `tableRowsForJoin` 共享每表一份 `names` 和 `scopes`；
+- 不再逐行 `cloneRow`，直接共享存储层 row slice；joins / projection 仍在需要时拷贝，语义不变。
+
+优化后：
+
+```text
+BenchmarkScan10k-18     3504072 – 4269783 ns/op   (~1.9x – 2.4x faster)
+BenchmarkAggregate10k-18 1114851 – 1732673 ns/op   (~3.0x – 4.7x faster)
+```
+
+这说明当前查询瓶颈是对象分配与重复拷贝，不是数值计算。因此仍然**不启用 SIMD**。
 
 ## Go 1.27 实验性 `simd` 评估
 
@@ -82,5 +112,5 @@ scalar_ms=0.000 simd_manual_reduce_ms=27.813
 ## 后续性能工作
 
 1. ~~建立更大只读数据集的聚合/扫描基线，分离 INSERT 持久化成本。~~ 已完成（10,000 行）。
-2. 为引擎增加真正的多值 `INSERT` / 批量写入路径；当前只在基准 helper 中用单事务生成数据集。
-3. 使用 `pprof`/perf 定位 Go 扫描路径约 2.2x 差距的热点，再决定是否引入 SIMD。
+2. ~~为引擎增加多值 `INSERT` / 批量写入路径。~~ 已完成：引擎支持多值 `VALUES`，批量导入应放在单事务中避免每批 Flush；后续可考虑显式 `BulkInsert` API 隐藏该约束。
+3. ~~使用 `pprof` 定位扫描路径热点。~~ 已完成并消除逐行深拷贝；若后续出现新的数值热点，再评估 SIMD。

@@ -98,6 +98,7 @@ python tools/run_python_tests.py
 python tools/run_diff_tests.py        # 需先构建 tools/cpp/nemo_golden.exe
 python tools/run_bench.py             # 逐语句 INSERT/CHECKPOINT 基线
 python tools/run_readonly_bench.py    # 同一只读数据集的扫描/聚合基线
+go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 ```
 
 ## 目录结构
@@ -116,14 +117,16 @@ docs/       架构与兼容性边界
 
 已完成：
 
-- 差分矩阵扩展到 31 个用例，其中 11 个 C++ 已知宽松/错误行为显式标记为 `KNOWN`。
+- 差分矩阵扩展到 32 个用例，其中 12 个 C++ 已知宽松/错误行为显式标记为 `KNOWN`。
 - 用 10,000 行只读数据集建立聚合/扫描基线，持久化成本已从查询计时中分离。
+- 验证并启用引擎级多值 `VALUES` 批量路径；基准数据集在单事务中分块写入。
 - 修复 Go 侧 `LIKE` 通配符未锚定的问题，并补充回归测试。
+- 通过 `pprof` 定位并消除 `fromRows` 的逐行深拷贝：微基准扫描快约 1.9–2.4x，聚合快约 3–4.7x。
 
 后续：
 
-1. 为引擎增加真正的多值 `INSERT` / 批量写入路径；当前只在基准 helper 中用单事务生成数据集。
-2. 如 profiling 显示数值热点，再评估 `archsimd` 或专用内核。
+1. 如后续 profiling 显示数值热点，再评估 `archsimd` 或专用内核。
+2. 如需进一步优化批量导入，可增加显式 `BulkInsert` API 以隐藏单事务约束。
 3. 多进程 advisory lock 保持与 C++ 一致的 best-effort 语义，不在此兼容工程中改为强约束。
 
 ## 归属

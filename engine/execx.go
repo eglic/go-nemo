@@ -894,9 +894,10 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
 		if err != nil {
 			return nil, err
 		}
+		names := rs.Columns
+		scopes := map[string]int{}
 		for _, r := range rs.Rows {
-			names := append([]string(nil), rs.Columns...)
-			rows = append(rows, &rowCtx{values: r, names: names, scopes: map[string]int{}})
+			rows = append(rows, &rowCtx{values: r, names: names, scopes: scopes})
 		}
 	} else {
 		t := d.tables[first.Name]
@@ -911,19 +912,21 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
 			}
 			return nil, fmt.Errorf("table %q does not exist", first.Name)
 		}
+		alias := first.Alias
+		if alias == "" {
+			alias = first.Name
+		}
+		names := columnNames(t.Cols)
+		scopes := map[string]int{alias: 0, first.Name: 0}
 		t.mu.RLock()
 		for i, row := range t.Rows {
 			if !rowVisibleForTx(first.Name, t.Flags, i, tx) {
 				continue
 			}
-			alias := first.Alias
-			if alias == "" {
-				alias = first.Name
-			}
-			rows = append(rows, &rowCtx{
-				values: cloneRow(row), names: columnNames(t.Cols),
-				scopes: map[string]int{alias: 0, first.Name: 0},
-			})
+			// The execution layer treats row values as read-only: projection
+			// creates new Rows and join helpers copy before extending. Sharing
+			// the stored slice avoids one deep clone per scanned row.
+			rows = append(rows, &rowCtx{values: row, names: names, scopes: scopes})
 		}
 		t.mu.RUnlock()
 	}
@@ -944,8 +947,10 @@ func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) ([]*rowCtx, error)
 			return nil, err
 		}
 		out := []*rowCtx{}
+		names := rs.Columns
+		scopes := map[string]int{}
 		for _, r := range rs.Rows {
-			out = append(out, &rowCtx{values: r, names: append([]string(nil), rs.Columns...), scopes: map[string]int{}})
+			out = append(out, &rowCtx{values: r, names: names, scopes: scopes})
 		}
 		return out, nil
 	}
@@ -958,14 +963,15 @@ func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) ([]*rowCtx, error)
 	if alias == "" {
 		alias = ref.Name
 	}
+	names := columnNames(t.Cols)
+	scopes := map[string]int{alias: 0, ref.Name: 0}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	for i, row := range t.Rows {
 		if !rowVisibleForTx(ref.Name, t.Flags, i, tx) {
 			continue
 		}
-		out = append(out, &rowCtx{values: cloneRow(row), names: columnNames(t.Cols),
-			scopes: map[string]int{alias: 0, ref.Name: 0}})
+		out = append(out, &rowCtx{values: row, names: names, scopes: scopes})
 	}
 	return out, nil
 }

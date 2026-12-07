@@ -31,7 +31,7 @@
 - C++ 生成的 golden `.nm` 由 Go `engine.Open` 读取，`SELECT id, name FROM golden ORDER BY id` 返回 `1|alpha`、`2|beta`
 - Go 生成的 `.nm` 由 `tools/cpp/nemo_golden.exe` 读取，返回相同的两行
 - C++ crash + Go 恢复、Go crash + C++ 恢复均撤销 loser 行并保留 committed golden 行
-- `python tools/run_diff_tests.py`：31 个 SQL/错误类型用例通过，11 个 C++ 已知宽松/错误行为显式标记为 `KNOWN`
+- `python tools/run_diff_tests.py`：32 个 SQL/错误类型用例通过，12 个 C++ 已知宽松/错误行为显式标记为 `KNOWN`
 - 本地性能基线由 `python tools/run_bench.py` 与 `python tools/run_readonly_bench.py` 生成，详见 `docs/performance.md`
 - 损坏 WAL 段头与损坏 WAL 记录会在 `Open` 时显式报错，不会把数据库误判为可用
 
@@ -50,7 +50,7 @@
 ## 差分测试计划
 
 1. ~~建立 golden 数据库目录（含 `data.nm`、WAL、`master.nm`），验证双向读取。~~ 已完成。
-2. ~~固定 SQL 与参数集合，分别由 C++ 引擎和 nss-nemo 执行，比较结果与错误类型。~~ 已完成 31 用例。
+2. ~~固定 SQL 与参数集合，分别由 C++ 引擎和 nss-nemo 执行，比较结果与错误类型。~~ 已完成 32 用例。
 3. ~~在事务提交前后强制终止进程，验证重启后可见行集合与 WAL 回放结果。~~ 已完成双向 crash 场景。
 4. 多连接、多表读写混合压测，要求 `go test -race` 通过。
 5. 在本机重跑 C++ 基准，逐项设定 Go 实现的接受阈值。

@@ -81,6 +81,11 @@ CASES = [
     ("like_middle", BASE_SETUP, "SELECT name FROM t WHERE name LIKE '%e%' ORDER BY name"),
     ("like_single", BASE_SETUP, "SELECT name FROM t WHERE name LIKE 'a_pha'"),
     (
+        "multi_row_insert",
+        ["CREATE TABLE m (id INTEGER, name TEXT)", "INSERT INTO m VALUES (1, 'a'), (2, 'b')"],
+        "SELECT id, name FROM m ORDER BY id",
+    ),
+    (
         "value_type_mismatch",
         BASE_SETUP,
         "INSERT INTO t VALUES ('x', 'n', 1.0, true)",
@@ -119,6 +124,7 @@ KNOWN_DIVERGENCES = {
     "duplicate_table": "C++ accepts a duplicate CREATE TABLE as a no-op",
     "where_unknown_column": "C++ silently returns no rows for an unknown WHERE column",
     "delete_missing_table": "C++ accepts DELETE FROM a missing table as a no-op",
+    "multi_row_insert": "C++ multi-row VALUES only inserts the first row",
 }
 
 

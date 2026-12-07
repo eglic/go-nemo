@@ -108,6 +108,35 @@ func TestUpsertReturning(t *testing.T) {
 	}
 }
 
+func TestMultiRowInsert(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+
+	mustExec(t, db, "CREATE TABLE m (id INTEGER, name TEXT)")
+	rs := mustQuery(t, db, "INSERT INTO m VALUES (1, 'a'), (2, 'b'), (3, 'c') RETURNING id, name")
+	if len(rs.Rows) != 3 {
+		t.Fatalf("multi-row RETURNING returned %d rows, want 3", len(rs.Rows))
+	}
+	for i, want := range []string{"a", "b", "c"} {
+		if rs.Rows[i][0].I != int64(i+1) || rs.Rows[i][1].S != want {
+			t.Fatalf("RETURNING row %d = %+v, want %d/%s", i, rs.Rows[i], i+1, want)
+		}
+	}
+
+	rs = mustQuery(t, db, "SELECT id, name FROM m ORDER BY id")
+	if len(rs.Rows) != 3 {
+		t.Fatalf("persisted rows = %d, want 3", len(rs.Rows))
+	}
+	for i, want := range []string{"a", "b", "c"} {
+		if rs.Rows[i][1].S != want {
+			t.Fatalf("row %d name = %q, want %q", i, rs.Rows[i][1].S, want)
+		}
+	}
+}
+
 func TestLikeAnchoredWildcards(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "db"))
 	if err != nil {

@@ -3,7 +3,7 @@
 // Usage:
 //   go run ./tools/go create <dir>            create data.nm/WAL/master.nm with Go
 //   go run ./tools/go bench  <dir> <rows>     run fixed insert/checkpoint/query workload
-//   go run ./tools/go bench_create <dir> <rows> create a read-only dataset in one Tx
+//   go run ./tools/go bench_create <dir> <rows> create a read-only dataset in one Tx with multi-row INSERTs
 //   go run ./tools/go bench_read <dir>        time aggregate and scan on an existing dataset
 //   go run ./tools/go read   <dir>            print golden rows from either engine
 //   go run ./tools/go sql    <dir> <sql>      execute SQL, print rows/OK/ERROR
@@ -145,14 +145,29 @@ func main() {
 			fmt.Printf("ERROR bench_create: %v\n", err)
 			os.Exit(0)
 		}
+		// Use the engine's multi-row VALUES path inside a single transaction.
+		// Autocommit would Flush after every chunk and turn bulk load into
+		// repeated rewrites of the growing table.
 		tx, err := db.Begin()
 		if err != nil {
 			fmt.Printf("ERROR bench_create: %v\n", err)
 			os.Exit(0)
 		}
-		for i := 1; i <= rows; i++ {
-			sql := fmt.Sprintf("INSERT INTO bench VALUES (%d, 'row_%d', %.6f)", i, i, float64(i)*1.5)
-			if _, err := tx.Exec(ctx, sql, nil); err != nil {
+		const batchSize = 100
+		for start := 1; start <= rows; start += batchSize {
+			end := start + batchSize - 1
+			if end > rows {
+				end = rows
+			}
+			var b strings.Builder
+			b.WriteString("INSERT INTO bench VALUES ")
+			for i := start; i <= end; i++ {
+				if i > start {
+					b.WriteString(", ")
+				}
+				fmt.Fprintf(&b, "(%d, 'row_%d', %.6f)", i, i, float64(i)*1.5)
+			}
+			if _, err := tx.Exec(ctx, b.String(), nil); err != nil {
 				fmt.Printf("ERROR bench_create: %v\n", err)
 				os.Exit(0)
 			}
