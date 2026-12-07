@@ -230,7 +230,17 @@ type PagedFile struct {
 	// They are rebuilt from disk on open and persisted on every flush.
 	freePages []uint64
 	freeSet   map[uint64]bool
+	// cache is a write-through LRU of sealed page images. It removes redundant
+	// ReadAt + CRC work but deliberately does not change the engine's memory
+	// model: Table.Rows is still fully resident.
+	cache *pageCache
 }
+
+// CacheStats reports the read-through cache counters.
+func (pf *PagedFile) CacheStats() pageCacheStats { return pf.cache.snapshot() }
+
+// ResetCacheStats clears the cache counters, used to measure an operation.
+func (pf *PagedFile) ResetCacheStats() { pf.cache.resetStats() }
 
 func (pf *PagedFile) setWALHook(h pageWriteHook) { pf.walHook = h }
 
@@ -239,7 +249,7 @@ func createPagedFile(path string) (*PagedFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	pf := &PagedFile{path: path, file: f, header: newDatabaseHeader(), freeSet: make(map[uint64]bool)}
+	pf := &PagedFile{path: path, file: f, header: newDatabaseHeader(), freeSet: make(map[uint64]bool), cache: newPageCache(0)}
 	page0 := make(Page, pageSize)
 	pf.header.Checksum = 0
 	pf.header.serialize(page0)
@@ -264,7 +274,7 @@ func openPagedFile(path string) (*PagedFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	pf := &PagedFile{path: path, file: f, freeSet: make(map[uint64]bool)}
+	pf := &PagedFile{path: path, file: f, freeSet: make(map[uint64]bool), cache: newPageCache(0)}
 	page0, err := pf.readPage(0)
 	if err != nil {
 		_ = f.Close()
@@ -287,21 +297,35 @@ func openPagedFile(path string) (*PagedFile, error) {
 }
 
 func (pf *PagedFile) readPage(id uint64) (Page, error) {
+	// Page 0 has its own checksum domain (128-byte DatabaseHeader), so it is
+	// intentionally kept out of the cache.
+	if id != 0 {
+		if p, ok := pf.cache.get(id); ok {
+			return p, nil
+		}
+	}
 	p := make(Page, pageSize)
 	if _, err := pf.file.ReadAt(p, int64(id)*pageSize); err != nil {
 		return nil, err
 	}
+	pf.cache.mu.Lock()
+	pf.cache.stats.ReadAt++
+	pf.cache.mu.Unlock()
 	if id != 0 {
 		h := p.header()
 		stored := h.Checksum
 		h.Checksum = 0
 		p.setHeader(h)
 		actual := calculateChecksum(p)
+		pf.cache.mu.Lock()
+		pf.cache.stats.CRC++
+		pf.cache.mu.Unlock()
 		if stored != actual {
 			return nil, fmt.Errorf("page %d checksum mismatch", id)
 		}
 		h.Checksum = stored
 		p.setHeader(h)
+		pf.cache.put(id, p)
 	}
 	return p, nil
 }
@@ -309,12 +333,20 @@ func (pf *PagedFile) readPage(id uint64) (Page, error) {
 // pageBeforeImage mirrors DiskManager::write_page_impl: read the current on-disk
 // page, or synthesize the invalid empty page C++ uses when extending the file.
 func (pf *PagedFile) pageBeforeImage(id uint64) (Page, error) {
+	if id != 0 {
+		if p, ok := pf.cache.peek(id); ok {
+			return p, nil
+		}
+	}
 	p := make(Page, pageSize)
 	off := int64(id) * pageSize
 	n, err := pf.file.ReadAt(p, off)
 	if err != nil && err != io.EOF {
 		return nil, err
 	}
+	pf.cache.mu.Lock()
+	pf.cache.stats.ReadAt++
+	pf.cache.mu.Unlock()
 	if n == pageSize {
 		return p, nil
 	}
@@ -353,6 +385,14 @@ func (pf *PagedFile) writePage(id uint64, p Page) error {
 		p.seal()
 	}
 	_, err := pf.file.WriteAt(p, int64(id)*pageSize)
+	if err == nil {
+		pf.cache.mu.Lock()
+		pf.cache.stats.WriteAt++
+		pf.cache.mu.Unlock()
+		if id != 0 {
+			pf.cache.put(id, p)
+		}
+	}
 	return err
 }
 
@@ -402,6 +442,14 @@ func pageImageEqual(a, b Page) bool {
 // the page LSN and checksum into the after image.
 func (pf *PagedFile) writeRecoveryPage(id uint64, p Page) error {
 	_, err := pf.file.WriteAt(p, int64(id)*pageSize)
+	if err == nil {
+		pf.cache.mu.Lock()
+		pf.cache.stats.WriteAt++
+		pf.cache.mu.Unlock()
+		if id != 0 {
+			pf.cache.put(id, p)
+		}
+	}
 	return err
 }
 

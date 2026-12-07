@@ -105,6 +105,9 @@ func (pf *PagedFile) pushFree(id uint64) {
 	}
 	pf.freeSet[id] = true
 	pf.freePages = append(pf.freePages, id)
+	// The page is still on disk until reuse overwrites it, but no reader
+	// should observe the old chain through the cache after it is freed.
+	pf.cache.drop(id)
 }
 
 // releasePage returns a page to the free set. Metadata pages and page 0 are
