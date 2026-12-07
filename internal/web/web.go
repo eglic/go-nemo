@@ -1,0 +1,627 @@
+// SPDX-License-Identifier: MIT
+
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"git.ziima.cn/eglic/nss-nemo/engine"
+)
+
+type Config struct {
+	DB       *engine.DB
+	Dir      string
+	Bind     string
+	Port     int
+	Prefix   string
+	ReadOnly bool
+	Dev      string
+	Stdout   func(string, ...any)
+}
+
+type Server struct {
+	cfg       Config
+	webDir    string
+	templates *template.Template
+	history   *History
+	http      *http.Server
+	shutdown  sync.Once
+}
+
+type schemaView struct {
+	Name     string
+	External bool
+	Tables   []tableSummary
+}
+
+type tableSummary struct {
+	Name     string
+	FullName string
+	Columns  []engine.ColumnInfo
+	External bool
+}
+
+type tableView struct {
+	tableSummary
+	Rows             [][]string
+	Total            int
+	Offset           int
+	Prev             int
+	Next             int
+	HasPrev, HasNext bool
+}
+
+type queryResult struct {
+	Columns  []string
+	Rows     [][]string
+	Affected int64
+}
+
+type folderView struct {
+	Name, Ext, Size, ModTime string
+	Dir                      bool
+}
+
+type pageData struct {
+	Title, Prefix, Active, DBPath, Version string
+	ContentVersion                         uint64
+	Schemas                                []schemaView
+	TableCount                             int
+	Schema                                 *schemaView
+	Table                                  *tableView
+	QuerySQL, QuerySchema, QueryError      string
+	Result                                 *queryResult
+	History                                []HistoryEntry
+	EventLimits                            []int
+	EventLimit                             int
+	Events                                 []string
+	ErrorLogPath                           string
+	Folder                                 []folderView
+	ReadOnly                               bool
+	Message                                string
+}
+
+func New(cfg Config) (*Server, error) {
+	prefix, err := normalizePrefix(cfg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Prefix = prefix
+	webDir, err := resolveWebDir(cfg.Dev)
+	if err != nil {
+		return nil, err
+	}
+	tmpl, err := loadTemplates(webDir)
+	if err != nil {
+		return nil, err
+	}
+	h, err := newHistory(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, webDir: webDir, templates: tmpl, history: h}
+	s.http = &http.Server{
+		Addr:              net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)),
+		Handler:           s.routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	return s, nil
+}
+
+func (s *Server) URL() string {
+	host := s.cfg.Bind
+	if host == "0.0.0.0" || host == "::" || host == "" {
+		host = "127.0.0.1"
+	}
+	return fmt.Sprintf("http://%s:%d%s", host, s.cfg.Port, s.cfg.Prefix)
+}
+
+func (s *Server) Serve(ctx context.Context) error {
+	ln, err := net.Listen("tcp", s.http.Addr)
+	if err != nil {
+		return err
+	}
+	go func() {
+		<-ctx.Done()
+		_ = s.http.Shutdown(context.Background())
+	}()
+	err = s.http.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/query", s.handleQuery)
+	mux.HandleFunc("/events", s.handleEvents)
+	mux.HandleFunc("/folder", s.handleFolder)
+	mux.HandleFunc("/db/", s.handleDB)
+	mux.HandleFunc("/api/query", s.handleAPIQuery)
+	mux.HandleFunc("/api/history/pin", s.handleHistoryPin)
+	mux.HandleFunc("/api/history/delete", s.handleHistoryDelete)
+	mux.HandleFunc("/api/shutdown", s.handleShutdown)
+	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(s.webDir, "assets")))))
+	if s.cfg.Prefix == "" {
+		return mux
+	}
+	return http.StripPrefix(s.cfg.Prefix, mux)
+}
+
+func (s *Server) pageData(title, active string) pageData {
+	return pageData{
+		Title: title, Prefix: s.cfg.Prefix, Active: active,
+		DBPath: s.cfg.Dir, Version: engine.EngineVersion(),
+		ContentVersion: s.cfg.DB.ContentVersion(), ReadOnly: s.cfg.ReadOnly,
+	}
+}
+
+func (s *Server) schemas() ([]schemaView, int, error) {
+	cat, err := s.cfg.DB.Catalog(context.Background())
+	if err != nil {
+		return nil, 0, err
+	}
+	external := make(map[string]bool, len(cat.ExternalSchemas))
+	for _, name := range cat.ExternalSchemas {
+		external[name] = true
+	}
+	byName := make(map[string]*schemaView, len(cat.Schemas))
+	for _, name := range cat.Schemas {
+		byName[name] = &schemaView{Name: name, External: external[name]}
+	}
+	for _, t := range cat.Tables {
+		schema := "main"
+		if i := strings.IndexByte(t.Name, '.'); i > 0 {
+			schema = t.Name[:i]
+		}
+		v := byName[schema]
+		if v == nil {
+			v = &schemaView{Name: schema}
+			byName[schema] = v
+		}
+		base := t.Name
+		if i := strings.IndexByte(base, '.'); i > 0 {
+			base = base[i+1:]
+		}
+		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: t.Name, Columns: t.Columns, External: t.External})
+	}
+	out := make([]schemaView, 0, len(byName))
+	for _, v := range byName {
+		out = append(out, *v)
+	}
+	for i := range out {
+		sortSchemas(&out[i])
+	}
+	sortSchemaList(out)
+	return out, len(cat.Tables), nil
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	schemas, tableCount, err := s.schemas()
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
+	data := s.pageData("首页", "home")
+	data.Schemas = schemas
+	data.TableCount = tableCount
+	s.render(w, r, "index", data)
+}
+
+func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/db/")
+	parts := strings.Split(rest, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		s.renderError(w, r, http.StatusNotFound, "缺少 schema")
+		return
+	}
+	schemas, _, err := s.schemas()
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
+	schemaName := parts[0]
+	var schema *schemaView
+	for i := range schemas {
+		if schemas[i].Name == schemaName {
+			schema = &schemas[i]
+			break
+		}
+	}
+	if schema == nil {
+		s.renderError(w, r, http.StatusNotFound, "schema 不存在: "+schemaName)
+		return
+	}
+	if len(parts) == 1 {
+		data := s.pageData("模式 "+schemaName, "")
+		data.Schemas = schemas
+		data.Schema = schema
+		s.render(w, r, "schema", data)
+		return
+	}
+	tableName := parts[1]
+	lookupName := tableName
+	if schemaName != "main" {
+		lookupName = schemaName + "." + tableName
+	}
+	var summary *tableSummary
+	for i := range schema.Tables {
+		if schema.Tables[i].FullName == lookupName {
+			summary = &schema.Tables[i]
+			break
+		}
+	}
+	if summary == nil {
+		s.renderError(w, r, http.StatusNotFound, "表不存在: "+lookupName)
+		return
+	}
+	sc, err := s.cfg.DB.Scan(context.Background(), lookupName)
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer sc.Close()
+	var rows [][]string
+	for {
+		row, err := sc.Next()
+		if err != nil {
+			break
+		}
+		cells := make([]string, len(row))
+		for i, v := range row {
+			if v.IsNull() {
+				cells[i] = "NULL"
+			} else {
+				cells[i] = v.String()
+			}
+		}
+		rows = append(rows, cells)
+	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	const pageSize = 100
+	total := len(rows)
+	if offset > total {
+		offset = total
+	}
+	end := offset + pageSize
+	if end > total {
+		end = total
+	}
+	tv := &tableView{tableSummary: *summary, Total: total, Offset: offset}
+	tv.Rows = rows[offset:end]
+	tv.HasPrev = offset > 0
+	tv.Prev = offset - pageSize
+	if tv.Prev < 0 {
+		tv.Prev = 0
+	}
+	if end < total {
+		tv.HasNext = true
+		tv.Next = end
+	}
+	data := s.pageData(lookupName, "")
+	data.Schemas = schemas
+	data.Schema = schema
+	data.Table = tv
+	s.render(w, r, "table", data)
+}
+
+func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
+	data := s.pageData("查询", "query")
+	schemas, _, err := s.schemas()
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
+	data.Schemas = schemas
+	data.QuerySchema = "main"
+	if len(schemas) > 0 {
+		data.QuerySchema = schemas[0].Name
+	}
+	if r.Method == http.MethodGet {
+		data.QuerySQL = r.URL.Query().Get("sql")
+	}
+	if r.Method == http.MethodPost {
+		_ = r.ParseForm()
+		data.QuerySQL = strings.TrimSpace(r.FormValue("sql"))
+		if v := r.FormValue("schema"); v != "" {
+			data.QuerySchema = v
+		}
+		if data.QuerySQL != "" {
+			res, err := s.execute(data.QuerySQL, data.QuerySchema)
+			if err != nil {
+				data.QueryError = err.Error()
+			} else {
+				data.Result = res
+			}
+		}
+	}
+	data.History = s.history.List()
+	s.render(w, r, "query", data)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	switch limit {
+	case 20, 50, 100, 200:
+	default:
+		limit = 50
+	}
+	data := s.pageData("日志", "events")
+	data.EventLimits = []int{20, 50, 100, 200}
+	data.EventLimit = limit
+	data.ErrorLogPath = filepath.Join(s.cfg.Dir, "error.log")
+	data.Events = tailLines(data.ErrorLogPath, limit)
+	s.render(w, r, "events", data)
+}
+
+func (s *Server) handleFolder(w http.ResponseWriter, r *http.Request) {
+	entries, err := os.ReadDir(s.cfg.Dir)
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
+	data := s.pageData("文件", "folder")
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		item := folderView{Name: e.Name(), Dir: e.IsDir(), ModTime: info.ModTime().Format("2006-01-02 15:04")}
+		if !e.IsDir() {
+			item.Ext = filepath.Ext(e.Name())
+			item.Size = humanSize(info.Size())
+		} else {
+			item.Size = "-"
+		}
+		data.Folder = append(data.Folder, item)
+	}
+	s.render(w, r, "folder", data)
+}
+
+func (s *Server) handleAPIQuery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+		return
+	}
+	var req struct {
+		SQL    string `json:"sql"`
+		Schema string `json:"schema"`
+	}
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+	} else {
+		_ = r.ParseForm()
+		req.SQL, req.Schema = r.FormValue("sql"), r.FormValue("schema")
+	}
+	if req.Schema == "" {
+		req.Schema = "main"
+	}
+	res, err := s.execute(req.SQL, req.Schema)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "columns": res.Columns, "rows": res.Rows, "affected": res.Affected})
+}
+
+func (s *Server) handleHistoryPin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	_ = r.ParseForm()
+	top := r.FormValue("top") == "1"
+	if err := s.history.Pin(r.FormValue("id"), top); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, s.cfg.Prefix+"/query", http.StatusSeeOther)
+}
+
+func (s *Server) handleHistoryDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		return
+	}
+	_ = r.ParseForm()
+	if err := s.history.Delete(r.FormValue("id")); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, s.cfg.Prefix+"/query", http.StatusSeeOther)
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.shutdown.Do(func() {
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			_ = s.http.Shutdown(context.Background())
+		}()
+	})
+}
+
+func (s *Server) execute(sqlText, schema string) (*queryResult, error) {
+	sqlText = strings.TrimSpace(sqlText)
+	if sqlText == "" {
+		return nil, errors.New("SQL 不能为空")
+	}
+	if s.cfg.ReadOnly && !isReadOnlySQL(sqlText) {
+		return nil, errors.New("只读模式不允许写操作")
+	}
+	if isQuerySQL(sqlText) {
+		rs, err := s.cfg.DB.Query(context.Background(), sqlText, nil)
+		if err != nil {
+			return nil, err
+		}
+		out := &queryResult{Columns: rs.Columns}
+		for _, row := range rs.Rows {
+			cells := make([]string, len(row))
+			for i, v := range row {
+				if v.IsNull() {
+					cells[i] = "NULL"
+				} else {
+					cells[i] = v.String()
+				}
+			}
+			out.Rows = append(out.Rows, cells)
+		}
+		_ = s.history.Record(sqlText, schema)
+		return out, nil
+	}
+	res, err := s.cfg.DB.Exec(context.Background(), sqlText, nil)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.history.Record(sqlText, schema)
+	return &queryResult{Affected: res.RowsAffected}, nil
+}
+
+func isQuerySQL(s string) bool {
+	q := strings.ToUpper(strings.TrimSpace(s))
+	return strings.HasPrefix(q, "SELECT") || strings.HasPrefix(q, "WITH") || strings.HasPrefix(q, "EXPLAIN") || strings.Contains(q, " RETURNING")
+}
+
+func isReadOnlySQL(s string) bool {
+	q := strings.ToUpper(strings.TrimSpace(s))
+	return strings.HasPrefix(q, "SELECT") || strings.HasPrefix(q, "WITH") || strings.HasPrefix(q, "EXPLAIN")
+}
+
+func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data pageData) {
+	var buf bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&buf, name, data); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) renderError(w http.ResponseWriter, r *http.Request, code int, msg string) {
+	data := s.pageData("错误", "")
+	data.Message = msg
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	_ = s.templates.ExecuteTemplate(w, "error", data)
+}
+
+func loadTemplates(dir string) (*template.Template, error) {
+	files := []string{"head.html", "foot.html", "menu.html", "error.html", "index.html", "schema.html", "table.html", "query.html", "events.html", "folder.html"}
+	paths := make([]string, 0, len(files))
+	for _, name := range files {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	t, err := template.New("").ParseFiles(paths...)
+	if err != nil {
+		return nil, fmt.Errorf("load templates: %w", err)
+	}
+	return t, nil
+}
+
+func resolveWebDir(dev string) (string, error) {
+	if dev != "" {
+		if _, err := os.Stat(filepath.Join(dev, "head.html")); err != nil {
+			return "", fmt.Errorf("web dev dir %s: %w", dev, err)
+		}
+		return dev, nil
+	}
+	candidates := []string{"web"}
+	if exe, err := os.Executable(); err == nil {
+		d := filepath.Dir(exe)
+		candidates = append(candidates, filepath.Join(d, "web"), filepath.Join(d, "..", "web"))
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(filepath.Join(c, "head.html")); err == nil {
+			return c, nil
+		}
+	}
+	return "", errors.New("web directory not found; use --dev or run from the repository root")
+}
+
+func normalizePrefix(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" || p == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	p = strings.TrimRight(p, "/")
+	if strings.Contains(p, "//") || strings.Contains(p, "..") {
+		return "", fmt.Errorf("invalid prefix %q", p)
+	}
+	return p, nil
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func humanSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for n/div >= unit && exp < 3 {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func tailLines(path string, limit int) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	const maxRead = 1 << 20
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	start := info.Size() - maxRead
+	if start < 0 {
+		start = 0
+	}
+	_, _ = f.Seek(start, 0)
+	buf := make([]byte, maxRead)
+	n, _ := f.Read(buf)
+	lines := strings.Split(strings.TrimRight(string(buf[:n]), "\n"), "\n")
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+	return lines
+}

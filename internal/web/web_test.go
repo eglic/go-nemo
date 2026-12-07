@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT
+
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"git.ziima.cn/eglic/nss-nemo/engine"
+)
+
+func testServer(t *testing.T) (*Server, func()) {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (1, 'a'), (2, 'b')", nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	return srv, func() { _ = db.Close() }
+}
+
+func TestPagesAndAPIQuery(t *testing.T) {
+	srv, done := testServer(t)
+	defer done()
+	h := srv.routes()
+	for _, path := range []string{"/", "/db/main", "/db/main/t", "/query", "/events", "/folder"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT * FROM t ORDER BY id","schema":"main"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("api query = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		OK      bool       `json:"ok"`
+		Columns []string   `json:"columns"`
+		Rows    [][]string `json:"rows"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || len(got.Rows) != 2 || got.Columns[0] != "id" {
+		t.Fatalf("api result = %+v", got)
+	}
+}
+
+func TestHistoryOrderingPinDelete(t *testing.T) {
+	h, err := newHistory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Record("SELECT 2", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Record("SELECT 1", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Record("SELECT 1", "main"); err != nil {
+		t.Fatal(err)
+	}
+	list := h.List()
+	if len(list) != 2 || list[0].SQL != "SELECT 1" || list[0].N != 2 {
+		t.Fatalf("ordering = %+v", list)
+	}
+	id := list[0].ID
+	if err := h.Pin(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Delete(id); err == nil {
+		t.Fatal("deleted pinned entry")
+	}
+	if err := h.Pin(id, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.List()) != 1 {
+		t.Fatalf("delete result = %+v", h.List())
+	}
+}
+
+func TestHistoryCDATAAndPersist(t *testing.T) {
+	dir := t.TempDir()
+	h, err := newHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := "SELECT ']]>' AS marker"
+	if err := h.Record(sql, "main"); err != nil {
+		t.Fatal(err)
+	}
+	re, err := newHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := re.List(); len(got) != 1 || got[0].SQL != sql {
+		t.Fatalf("persisted history = %+v", got)
+	}
+}
+
+func TestPrefixNormalization(t *testing.T) {
+	p, err := normalizePrefix("nss/")
+	if err != nil || p != "/nss" {
+		t.Fatalf("prefix = %q, %v", p, err)
+	}
+}
