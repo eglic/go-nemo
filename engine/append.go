@@ -441,3 +441,17 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		AutoSeqName: shared.AutoSeqName,
 	}, nil
 }
+
+// sparseMutationViewFor creates the implicit transaction and sparse view used
+// by unindexed autocommit UPDATE/DELETE and their RETURNING variants.
+func (d *DB) sparseMutationViewFor(table string, tx **Tx) (*Table, error) {
+	shared, err := d.table(table)
+	if err != nil {
+		return nil, err
+	}
+	id := d.allocTxID()
+	ts := loadCommitTS(d)
+	d.active.add(id, ts)
+	*tx = newTx(d, id, true, ts)
+	return d.sparseMutableView(*tx, shared), nil
+}

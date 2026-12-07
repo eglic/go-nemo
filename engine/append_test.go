@@ -166,3 +166,51 @@ func TestSparseUpdateDelete(t *testing.T) {
 		t.Fatalf("bulk update = %q", got)
 	}
 }
+
+func TestSparseReturning(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE r (id INTEGER, v TEXT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO r VALUES (?, ?)", []any{int64(i), fmt.Sprintf("v%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := db.Query(ctx, "UPDATE r SET v = 'updated' WHERE id = 5 RETURNING id, v", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "5" || rs.Rows[0][1].String() != "updated" {
+		t.Fatalf("UPDATE RETURNING = %+v", rs.Rows)
+	}
+	rs, err = db.Query(ctx, "DELETE FROM r WHERE id = 6 RETURNING id, v", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "6" || rs.Rows[0][1].String() != "v6" {
+		t.Fatalf("DELETE RETURNING = %+v", rs.Rows)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	re, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re.Close()
+	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM r"); got != "9" {
+		t.Fatalf("count after reopen = %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT v FROM r WHERE id = 5"); got != "updated" {
+		t.Fatalf("updated row after reopen = %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM r WHERE id = 6"); got != "0" {
+		t.Fatalf("deleted row after reopen = %q", got)
+	}
+}

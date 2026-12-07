@@ -943,15 +943,10 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 	var t *Table
 	var err error
 	if tx == nil && d.canSparseMutate(s.Table) {
-		shared, terr := d.table(s.Table)
-		if terr != nil {
-			return Result{}, terr
+		t, err = d.sparseMutationViewFor(s.Table, &tx)
+		if err != nil {
+			return Result{}, err
 		}
-		id := d.allocTxID()
-		ts := loadCommitTS(d)
-		d.active.add(id, ts)
-		tx = newTx(d, id, true, ts)
-		t = d.sparseMutableView(tx, shared)
 	} else {
 		t, err = d.writableTable(s.Table, &tx)
 		if err != nil {
@@ -1033,19 +1028,32 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 }
 
 func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) {
-	// Force a private view so RETURNING observes the transaction's own writes.
-	t, err := d.writableTable(s.Table, &tx)
-	if err != nil {
-		return ResultSet{}, err
+	var t *Table
+	var err error
+	if tx == nil && d.canSparseMutate(s.Table) {
+		t, err = d.sparseMutationViewFor(s.Table, &tx)
+		if err != nil {
+			return ResultSet{}, err
+		}
+	} else {
+		t, err = d.writableTable(s.Table, &tx)
+		if err != nil {
+			return ResultSet{}, err
+		}
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	matched := []int{}
 	t.mu.RLock()
-	for i := range t.Rows {
+	for i := range t.Flags {
 		if !isRowVisible(t.Flags, i) {
 			continue
 		}
-		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		row, err := t.rowAt(i)
+		if err != nil {
+			t.mu.RUnlock()
+			return ResultSet{}, err
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		if s.Where != nil {
 			v, err := evalX(s.Where, c, env)
 			if err != nil {
@@ -1068,7 +1076,11 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 	cols, names := expandProjection(s.Returning, t.Cols, t.Name)
 	rs := ResultSet{Columns: names}
 	for _, i := range matched {
-		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		row, err := t.rowAt(i)
+		if err != nil {
+			return ResultSet{}, err
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		vals, err := evalProjection(cols, c, &evalEnv{db: d, args: args, tx: tx})
 		if err != nil {
 			return ResultSet{}, err
@@ -1082,15 +1094,10 @@ func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
 	var t *Table
 	var err error
 	if tx == nil && d.canSparseMutate(s.Table) {
-		shared, terr := d.table(s.Table)
-		if terr != nil {
-			return Result{}, terr
+		t, err = d.sparseMutationViewFor(s.Table, &tx)
+		if err != nil {
+			return Result{}, err
 		}
-		id := d.allocTxID()
-		ts := loadCommitTS(d)
-		d.active.add(id, ts)
-		tx = newTx(d, id, true, ts)
-		t = d.sparseMutableView(tx, shared)
 	} else {
 		t, err = d.writableTable(s.Table, &tx)
 		if err != nil {
@@ -1142,21 +1149,33 @@ func (d *DB) dmlAbort(tx *Tx, err error) (Result, error) {
 }
 
 func (d *DB) deleteReturning(s *xdelete, args []any, tx *Tx) (ResultSet, error) {
-	// Snapshot returning rows before the delete, from the same private view
-	// the delete will mutate.
-	t, err := d.writableTable(s.Table, &tx)
-	if err != nil {
-		return ResultSet{}, err
+	var t *Table
+	var err error
+	if tx == nil && d.canSparseMutate(s.Table) {
+		t, err = d.sparseMutationViewFor(s.Table, &tx)
+		if err != nil {
+			return ResultSet{}, err
+		}
+	} else {
+		t, err = d.writableTable(s.Table, &tx)
+		if err != nil {
+			return ResultSet{}, err
+		}
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	matched := []int{}
 	returnRows := []Row{}
 	t.mu.RLock()
-	for i := range t.Rows {
+	for i := range t.Flags {
 		if !isRowVisible(t.Flags, i) {
 			continue
 		}
-		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		row, err := t.rowAt(i)
+		if err != nil {
+			t.mu.RUnlock()
+			return ResultSet{}, err
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		if s.Where != nil {
 			v, err := evalX(s.Where, c, env)
 			if err != nil {
@@ -1168,7 +1187,7 @@ func (d *DB) deleteReturning(s *xdelete, args []any, tx *Tx) (ResultSet, error) 
 			}
 		}
 		matched = append(matched, i)
-		returnRows = append(returnRows, cloneRow(t.Rows[i]))
+		returnRows = append(returnRows, cloneRow(row))
 	}
 	t.mu.RUnlock()
 	if _, err := d.deleteX(s, args, tx); err != nil {
