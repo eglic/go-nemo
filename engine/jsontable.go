@@ -2,7 +2,11 @@
 
 package engine
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+)
 
 // JSONTableDef is the persisted prototype for a CREATE JSON TABLE. The raw
 // document remains the source of truth; prototype fields are also kept as
@@ -120,13 +124,29 @@ func jsonPathValue(doc string, path []string) (Value, error) {
 	}
 	cur := root
 	for _, part := range path {
+		name, index := part, -1
+		if i := strings.IndexByte(part, '['); i >= 0 && strings.HasSuffix(part, "]") {
+			name = part[:i]
+			n, err := strconv.Atoi(part[i+1 : len(part)-1])
+			if err != nil {
+				return NullValue(), nil
+			}
+			index = n
+		}
 		obj, ok := cur.(map[string]any)
 		if !ok {
 			return NullValue(), nil
 		}
-		cur, ok = obj[part]
+		cur, ok = obj[name]
 		if !ok {
 			return NullValue(), nil
+		}
+		if index >= 0 {
+			arr, ok := cur.([]any)
+			if !ok || index < 0 || index >= len(arr) {
+				return NullValue(), nil
+			}
+			cur = arr[index]
 		}
 	}
 	switch v := cur.(type) {

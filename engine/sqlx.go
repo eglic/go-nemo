@@ -2158,6 +2158,20 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 		if err != nil {
 			return nil, err
 		}
+		pathPart := func(part string) (string, error) {
+			part = strings.ToLower(part)
+			if p.acceptSym("[") {
+				t := p.next()
+				if t.kind != tokNumber {
+					return "", fmt.Errorf("JSON array path expects an integer index")
+				}
+				if err := p.expectSym("]"); err != nil {
+					return "", err
+				}
+				part += "[" + t.text + "]"
+			}
+			return part, nil
+		}
 		if strings.EqualFold(name, "$") && p.acceptSym(".") {
 			path := []string{}
 			for {
@@ -2165,7 +2179,11 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 				if err != nil {
 					return nil, err
 				}
-				path = append(path, strings.ToLower(part))
+				part, err = pathPart(part)
+				if err != nil {
+					return nil, err
+				}
+				path = append(path, part)
 				if !p.acceptSym(".") {
 					break
 				}
@@ -2173,13 +2191,21 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 			return &colExpr{Table: strings.ToLower(table), Name: "$." + strings.Join(path, ".")}, nil
 		}
 		if strings.EqualFold(table, "$") {
-			path := []string{strings.ToLower(name)}
+			first, err := pathPart(name)
+			if err != nil {
+				return nil, err
+			}
+			path := []string{first}
 			for p.acceptSym(".") {
 				part, err := p.ident()
 				if err != nil {
 					return nil, err
 				}
-				path = append(path, strings.ToLower(part))
+				part, err = pathPart(part)
+				if err != nil {
+					return nil, err
+				}
+				path = append(path, part)
 			}
 			return &colExpr{Name: "$." + strings.Join(path, ".")}, nil
 		}

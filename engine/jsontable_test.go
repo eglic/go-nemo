@@ -34,6 +34,16 @@ func TestJSONTableBasic(t *testing.T) {
 	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "5" {
 		t.Fatalf("nested path = %+v", rs.Rows)
 	}
+	if _, err := db.Exec(ctx, "INSERT INTO user_setting(user_id, $) VALUES (3, '{\"user_id\":3,\"items\":[{\"sku\":\"A\"},{\"sku\":\"B\"}]}')", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err = db.Query(ctx, "SELECT user_setting.$.items[1].sku FROM user_setting WHERE user_id = 3", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "B" {
+		t.Fatalf("array path = %+v", rs.Rows)
+	}
 	rs, err = db.Query(ctx, "SELECT $ FROM user_setting WHERE user_id = 1", nil)
 	if err != nil {
 		t.Fatal(err)
