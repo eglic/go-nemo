@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+import (
+	"context"
+	"fmt"
+	"testing"
+)
+
+// BenchmarkAutocommitInsert is the write-path baseline. Each measured
+// operation is a single autocommit INSERT into a table that already holds
+// `rows` rows, so it exposes the O(table) copy that the lazy write overlay is
+// meant to remove.
+func BenchmarkAutocommitInsert(b *testing.B) {
+	for _, rows := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprintf("rows=%d", rows), func(b *testing.B) {
+			db, err := Open(b.TempDir())
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer db.Close()
+			ctx := context.Background()
+			if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+				b.Fatal(err)
+			}
+			tx, err := db.Begin()
+			if err != nil {
+				b.Fatal(err)
+			}
+			for i := 0; i < rows; i++ {
+				if _, err := tx.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(i), "seed"}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := db.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(rows + i), "probe"}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
