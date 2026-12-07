@@ -1,13 +1,28 @@
 {{define "events"}}{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">Diagnostics</p>
 <h1>错误日志</h1>
-<div class="row panel">
-<label>显示最近
-<select onchange="location.href='{{.Prefix}}/events?limit='+this.value">
+<p class="page-sub">查看当前数据库目录下 error.log 的最近内容。</p>
+</div>
+<div class="page-actions"><span class="tag"><i class="fa-solid fa-file-lines" aria-hidden="true"></i>{{.EventLimit}} 条</span></div>
+</div>
+
+<div class="panel">
+<div class="logbar">
+<label class="toolbar-label" for="event-limit"><i class="fa-solid fa-filter" aria-hidden="true"></i> 显示最近
+<select id="event-limit" onchange="location.href='{{.Prefix}}/events?limit='+this.value">
 {{range .EventLimits}}<option value="{{.}}" {{if eq . $.EventLimit}}selected{{end}}>{{.}} 条</option>{{end}}
 </select>
 </label>
-<span class="muted small">{{.ErrorLogPath}}</span>
+<span class="path" title="{{.ErrorLogPath}}"><i class="fa-solid fa-location-dot" aria-hidden="true"></i> {{.ErrorLogPath}}</span>
 </div>
-{{if .Events}}<pre>{{range .Events}}{{.}}
-{{end}}</pre>{{else}}<div class="panel muted">没有错误日志记录。</div>{{end}}
+</div>
+
+{{if .Events}}
+<pre class="log" aria-label="错误日志内容">{{range .Events}}{{.}}
+{{end}}</pre>
+{{else}}
+<div class="panel"><div class="empty"><i class="fa-solid fa-circle-check" aria-hidden="true"></i><strong>没有错误日志记录</strong><span>当前 error.log 为空或尚未生成。</span></div></div>
+{{end}}
 {{template "foot" .}}{{end}}

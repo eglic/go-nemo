@@ -1,18 +1,59 @@
 {{define "schema"}}{{template "head" .}}
-<h1>模式 {{.Schema.Name}} {{if .Schema.External}}<span class="tag ext">SQLite 只读</span>{{end}}</h1>
-<p class="muted">路径：{{.DBPath}}</p>
-<div class="panel">
-<h2>表</h2>
-{{if .Schema.Tables}}<table>
-<tr><th>表</th><th>说明</th><th>列数</th><th>类型</th></tr>
-{{range .Schema.Tables}}<tr>
-<td><a href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table"></i> {{.Name}}</a></td>
-<td class="small muted">{{.Comment}}</td>
-<td>{{len .Columns}}</td>
-<td>{{if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag">本地</span>{{end}}</td>
-</tr>{{end}}
-</table>{{else}}<p class="muted">没有表。</p>{{end}}
+<nav class="breadcrumb" aria-label="面包屑">
+<a href="{{.Prefix}}/">数据库概览</a><span class="sep">/</span><span class="current">{{.Schema.Name}}</span>
+</nav>
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">Schema</p>
+<h1>模式 {{.Schema.Name}} {{if .Schema.External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite 只读</span>{{end}}</h1>
+<p class="page-sub"><span class="mono">{{.DBPath}}</span></p>
 </div>
-{{if .Schema.Enums}}<div class="panel"><h2>ENUM</h2><table><tr><th>名称</th><th>值</th></tr>{{range .Schema.Enums}}<tr><td>{{.Name}}</td><td class="small">{{.Values}}</td></tr>{{end}}</table></div>{{end}}
-{{if .Schema.Sequences}}<div class="panel"><h2>SEQUENCE</h2><table><tr><th>名称</th><th>当前值</th><th>步长</th></tr>{{range .Schema.Sequences}}<tr><td>{{.Name}}</td><td>{{.CurrentVal}}</td><td>{{.IncrementBy}}</td></tr>{{end}}</table></div>{{end}}
+<div class="page-actions">
+<a class="pager" href="{{.Prefix}}/query"><i class="fa-solid fa-terminal" aria-hidden="true"></i> 查询</a>
+</div>
+</div>
+
+<section class="panel">
+<div class="panel-head">
+<div><h2>表</h2><p class="panel-sub">{{len .Schema.Tables}} 张表</p></div>
+<span class="count">{{len .Schema.Tables}}</span>
+</div>
+{{if .Schema.Tables}}
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">表</th><th scope="col">说明</th><th scope="col">列数</th><th scope="col">类型</th></tr></thead>
+<tbody>
+{{range .Schema.Tables}}<tr>
+<td><a class="table-link" href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table" aria-hidden="true"></i><span>{{.Name}}</span></a></td>
+<td class="wrap">{{if .Comment}}{{.Comment}}{{else}}<span class="muted">—</span>{{end}}</td>
+<td><span class="num">{{len .Columns}}</span></td>
+<td>{{if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag local">本地</span>{{end}}</td>
+</tr>{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>没有表</strong><span>当前模式下还没有可显示的表。</span></div>
+{{end}}
+</section>
+
+{{if .Schema.Enums}}
+<section class="panel">
+<div class="panel-head"><div><h2>ENUM</h2><p class="panel-sub">枚举类型</p></div><span class="count">{{len .Schema.Enums}}</span></div>
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">值</th></tr></thead>
+<tbody>{{range .Schema.Enums}}<tr><td><span class="strong">{{.Name}}</span></td><td class="wrap small muted">{{.Values}}</td></tr>{{end}}</tbody>
+</table></div>
+</section>
+{{end}}
+
+{{if .Schema.Sequences}}
+<section class="panel">
+<div class="panel-head"><div><h2>SEQUENCE</h2><p class="panel-sub">序列当前值</p></div><span class="count">{{len .Schema.Sequences}}</span></div>
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">当前值</th><th scope="col">步长</th></tr></thead>
+<tbody>{{range .Schema.Sequences}}<tr><td><span class="strong">{{.Name}}</span></td><td class="num">{{.CurrentVal}}</td><td class="num">{{.IncrementBy}}</td></tr>{{end}}</tbody>
+</table></div>
+</section>
+{{end}}
 {{template "foot" .}}{{end}}

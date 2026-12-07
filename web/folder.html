@@ -1,15 +1,40 @@
 {{define "folder"}}{{template "head" .}}
-<h1><i class="fa-solid fa-folder-tree"></i> 数据库目录</h1>
-<p class="muted">{{.DBPath}}</p>
-<div class="panel folder-crumbs">
-<a href="{{.Prefix}}/folder"><i class="fa-solid fa-database"></i> 根目录</a>
-{{if .FolderPath}} <span class="muted">/</span> <span>{{.FolderPath}}</span>{{end}}
-{{if .FolderPath}}<a class="up-link" href="{{.Prefix}}/folder{{if .ParentPath}}?path={{.ParentPath}}{{end}}"><i class="fa-solid fa-arrow-up"></i> 上一级</a>{{end}}
+<nav class="breadcrumb" aria-label="面包屑">
+<a href="{{.Prefix}}/">数据库概览</a><span class="sep">/</span><span class="current">数据库目录</span>
+</nav>
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">Storage</p>
+<h1><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> 数据库目录</h1>
+<p class="page-sub"><span class="mono">{{.DBPath}}</span></p>
 </div>
-<div class="panel"><table><tr><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th></tr>
+<div class="page-actions"><span class="tag"><i class="fa-solid fa-hard-drive" aria-hidden="true"></i>只读浏览</span></div>
+</div>
+
+<div class="panel folder-crumbs">
+<a href="{{.Prefix}}/folder"><i class="fa-solid fa-database" aria-hidden="true"></i> 根目录</a>
+{{if .FolderPath}}<span class="muted">/</span><span class="current-path">{{.FolderPath}}</span>{{end}}
+{{if .FolderPath}}<a class="up-link" href="{{.Prefix}}/folder{{if .ParentPath}}?path={{.ParentPath}}{{end}}"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i> 上一级</a>{{end}}
+</div>
+
+<section class="panel">
+<div class="panel-head"><div><h2>文件</h2><p class="panel-sub">数据库目录中的文件和子目录。</p></div><span class="count">{{len .Folder}}</span></div>
+{{if .Folder}}
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">修改时间</th></tr></thead>
+<tbody>
 {{range .Folder}}<tr>
-<td>{{if .Dir}}<i class="fa-solid fa-folder"></i> <a href="{{$.Prefix}}/folder?path={{.Path}}">{{.Name}}/</a>{{else}}<i class="fa-solid {{.Icon}}"></i> {{.Name}}{{end}}</td>
-<td>{{if .Dir}}目录{{else}}{{.Ext}}{{end}}</td><td>{{.Size}}</td><td>{{.ModTime}}</td>
+<td>{{if .Dir}}<i class="fa-solid fa-folder file-icon file-dir" aria-hidden="true"></i> <a class="table-link" href="{{$.Prefix}}/folder?path={{.Path}}"><span>{{.Name}}/</span></a>{{else}}<i class="fa-solid {{.Icon}} file-icon" aria-hidden="true"></i> <span>{{.Name}}</span>{{end}}</td>
+<td>{{if .Dir}}<span class="tag local">目录</span>{{else}}<span class="tag">{{if .Ext}}{{.Ext}}{{else}}文件{{end}}</span>{{end}}</td>
+<td><span class="num">{{.Size}}</span></td>
+<td><span class="small muted">{{.ModTime}}</span></td>
 </tr>{{end}}
-</table></div>
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>目录为空</strong><span>这个目录下还没有文件。</span></div>
+{{end}}
+</section>
 {{template "foot" .}}{{end}}

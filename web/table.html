@@ -1,19 +1,61 @@
 {{define "table"}}{{template "head" .}}
-<h1>{{.Table.Name}} {{if .Table.External}}<span class="tag ext">SQLite 只读</span>{{end}}</h1>
-{{if .Table.Comment}}<p class="muted">{{.Table.Comment}}</p>{{end}}
-<div class="panel">
-<h2>字段</h2>
-<table><tr><th>名称</th><th>类型</th><th>说明</th><th>NULL</th><th>主键</th></tr>
-{{range .Table.Columns}}<tr><td>{{.Name}}</td><td>{{.Type}}</td><td class="small muted">{{.Comment}}</td><td>{{if .Nullable}}是{{else}}否{{end}}</td><td>{{if .PrimaryKey}}是{{else}}否{{end}}</td></tr>{{end}}
+<nav class="breadcrumb" aria-label="面包屑">
+<a href="{{.Prefix}}/">数据库概览</a><span class="sep">/</span>
+<a href="{{.Prefix}}/db/{{.Schema.Name}}">{{.Schema.Name}}</a><span class="sep">/</span>
+<span class="current">{{.Table.Name}}</span>
+</nav>
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">Table</p>
+<h1>{{.Table.Name}} {{if .Table.External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite 只读</span>{{end}}</h1>
+{{if .Table.Comment}}<p class="page-sub">{{.Table.Comment}}</p>{{else}}<p class="page-sub">表结构与数据预览。</p>{{end}}
+</div>
+<div class="page-actions"><span class="tag"><i class="fa-solid fa-table-columns" aria-hidden="true"></i>{{len .Table.Columns}} 列</span></div>
+</div>
+
+<section class="panel">
+<div class="panel-head"><div><h2>字段</h2><p class="panel-sub">列定义、NULL 与主键信息。</p></div><span class="count">{{len .Table.Columns}}</span></div>
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">说明</th><th scope="col">NULL</th><th scope="col">主键</th></tr></thead>
+<tbody>
+{{range .Table.Columns}}<tr>
+<td><span class="strong">{{.Name}}</span></td>
+<td><span class="mono">{{.Type}}</span></td>
+<td class="wrap">{{if .Comment}}{{.Comment}}{{else}}<span class="muted">—</span>{{end}}</td>
+<td>{{if .Nullable}}<span class="bool">是</span>{{else}}<span class="bool bool--no">否</span>{{end}}</td>
+<td>{{if .PrimaryKey}}<span class="bool">是</span>{{else}}<span class="bool bool--no">否</span>{{end}}</td>
+</tr>{{end}}
+</tbody>
 </table>
 </div>
-<div class="panel">
-<div class="row"><h2 style="margin:0">数据</h2><span class="muted">第 {{.Table.Offset}} 行起，共 {{.Table.Total}} 行</span></div>
-<table>
-<tr>{{range .Table.Columns}}<th>{{.Name}}</th>{{end}}</tr>
-{{range .Table.Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}
-</table>
-{{if .Table.HasPrev}}<a class="row" href="{{.Prefix}}/db/{{.Schema.Name}}/{{.Table.Name}}?offset={{.Table.Prev}}">上一页</a>{{end}}
-{{if .Table.HasNext}}<a class="row" href="{{.Prefix}}/db/{{.Schema.Name}}/{{.Table.Name}}?offset={{.Table.Next}}">下一页</a>{{end}}
+</section>
+
+<section class="panel">
+<div class="panel-head">
+<div><h2>数据</h2><p class="panel-sub">第 {{.Table.Offset}} 行起，共 {{.Table.Total}} 行</p></div>
+<span class="count">{{len .Table.Rows}}</span>
 </div>
+{{if .Table.Rows}}
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr>{{range .Table.Columns}}<th scope="col">{{.Name}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Table.Rows}}<tr>{{range .}}<td>{{if eq . "NULL"}}<span class="null">NULL</span>{{else}}{{.}}{{end}}</td>{{end}}</tr>{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-inbox" aria-hidden="true"></i><strong>暂无数据</strong><span>这张表目前没有可显示的数据行。</span></div>
+{{end}}
+{{if or .Table.HasPrev .Table.HasNext}}
+<div class="pagination">
+<span class="muted small">每页最多 100 行</span>
+<div class="row">
+{{if .Table.HasPrev}}<a class="pager" href="{{.Prefix}}/db/{{.Schema.Name}}/{{.Table.Name}}?offset={{.Table.Prev}}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> 上一页</a>{{else}}<span class="pager is-disabled"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> 上一页</span>{{end}}
+{{if .Table.HasNext}}<a class="pager" href="{{.Prefix}}/db/{{.Schema.Name}}/{{.Table.Name}}?offset={{.Table.Next}}">下一页 <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>{{else}}<span class="pager is-disabled">下一页 <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></span>{{end}}
+</div>
+</div>
+{{end}}
+</section>
 {{template "foot" .}}{{end}}

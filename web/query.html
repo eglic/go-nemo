@@ -1,39 +1,85 @@
 {{define "query"}}{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">SQL workspace</p>
 <h1>查询</h1>
-<form method="post" action="{{.Prefix}}/query" class="panel">
-<div class="row" style="margin-bottom:8px">
-<label>模式
-<select name="schema">{{range .Schemas}}<option value="{{.Name}}" {{if eq .Name $.QuerySchema}}selected{{end}}>{{.Name}}</option>{{end}}</select>
-</label>
-<button type="submit">执行</button>
-<span class="muted small">只读模式：{{if .ReadOnly}}是{{else}}否{{end}}</span>
+<p class="page-sub">选择模式执行 SQL；查询历史保存在当前数据库目录。</p>
 </div>
-<textarea name="sql" placeholder="SELECT * FROM main.t LIMIT 20">{{.QuerySQL}}</textarea>
+<div class="page-actions">
+<span class="tag {{if .ReadOnly}}readonly{{else}}ok{{end}}"><i class="fa-solid {{if .ReadOnly}}fa-lock{{else}}fa-code{{end}}" aria-hidden="true"></i>{{if .ReadOnly}}只读模式{{else}}可写模式{{end}}</span>
+<a class="pager" href="{{.Prefix}}/events"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> 错误日志</a>
+</div>
+</div>
+
+<form method="post" action="{{.Prefix}}/query" class="panel query-form" id="query-form">
+<div class="query-toolbar">
+<label class="toolbar-label" for="query-schema"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> 模式
+<select name="schema" id="query-schema">{{range .Schemas}}<option value="{{.Name}}" {{if eq .Name $.QuerySchema}}selected{{end}}>{{.Name}}</option>{{end}}</select>
+</label>
+<span class="grow"></span>
+<span class="kbd"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd> 执行</span>
+<button type="submit"><i class="fa-solid fa-play" aria-hidden="true"></i> 执行</button>
+</div>
+<textarea class="query-editor" name="sql" id="query-sql" aria-label="SQL 查询" spellcheck="false" placeholder="SELECT * FROM main.t LIMIT 20">{{.QuerySQL}}</textarea>
 </form>
-{{if .QueryError}}<div class="error">{{.QueryError}}</div>{{end}}
-{{if .Result}}<div class="panel">
-<h2>结果</h2>
-<table><tr>{{range .Result.Columns}}<th>{{.}}</th>{{end}}</tr>
-{{range .Result.Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}</table>
-<p class="muted small">{{.Result.Affected}} rows affected</p>
-</div>{{end}}
-<div class="panel">
-<h2>笔记本</h2>
-<table><tr><th>ID</th><th>时间</th><th>模式</th><th>N</th><th>SQL</th><th>操作</th></tr>
-{{range .History}}<tr>
-<td>{{.ID}}</td><td class="small">{{.TM}}</td><td>{{.Schema}}</td><td>{{.N}}</td>
-<td class="small"><a href="{{$.Prefix}}/query?sql={{.QueryEscape}}">{{.ShortSQL}}</a></td>
-<td class="row">
-<form method="post" action="{{$.Prefix}}/api/history/pin" class="row">
-<input type="hidden" name="id" value="{{.ID}}">
-<input type="hidden" name="top" value="{{if .Top}}0{{else}}1{{end}}">
-<button class="secondary small" type="submit">{{if .Top}}取消置顶{{else}}置顶{{end}}</button>
-</form>
-{{if not .Top}}<form method="post" action="{{$.Prefix}}/api/history/delete" onsubmit="return confirm('删除该记录？')">
-<input type="hidden" name="id" value="{{.ID}}"><button class="secondary small" type="submit">删除</button>
-</form>{{end}}
-</td>
-</tr>{{end}}
+
+{{if .QueryError}}<div class="alert error" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> {{.QueryError}}</div>{{end}}
+
+{{if .Result}}
+<section class="panel">
+<div class="panel-head"><div><h2>结果</h2><p class="panel-sub">查询返回的数据。</p></div><span class="count">{{len .Result.Rows}}</span></div>
+{{if .Result.Columns}}
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr>{{range .Result.Columns}}<th scope="col">{{.}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Result.Rows}}<tr>{{range .}}<td>{{if eq . "NULL"}}<span class="null">NULL</span>{{else}}{{.}}{{end}}</td>{{end}}</tr>{{end}}
+</tbody>
 </table>
 </div>
+<div class="pagination"><span class="result-meta">{{.Result.Affected}} rows affected</span></div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-check" aria-hidden="true"></i><strong>执行成功</strong><span>影响 {{.Result.Affected}} 行。</span></div>
+{{end}}
+</section>
+{{end}}
+
+<section class="panel">
+<div class="panel-head">
+<div><h2>笔记本</h2><p class="panel-sub">已执行的 SQL，置顶记录不会被自动清理。</p></div>
+<span class="count">{{len .History}}</span>
+</div>
+{{if .History}}
+<div class="table-wrap">
+<table class="data-table history-table">
+<thead><tr><th scope="col">ID</th><th scope="col">时间</th><th scope="col">模式</th><th scope="col">N</th><th scope="col">SQL</th><th scope="col">操作</th></tr></thead>
+<tbody>
+{{range .History}}<tr>
+<td><span class="num">{{.ID}}</span></td>
+<td><span class="small muted">{{.TM}}</span></td>
+<td><span class="tag">{{.Schema}}</span></td>
+<td><span class="num">{{.N}}</span></td>
+<td class="sql-cell"><a href="{{$.Prefix}}/query?sql={{.QueryEscape}}" title="{{.ShortSQL}}">{{.ShortSQL}}</a></td>
+<td>
+<div class="history-actions">
+<form method="post" action="{{$.Prefix}}/api/history/pin">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="top" value="{{if .Top}}0{{else}}1{{end}}">
+<button class="secondary" type="submit" title="{{if .Top}}取消置顶{{else}}置顶{{end}}"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i>{{if .Top}}取消置顶{{else}}置顶{{end}}</button>
+</form>
+{{if not .Top}}
+<form method="post" action="{{$.Prefix}}/api/history/delete" onsubmit="return confirm('删除该记录？')">
+<input type="hidden" name="id" value="{{.ID}}"><button class="secondary" type="submit" title="删除记录"><i class="fa-solid fa-trash" aria-hidden="true"></i>删除</button>
+</form>
+{{end}}
+</div>
+</td>
+</tr>{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-clock" aria-hidden="true"></i><strong>还没有查询记录</strong><span>执行 SQL 后会自动记录在这里。</span></div>
+{{end}}
+</section>
 {{template "foot" .}}{{end}}

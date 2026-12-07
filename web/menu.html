@@ -1,6 +1,8 @@
-{{define "menu"}}<nav>
-<a href="{{.Prefix}}/" class="{{if eq .Active "home"}}active{{end}}">首页</a>
-<a href="{{.Prefix}}/query" class="{{if eq .Active "query"}}active{{end}}">查询</a>
-<a href="{{.Prefix}}/events" class="{{if eq .Active "events"}}active{{end}}">日志</a>
-<a href="{{.Prefix}}/folder" class="{{if eq .Active "folder"}}active{{end}}">文件</a>
+{{define "menu"}}<nav class="mainnav" aria-label="主导航">
+<div class="nav-inner">
+<a href="{{.Prefix}}/" class="nav-link{{if eq .Active "home"}} is-active{{end}}"{{if eq .Active "home"}} aria-current="page"{{end}}><i class="fa-solid fa-house" aria-hidden="true"></i><span>首页</span></a>
+<a href="{{.Prefix}}/query" class="nav-link{{if eq .Active "query"}} is-active{{end}}"{{if eq .Active "query"}} aria-current="page"{{end}}><i class="fa-solid fa-terminal" aria-hidden="true"></i><span>查询</span></a>
+<a href="{{.Prefix}}/events" class="nav-link{{if eq .Active "events"}} is-active{{end}}"{{if eq .Active "events"}} aria-current="page"{{end}}><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>日志</span></a>
+<a href="{{.Prefix}}/folder" class="nav-link{{if eq .Active "folder"}} is-active{{end}}"{{if eq .Active "folder"}} aria-current="page"{{end}}><i class="fa-solid fa-folder-tree" aria-hidden="true"></i><span>文件</span></a>
+</div>
 </nav>{{end}}

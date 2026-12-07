@@ -1,20 +1,62 @@
 {{define "index"}}{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">Nemo control panel</p>
 <h1>数据库概览</h1>
-<div class="grid">
-<div class="stat"><span class="muted">引擎</span><b>{{.Version}}</b></div>
-<div class="stat"><span class="muted">content version</span><b>{{.ContentVersion}}</b></div>
-<div class="stat"><span class="muted">模式</span><b>{{len .Schemas}}</b></div>
-<div class="stat"><span class="muted">表</span><b>{{.TableCount}}</b></div>
+<p class="page-sub">浏览模式、表和本地文件，或进入查询控制台执行 SQL。</p>
 </div>
-<div class="panel">
+<div class="page-actions">
+<a class="pager" href="{{.Prefix}}/query"><i class="fa-solid fa-terminal" aria-hidden="true"></i> 打开查询</a>
+<a class="pager" href="{{.Prefix}}/folder"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> 浏览文件</a>
+</div>
+</div>
+
+<section class="stats" aria-label="数据库统计">
+<article class="stat">
+<div class="stat-head"><span class="stat-icon"><i class="fa-solid fa-microchip" aria-hidden="true"></i></span>引擎</div>
+<b title="{{.Version}}">{{.Version}}</b>
+<small>nss-nemo engine</small>
+</article>
+<article class="stat">
+<div class="stat-head"><span class="stat-icon"><i class="fa-solid fa-code-branch" aria-hidden="true"></i></span>content version</div>
+<b>{{.ContentVersion}}</b>
+<small>当前内容版本</small>
+</article>
+<article class="stat">
+<div class="stat-head"><span class="stat-icon"><i class="fa-solid fa-layer-group" aria-hidden="true"></i></span>模式</div>
+<b>{{len .Schemas}}</b>
+<small>schema 总数</small>
+</article>
+<article class="stat">
+<div class="stat-head"><span class="stat-icon"><i class="fa-solid fa-table" aria-hidden="true"></i></span>表</div>
+<b>{{.TableCount}}</b>
+<small>可浏览对象</small>
+</article>
+</section>
+
+<section class="panel">
+<div class="panel-head">
+<div>
 <h2>模式</h2>
-<table>
-<tr><th>名称</th><th>类型</th><th>表数量</th></tr>
+<p class="panel-sub">本地模式和外部 SQLite 文件。</p>
+</div>
+<span class="count">{{len .Schemas}}</span>
+</div>
+{{if .Schemas}}
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">表数量</th></tr></thead>
+<tbody>
 {{range .Schemas}}<tr>
-<td><a href="{{$.Prefix}}/db/{{.Name}}"><i class="fa-solid {{if .External}}fa-file-code{{else}}fa-database{{end}}"></i> {{.Name}}</a></td>
-<td>{{if .External}}<span class="tag ext">SQLite 只读</span>{{else}}<span class="tag">本地</span>{{end}}</td>
-<td>{{len .Tables}}</td>
+<td><a class="table-link table-link--schema" href="{{$.Prefix}}/db/{{.Name}}"><i class="fa-solid {{if .External}}fa-file-code{{else}}fa-database{{end}}" aria-hidden="true"></i><span>{{.Name}}</span></a></td>
+<td>{{if .External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite 只读</span>{{else}}<span class="tag local">本地</span>{{end}}</td>
+<td><span class="num">{{len .Tables}}</span></td>
 </tr>{{end}}
+</tbody>
 </table>
 </div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>还没有模式</strong><span>当前数据库没有可显示的模式。</span></div>
+{{end}}
+</section>
 {{template "foot" .}}{{end}}

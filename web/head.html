@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
 <title>{{.Title}} - Nemo</title>
 <link rel="icon" type="image/png" href="{{.Prefix}}/assets/img/favicon.png">
 <link rel="stylesheet" href="{{.Prefix}}/assets/awesome.min.css">
@@ -10,22 +11,31 @@
 <script src="{{.Prefix}}/assets/app.js" defer></script>
 </head>
 <body data-prefix="{{.Prefix}}">
+<a class="skip-link" href="#main">跳到主要内容</a>
 <header class="topbar">
+<div class="topbar-inner">
 <div class="brand">
 <img src="{{.Prefix}}/assets/img/favicon.png" alt="" class="brand-icon">
+<span class="brand-copy">
 <span class="brand-name">Nemo</span>
-<span class="db-path" title="{{.DBPath}}">{{.DBPath}}</span>
+<span class="brand-sub">local database console</span>
+</span>
+<span class="db-path" title="{{.DBPath}}"><i class="fa-solid fa-database" aria-hidden="true"></i><span>{{.DBPath}}</span></span>
 </div>
-<form method="post" action="{{.Prefix}}/api/shutdown" id="close-form">
-<button type="submit" class="close-btn" title="关闭服务"><i class="fa-solid fa-xmark"></i> 关闭</button>
+<div class="topbar-actions">
+<span class="server-state" id="server-state" data-state="online"><span class="server-label">在线</span></span>
+<form method="post" action="{{.Prefix}}/api/shutdown" id="close-form" class="close-form">
+<button type="submit" class="close-btn" title="关闭服务"><i class="fa-solid fa-xmark" aria-hidden="true"></i> 关闭</button>
 </form>
+</div>
+</div>
 </header>
 {{template "menu" .}}
-<div id="server-offline" class="offline" hidden>
+<div id="server-offline" class="offline" hidden role="alertdialog" aria-modal="true" aria-labelledby="offline-title">
 <div class="offline-card">
-<i class="fa-solid fa-plug-circle-xmark"></i>
-<h2>服务器已下线</h2>
+<i class="fa-solid fa-plug-circle-xmark" aria-hidden="true"></i>
+<h2 id="offline-title">服务器已下线</h2>
 <p>nss-nemo web 已停止响应，请重新启动服务。</p>
 </div>
 </div>
-<main>{{end}}
+<main id="main" class="page">{{end}}
