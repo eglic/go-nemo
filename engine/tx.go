@@ -125,6 +125,24 @@ func (d *DB) Begin() (*Tx, error) {
 	return newTx(d, id, false, ts), nil
 }
 
+// statementTx returns a read-only, autocommit statement snapshot. It pins one
+// commit timestamp for the lifetime of a single statement so FROM, index
+// probes, JOINs and derived tables all observe the same committed state. It is
+// registered with activeSnapshots so concurrent commits cannot GC a version
+// the statement still needs. It writes no WAL records and must be released
+// with release() when the statement finishes.
+func (d *DB) statementTx() *Tx {
+	id := d.allocTxID()
+	ts := loadCommitTS(d)
+	d.active.add(id, ts)
+	return newTx(d, id, true, ts)
+}
+
+func (t *Tx) release() {
+	t.done = true
+	t.db.active.remove(t.id)
+}
+
 // Savepoint records the complete write set under name.
 func (t *Tx) Savepoint(name string) error {
 	t.mu.Lock()
@@ -294,7 +312,9 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	}
 	atomic.StoreUint64(&d.publishTS, ts)
 	advanceCommitTS(d, ts)
-	min := d.active.minimum(ts)
+	// Exclude the committing transaction: its snapshot ended at the commit
+	// decision, so the rows it deleted can be reclaimed in this same commit.
+	min := d.active.minimumExcept(ts, txID)
 	for name := range deltas {
 		d.tables[name].versionStore().gc(min)
 	}

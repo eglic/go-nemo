@@ -171,26 +171,34 @@ func (s *rowVersionStore) changedAfter(id uint64, ts uint64) bool {
 	return false
 }
 
-// gc drops versions no active snapshot can observe. The last version of a
-// chain is kept so changedAfter can still detect later writes.
+// gc drops versions no active snapshot can observe. A version whose end is
+// at or before the oldest active snapshot cannot be seen by any transaction,
+// so it is removed. When every version of a chain has ended, the whole chain
+// is deleted: the row is gone and its old identity can never be written again.
 func (s *rowVersionStore) gc(minSnapshot uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, chain := range s.chains {
-		if len(chain) < 2 {
-			continue
-		}
-		kept := chain[:1]
-		for _, v := range chain[1:] {
+		kept := make([]*rowVersion, 0, len(chain))
+		for _, v := range chain {
 			if v.end == 0 || v.end > minSnapshot {
 				kept = append(kept, v)
 			}
 		}
 		if len(kept) == 0 {
-			kept = chain[len(chain)-1:]
+			delete(s.chains, id)
+			continue
 		}
 		s.chains[id] = kept
 	}
+}
+
+// countChains reports the number of live version chains. It is used by GC
+// regression tests to verify deleted rows are actually reclaimed.
+func (s *rowVersionStore) countChains() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.chains)
 }
 
 // rowIDs mirrors Table.Rows by logical row id. It is cloned into private
@@ -432,10 +440,21 @@ func (a *activeSnapshots) remove(txID uint64) {
 }
 
 func (a *activeSnapshots) minimum(current uint64) uint64 {
+	return a.minimumExcept(current, 0)
+}
+
+// minimumExcept computes the oldest snapshot while ignoring one transaction.
+// A committing transaction passes its own id: its snapshot is no longer a
+// reader once the commit decision is made, so holding the watermark back for
+// it would keep every row it deleted alive until the next commit.
+func (a *activeSnapshots) minimumExcept(current, except uint64) uint64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	min := current
-	for _, ts := range a.txns {
+	for id, ts := range a.txns {
+		if id == except {
+			continue
+		}
 		if ts < min {
 			min = ts
 		}

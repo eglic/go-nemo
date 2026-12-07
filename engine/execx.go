@@ -87,6 +87,15 @@ func (d *DB) execX(ctx context.Context, st xstmt, args []any, tx *Tx) (Result, e
 func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSet, error) {
 	switch s := st.(type) {
 	case *xselect:
+		// An autocommit SELECT gets one statement-scoped snapshot. Without it
+		// readTable would re-read commitTS for every relation in the statement,
+		// so a concurrent commit between FROM and an index probe (or between
+		// JOIN inputs) could mix two snapshots and misalign row indices.
+		if tx == nil {
+			stmt := d.statementTx()
+			defer stmt.release()
+			tx = stmt
+		}
 		return d.selectX(ctx, s, args, tx)
 	case *xcontrol:
 		if s.Kind == "EXPLAIN" {
@@ -1078,6 +1087,9 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 // The latter closes the gap between in-memory publication and the WAL commit
 // record that advances the visibility watermark.
 func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
+	if d.readHook != nil {
+		d.readHook(name)
+	}
 	if tx != nil {
 		tx.mu.Lock()
 		v := tx.views[name]

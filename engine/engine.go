@@ -92,6 +92,10 @@ type DB struct {
 	schemas   map[string]uint32 // schema name -> catalog schema id
 	nextTx    uint64
 	closed    bool
+	// readHook is a test-only hook invoked at the start of readTable. It stays
+	// nil in production and lets a test inject a commit between a statement's
+	// FROM scan and a later index probe to verify snapshot consistency.
+	readHook func(table string)
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
