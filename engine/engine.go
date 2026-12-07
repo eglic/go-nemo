@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -105,6 +106,11 @@ type DB struct {
 	// They are published to indexes + sidecar only after the WAL commit
 	// record is durable, so an aborted transaction cannot expose its tree.
 	pendingIndexRoots map[string]uint64
+	// pendingVersionEntries holds encoded version deltas for the in-flight
+	// commit, written into the version page chain by persistPagesWith.
+	pendingVersionEntries []versionLogEntry
+	pendingVersionRoot    uint64
+	persistVersions       bool
 	// constraints holds column CHECK/FK definitions. They are persisted in a
 	// sidecar file, not in NST1, to keep the reference byte layout intact.
 	constraints map[string][]columnConstraint
@@ -126,6 +132,11 @@ type OpenOptions struct {
 	ReadOnly bool
 	// Lock takes an OS-visible exclusive lock that is reclaimed after a crash.
 	Lock bool
+	// PersistVersions writes MVCC version chains to a version log page chain
+	// and restores them on reopen. Off by default: the rewrite cost is high
+	// for write-heavy workloads and this is an opt-in capability of the
+	// post-separation engine.
+	PersistVersions bool
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
@@ -193,6 +204,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		constraints:       make(map[string][]columnConstraint),
 		readOnly:          opts.ReadOnly,
 		lock:              lock,
+		persistVersions:   opts.PersistVersions,
 	}
 	cleanup := func(err error) (*DB, error) {
 		if d.wal != nil {
@@ -244,7 +256,14 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	// Sidecars load after NST1 has populated tables and indexes. Logical row
 	// ids must be restored before index roots, otherwise a B+ tree would
 	// resolve to different rows after reopen.
+	// Restore the MVCC watermark before replaying the version log so the
+	// recovered begin/end timestamps remain visible.
+	atomic.StoreUint64(&d.commitTS, pf.header.CommitTS)
+	atomic.StoreUint64(&d.publishTS, pf.header.PublishTS)
 	if err := d.loadRowIDs(); err != nil {
+		return cleanup(err)
+	}
+	if err := d.loadVersionLog(); err != nil {
 		return cleanup(err)
 	}
 	if err := d.loadIndexRoots(); err != nil {
@@ -604,11 +623,30 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 		}
 	}
 
-	// 5. Free page bitmap. Must come last: it may allocate its own metadata
+	// 5. MVCC version log. Entries were encoded by the committing transaction
+	// before this call; they are appended here so page writes join the same
+	// WAL transaction as the table and index pages.
+	if len(d.pendingVersionEntries) > 0 {
+		encoded, err := encodeVersionLog(d.pendingVersionEntries)
+		if err != nil {
+			return err
+		}
+		root, err := d.replaceVersionLog(encoded, d.loadVersionLogRoot())
+		if err != nil {
+			return err
+		}
+		d.pendingVersionRoot = root
+	}
+
+	// 6. Free page bitmap. Must come last: it may allocate its own metadata
 	// pages, and its contents describe the page set after all rewrites above.
 	if err := d.pf.persistFreeBitmap(); err != nil {
 		return err
 	}
+	// Persist the MVCC watermark alongside the version log. C++ readers
+	// ignore these header bytes, so the layout stays compatible.
+	d.pf.header.CommitTS = loadCommitTS(d)
+	d.pf.header.PublishTS = atomic.LoadUint64(&d.publishTS)
 	return d.pf.flushHeader()
 }
 

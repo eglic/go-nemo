@@ -252,6 +252,8 @@ func (t *Tx) finish(implicit bool) error {
 // must be held; no in-memory versions were installed for this transaction.
 func (d *DB) abortTxnLocked(txID uint64) {
 	d.discardIndexRoots()
+	d.pendingVersionEntries = nil
+	d.pendingVersionRoot = 0
 	if _, err := d.wal.append(walTypeTxnAbort, txID, nil); err != nil {
 		return
 	}
@@ -292,6 +294,12 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 			return 0, err
 		}
 	}
+	// Encode a full version-chain snapshot for the persistent log. The log
+	// is rewritten inside persistPagesWith so its pages share this WAL txn
+	// and the page chain stays bounded across commits.
+	if d.persistVersions {
+		d.pendingVersionEntries = d.snapshotVersionEntries(deltas, ts)
+	}
 	old := d.walTxn
 	d.walTxn = txID
 	err = d.persistPagesWith(overrides)
@@ -324,6 +332,13 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	}
 	// Sidecars are written after in-memory installation so they capture the
 	// committed row identities and B+ tree roots.
+	if d.pendingVersionRoot != 0 {
+		if err := d.saveVersionLogRoot(d.pendingVersionRoot); err != nil {
+			return 0, err
+		}
+	}
+	d.pendingVersionEntries = nil
+	d.pendingVersionRoot = 0
 	if err := d.publishIndexRoots(); err != nil {
 		return 0, err
 	}

@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"testing"
 )
 
@@ -180,5 +181,51 @@ func TestBTreeUsedForCommittedQueries(t *testing.T) {
 	}
 	if len(rs.Rows) != 2 {
 		t.Fatalf("tree query returned %d rows, want 2: %v", len(rs.Rows), rs.Rows)
+	}
+}
+
+func TestVersionLogSurvivesReopen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	opts := OpenOptions{PersistVersions: true}
+	db, err := OpenWithOptions(dir, opts)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	for _, sql := range []string{
+		"CREATE TABLE vl (id INTEGER PRIMARY KEY, v TEXT)",
+		"INSERT INTO vl VALUES (1, 'a')",
+		"INSERT INTO vl VALUES (2, 'b')",
+	} {
+		if _, err := db.Exec(context.Background(), sql, nil); err != nil {
+			t.Fatalf("exec %q: %v", sql, err)
+		}
+	}
+	if _, err := db.Exec(context.Background(), "UPDATE vl SET v='c' WHERE id=1", nil); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if db.loadVersionLogRoot() == 0 {
+		t.Fatal("version log root was not persisted")
+	}
+	before := db.tables["vl"].versionStore().countChains()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := OpenWithOptions(dir, opts)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	rs, err := reopened.Query(context.Background(), "SELECT id, v FROM vl ORDER BY id", nil)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(rs.Rows) != 2 {
+		t.Fatalf("rows after reopen = %d, want 2", len(rs.Rows))
+	}
+	// The version chain should be restored, not collapsed to one seed version.
+	after := reopened.tables["vl"].versionStore().countChains()
+	if before != after {
+		t.Fatalf("version chains: before close=%d, after open=%d", before, after)
 	}
 }
