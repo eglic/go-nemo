@@ -374,6 +374,29 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 	}
 	switch s.Kind {
+	case "ALTER_JSON_TABLE":
+		d.mu.Lock()
+		t := d.tables[s.Name]
+		if t == nil || t.JSON == nil {
+			d.mu.Unlock()
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "JSON table %q does not exist", s.Name)
+		}
+		f := s.JSONAddField
+		if f == nil {
+			d.mu.Unlock()
+			return Result{}, fmt.Errorf("missing prototype field")
+		}
+		for _, old := range t.JSON.Fields {
+			if old.Name == f.Name {
+				d.mu.Unlock()
+				return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "prototype field %q already exists", f.Name)
+			}
+		}
+		t.JSON.Fields = append(t.JSON.Fields, *f)
+		t.Cols = append(t.Cols, Column{Name: f.Name, Type: f.Type, Nullable: !f.Required,
+			EnumName: f.EnumName, HasDefault: f.HasDefault, Default: f.Default})
+		d.mu.Unlock()
+		return Result{}, d.Flush()
 	case "CREATE_JSON_TABLE":
 		d.mu.Lock()
 		if _, exists := d.tables[s.Name]; exists {

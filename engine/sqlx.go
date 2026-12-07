@@ -194,6 +194,7 @@ type xddl struct {
 	EnumValues      []string
 	JSONKey         string
 	JSONFields      []JSONFieldDef
+	JSONAddField    *JSONFieldDef
 	AllowExtra      bool
 	Extra           string
 }
@@ -1636,6 +1637,67 @@ func (p *xparser) parseDrop() (xstmt, error) {
 }
 
 func (p *xparser) parseAlter() (xstmt, error) {
+	if p.acceptKw("JSON") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("MODIFY"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("PROTOTYPE"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("ADD"); err != nil {
+			return nil, err
+		}
+		dollar, err := p.ident()
+		if err != nil || dollar != "$" {
+			return nil, fmt.Errorf("expected $ path")
+		}
+		if err := p.expectSym("."); err != nil {
+			return nil, err
+		}
+		fieldName, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		typeSpec, err := p.parseTypeSpec()
+		if err != nil {
+			return nil, err
+		}
+		typ, err := ParseType(typeSpec)
+		if err != nil {
+			return nil, err
+		}
+		field := JSONFieldDef{Name: strings.ToLower(fieldName), Type: typ}
+		for p.cur().kind == tokIdent {
+			switch strings.ToUpper(p.cur().text) {
+			case "REQUIRED":
+				p.next()
+				field.Required = true
+			case "DEFAULT":
+				p.next()
+				e, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				if lit, ok := e.(*litExpr); ok {
+					field.Default = lit.V
+					field.HasDefault = true
+				}
+			case "COMMENT":
+				p.next()
+				p.next()
+			default:
+				return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name), JSONAddField: &field}, nil
+			}
+		}
+		return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name), JSONAddField: &field}, nil
+	}
 	if err := p.expectKw("TABLE"); err != nil {
 		return nil, err
 	}

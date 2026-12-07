@@ -74,3 +74,28 @@ func TestJSONTableBasic(t *testing.T) {
 		t.Fatalf("reopened rows = %+v", rs.Rows)
 	}
 }
+
+func TestAlterJSONPrototypeAdd(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE JSON TABLE t PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY } ALLOW EXTRA", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "ALTER JSON TABLE t MODIFY PROTOTYPE ADD $.avatar STRING REQUIRED DEFAULT ''", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO t(id) VALUES (1)", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT t.$.avatar FROM t", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "" {
+		t.Fatalf("altered prototype = %+v", rs.Rows)
+	}
+}
