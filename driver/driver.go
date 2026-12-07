@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -167,7 +169,7 @@ func (c *conn) query(ctx context.Context, query string, args []any) (sqldriver.R
 	if err != nil {
 		return nil, err
 	}
-	return &rows{rs: rs}, nil
+	return &rows{ctx: ctx, rs: rs}, nil
 }
 
 type result struct{ r engine.Result }
@@ -200,6 +202,7 @@ func (s *stmt) QueryContext(ctx context.Context, args []sqldriver.NamedValue) (s
 }
 
 type rows struct {
+	ctx context.Context
 	rs  engine.ResultSet
 	pos int
 }
@@ -207,7 +210,37 @@ type rows struct {
 func (r *rows) Columns() []string { return r.rs.Columns }
 func (r *rows) Close() error      { return nil }
 
+func (r *rows) ColumnTypeDatabaseTypeName(index int) string {
+	if index >= 0 && index < len(r.rs.ColumnTypes) {
+		return r.rs.ColumnTypes[index].String()
+	}
+	return "TEXT"
+}
+
+func (r *rows) ColumnTypeNullable(index int) (bool, bool) { return true, true }
+
+func (r *rows) ColumnTypeScanType(index int) reflect.Type {
+	if index >= 0 && index < len(r.rs.ColumnTypes) {
+		switch r.rs.ColumnTypes[index] {
+		case engine.TypeSmallInt, engine.TypeInteger, engine.TypeBigInt:
+			return reflect.TypeOf(int64(0))
+		case engine.TypeReal, engine.TypeDouble:
+			return reflect.TypeOf(float64(0))
+		case engine.TypeBoolean:
+			return reflect.TypeOf(false)
+		case engine.TypeDate, engine.TypeTime, engine.TypeTimestamp, engine.TypeTimestampTZ:
+			return reflect.TypeOf(time.Time{})
+		case engine.TypeBytes, engine.TypeUUID:
+			return reflect.TypeOf([]byte(nil))
+		}
+	}
+	return reflect.TypeOf("")
+}
+
 func (r *rows) Next(dest []sqldriver.Value) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
 	if r.pos >= len(r.rs.Rows) {
 		return io.EOF
 	}
@@ -216,31 +249,43 @@ func (r *rows) Next(dest []sqldriver.Value) error {
 		return fmt.Errorf("destination slice too short: need %d, got %d", len(row), len(dest))
 	}
 	for i, v := range row {
-		dest[i] = toDriverValue(v)
+		value, err := toDriverValue(v)
+		if err != nil {
+			return err
+		}
+		dest[i] = value
 	}
 	r.pos++
 	return nil
 }
 
-func toDriverValue(v engine.Value) sqldriver.Value {
+func toDriverValue(v engine.Value) (sqldriver.Value, error) {
 	switch v.Kind {
 	case engine.TypeNull:
-		return nil
-	case engine.TypeSmallInt, engine.TypeInteger, engine.TypeBigInt,
-		engine.TypeDate, engine.TypeTime, engine.TypeTimestamp, engine.TypeTimestampTZ:
-		return v.I
-	case engine.TypeReal, engine.TypeDouble, engine.TypeNumeric:
-		return v.F
+		return nil, nil
+	case engine.TypeSmallInt, engine.TypeInteger, engine.TypeBigInt:
+		return v.I, nil
+	case engine.TypeDate, engine.TypeTime, engine.TypeTimestamp, engine.TypeTimestampTZ:
+		t, err := engine.TemporalValue(v)
+		if err != nil {
+			return nil, err
+		}
+		return t, nil
+	case engine.TypeReal, engine.TypeDouble:
+		return v.F, nil
+	case engine.TypeNumeric:
+		// v.F is zero for scaled integers; the string is the exact value.
+		return v.String(), nil
 	case engine.TypeChar, engine.TypeVarChar, engine.TypeText, engine.TypeJSON,
 		engine.TypeJSONB, engine.TypeBit, engine.TypeVarBit, engine.TypeInet,
 		engine.TypeCidr, engine.TypeMacAddr, engine.TypeRange:
-		return v.S
+		return v.S, nil
 	case engine.TypeBool:
-		return v.I != 0
+		return v.I != 0, nil
 	case engine.TypeBytes, engine.TypeUUID:
-		return append([]byte(nil), v.B...)
+		return append([]byte(nil), v.B...), nil
 	default:
-		return nil
+		return nil, nil
 	}
 }
 

@@ -205,7 +205,7 @@ func (*xinsert) xstmtNode()  {}
 func (*xupdate) xstmtNode()  {}
 func (*xdelete) xstmtNode()  {}
 func (*xddl) xstmtNode()     {}
-func (*xcontrol) xstmtNode()  {}
+func (*xcontrol) xstmtNode() {}
 func (*xexplain) xstmtNode() {}
 
 type xcontrol struct{ Kind, Name string }
@@ -337,6 +337,13 @@ func tokenizeX(s string) ([]token, error) {
 		switch {
 		case unicode.IsSpace(r):
 			i++
+		case r == '@' && i+1 < len(runes) && runes[i+1] == '@':
+			i += 2
+			start := i
+			for i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]) || runes[i] == '_') {
+				i++
+			}
+			out = append(out, token{kind: tokIdent, text: "@@" + string(runes[start:i])})
 		case r == '-' && i+1 < len(runes) && runes[i+1] == '-':
 			for i < len(runes) && runes[i] != '\n' {
 				i++

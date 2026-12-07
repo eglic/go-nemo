@@ -380,7 +380,7 @@ func (d *DB) validateUnique(t *Table, changed map[int]bool) error {
 			key := indexValueKey(row[ci])
 			if prev, ok := seen[key]; ok {
 				if changed[i] || changed[prev] {
-					return fmt.Errorf("UNIQUE constraint failed: %s.%s", t.Name, t.Cols[ci].Name)
+					return wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s.%s", t.Name, t.Cols[ci].Name)
 				}
 			} else {
 				seen[key] = i

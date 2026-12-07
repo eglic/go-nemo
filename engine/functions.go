@@ -51,6 +51,10 @@ func asInt(v Value) int64     { return int64(valueNumber(v)) }
 //	TIME                -> microseconds since midnight
 //	TIMESTAMP / TZ      -> microseconds since 1970-01-01 (UTC)
 //	INTERVAL / TEXT     -> ISO-8601 string "YYYY-MM-DD[T ]HH:MM:SS[.ffffff]"
+//
+// TemporalValue converts a DATE/TIME/TIMESTAMP value to time.Time.
+func TemporalValue(v Value) (time.Time, error) { return temporalValueToTime(v) }
+
 func temporalValueToTime(v Value) (time.Time, error) {
 	switch v.Kind {
 	case TypeDate:

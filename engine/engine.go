@@ -23,17 +23,17 @@ type Row []Value
 
 // Table mirrors nemo::api::TableData.
 type Table struct {
-	mu               sync.RWMutex
-	Name             string
-	Cols             []Column
-	Rows             []Row
-	Flags            []uint8
-	RecordIDs        []RecordID
+	mu        sync.RWMutex
+	Name      string
+	Cols      []Column
+	Rows      []Row
+	Flags     []uint8
+	RecordIDs []RecordID
 	// RowIDs gives every logical row a stable identity across DML. Rows that
 	// are DELETEd keep their id so a snapshot taken before the delete can
 	// still recover the old version from the version chain.
-	RowIDs           []uint64
-	mvcc             *rowVersionStore
+	RowIDs []uint64
+	mvcc   *rowVersionStore
 	// dirty records the logical rows this private view actually changed. A
 	// snapshot view can differ from shared state because of other commits;
 	// only explicitly changed rows may be published by this transaction.
@@ -55,8 +55,20 @@ type Result struct {
 
 // ResultSet is a materialized SELECT result.
 type ResultSet struct {
-	Columns []string
-	Rows    []Row
+	Columns     []string
+	ColumnTypes []Type
+	Rows        []Row
+}
+
+// ensureColumnTypes derives result column types from the first row when the
+// executor did not provide declared types.
+func (rs *ResultSet) ensureColumnTypes() {
+	if len(rs.ColumnTypes) > 0 || len(rs.Rows) == 0 {
+		return
+	}
+	for _, v := range rs.Rows[0] {
+		rs.ColumnTypes = append(rs.ColumnTypes, v.Kind)
+	}
 }
 
 type rowRef struct {
@@ -66,11 +78,11 @@ type rowRef struct {
 
 // DB is an embedded database handle; it is safe for concurrent use.
 type DB struct {
-	dir       string
-	pf        *PagedFile
-	mu        sync.RWMutex
-	txMu      sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
-	writeMu   sync.Mutex // serializes publish critical sections only
+	dir     string
+	pf      *PagedFile
+	mu      sync.RWMutex
+	txMu    sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
+	writeMu sync.Mutex // serializes publish critical sections only
 	// commitTS is the newest timestamp visible to new snapshots. publishTS is
 	// the newest timestamp whose row versions have been installed in memory.
 	// A reader whose snapshot is older than publishTS uses the version chain
@@ -92,27 +104,55 @@ type DB struct {
 	// constraints holds column CHECK/FK definitions. They are persisted in a
 	// sidecar file, not in NST1, to keep the reference byte layout intact.
 	constraints map[string][]columnConstraint
+	meta        dbMeta // content version sidecar
+	readOnly    bool
+	lock        *dbLock
 	schemas     map[string]uint32 // schema name -> catalog schema id
-	nextTx    uint64
-	closed    bool
+	nextTx      uint64
+	closed      bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
 	// nil in production and lets a test inject a commit between a statement's
 	// FROM scan and a later index probe to verify snapshot consistency.
 	readHook func(table string)
 }
 
+// OpenOptions controls how a database is opened.
+type OpenOptions struct {
+	// ReadOnly forbids all writes, including checkpoint and recovery replay.
+	ReadOnly bool
+	// Lock takes an OS-visible exclusive lock that is reclaimed after a crash.
+	Lock bool
+}
+
 // Open opens or creates a database directory. The directory contains data.nm,
 // wal/ and (after a checkpoint) master.nm, matching py-nemo's layout.
 func Open(dir string) (*DB, error) {
+	return OpenWithOptions(dir, OpenOptions{})
+}
+
+// OpenWithOptions opens a database with explicit read-only and locking modes.
+func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if dir == "" {
-		return nil, fmt.Errorf("database directory is empty")
+		return nil, wrapError(ErrorInvalid, ErrInvalid, "database directory is empty")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	var lock *dbLock
+	if opts.Lock {
+		var err error
+		lock, err = acquireDBLock(dir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	fail := func(err error) (*DB, error) {
+		if lock != nil {
+			_ = lock.release()
+		}
 		return nil, err
 	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fail(err)
+	}
 	dataPath := filepath.Join(dir, "data.nm")
-	var pf *PagedFile
-	var err error
 	fresh := false
 	if st, statErr := os.Stat(dataPath); statErr == nil {
 		if st.Size() == 0 {
@@ -122,70 +162,90 @@ func Open(dir string) (*DB, error) {
 	} else if os.IsNotExist(statErr) {
 		fresh = true
 	}
+	if opts.ReadOnly && fresh {
+		return fail(wrapError(ErrorNotFound, ErrNotFound, "database %q does not exist", dir))
+	}
+	var pf *PagedFile
+	var err error
 	if fresh {
 		pf, err = createPagedFile(dataPath)
 	} else {
 		pf, err = openPagedFile(dataPath)
 	}
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	d := &DB{
-		dir:       dir,
-		pf:        pf,
-		tables:    make(map[string]*Table),
-		sequences: make(map[string]*Sequence),
-		views:     make(map[string]string),
-		indexes:   make(map[string]*IndexMeta),
-		schemas:   map[string]uint32{"main": 1},
+		dir:         dir,
+		pf:          pf,
+		tables:      make(map[string]*Table),
+		sequences:   make(map[string]*Sequence),
+		views:       make(map[string]string),
+		indexes:     make(map[string]*IndexMeta),
+		schemas:     map[string]uint32{"main": 1},
 		active:      newActiveSnapshots(),
 		completed:   make(map[uint64]bool),
 		constraints: make(map[string][]columnConstraint),
+		readOnly:    opts.ReadOnly,
+		lock:        lock,
+	}
+	cleanup := func(err error) (*DB, error) {
+		if d.wal != nil {
+			_ = d.wal.close()
+		}
+		_ = pf.close()
+		return fail(err)
 	}
 	if err := d.loadConstraints(); err != nil {
-		_ = pf.close()
-		return nil, err
+		return cleanup(err)
+	}
+	if err := d.loadMeta(); err != nil {
+		return cleanup(err)
 	}
 	wm, err := newWALManager(filepath.Join(dir, "wal"))
 	if err != nil {
 		_ = pf.close()
-		return nil, err
+		return fail(err)
 	}
 	d.wal = wm
-	if !fresh {
-		if err := recoverWAL(wm, pf); err != nil {
-			_ = wm.close()
-			_ = pf.close()
-			return nil, err
+	if opts.ReadOnly {
+		needsRecovery, err := walNeedsRecovery(dir)
+		if err != nil {
+			return cleanup(err)
+		}
+		if needsRecovery {
+			return cleanup(wrapError(ErrorNeedsRecovery, ErrNeedsRecovery, "WAL contains unapplied records"))
 		}
 		if err := d.loadPages(); err != nil {
-			_ = wm.close()
-			_ = pf.close()
-			return nil, err
+			return cleanup(err)
 		}
-	} else if err := d.persistPages(); err != nil {
-		_ = wm.close()
-		_ = pf.close()
-		return nil, err
+	} else {
+		if !fresh {
+			if err := recoverWAL(wm, pf); err != nil {
+				return cleanup(err)
+			}
+			if err := d.loadPages(); err != nil {
+				return cleanup(err)
+			}
+		} else if err := d.persistPages(); err != nil {
+			return cleanup(err)
+		}
+		// A mismatch between the data file and meta.json means bytes changed
+		// outside a committed version (for example during crash recovery).
+		if err := d.syncContentVersion(); err != nil {
+			return cleanup(err)
+		}
 	}
 	pf.setWALHook(d.logPageWrite)
-	// Transaction ids must never be reused across restarts. The WAL already
-	// tracks the highest id it has seen; seed the allocator from it.
 	if max := wm.maxTransactionID(); max > d.nextTx {
 		d.nextTx = max
 	}
-	// After recovery, the data file already reflects the replayed/undone
-	// state. Publish a fresh checkpoint so the WAL does not grow without
-	// bound across repeated open/recover cycles, and so a clean reopen needs
-	// no redo at all.
-	if !fresh {
+	if !opts.ReadOnly && !fresh {
 		d.mu.Lock()
 		ckptErr := d.checkpointLocked()
 		d.mu.Unlock()
 		if ckptErr != nil {
-			_ = wm.close()
-			_ = pf.close()
-			return nil, fmt.Errorf("checkpoint after recovery: %w", ckptErr)
+			return cleanup(fmt.Errorf("checkpoint after recovery: %w", ckptErr))
 		}
 	}
 	return d, nil
@@ -196,7 +256,7 @@ func (d *DB) table(name string) (*Table, error) {
 	defer d.mu.RUnlock()
 	t, ok := d.tables[name]
 	if !ok {
-		return nil, fmt.Errorf("table %q does not exist", name)
+		return nil, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", name)
 	}
 	return t, nil
 }
@@ -245,7 +305,7 @@ func (d *DB) flushInTxn(txID uint64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return fmt.Errorf("database is closed")
+		return wrapError(ErrorInvalid, ErrInvalid, "database is closed")
 	}
 	old := d.walTxn
 	d.walTxn = txID
@@ -515,7 +575,10 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return fmt.Errorf("database is closed")
+		return wrapError(ErrorInvalid, ErrInvalid, "database is closed")
+	}
+	if d.readOnly {
+		return wrapError(ErrorReadOnly, ErrReadOnly, "database is read-only")
 	}
 	if d.walTxn != 0 {
 		return d.persistPages()
@@ -544,6 +607,9 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 	if _, err := d.wal.append(walTypeTxnCommit, id, nil); err != nil {
 		return err
 	}
+	if err := d.syncContentVersion(); err != nil {
+		return err
+	}
 	if visibleTS > 0 {
 		advanceCommitTS(d, visibleTS)
 	}
@@ -553,6 +619,9 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 // checkpointLocked mirrors CheckpointManager::perform_checkpoint.
 // d.mu must be held.
 func (d *DB) checkpointLocked() error {
+	if d.readOnly {
+		return wrapError(ErrorReadOnly, ErrReadOnly, "database is read-only")
+	}
 	old := d.walTxn
 	d.walTxn = 0
 	err := d.persistPages()
@@ -581,7 +650,12 @@ func (d *DB) checkpointLocked() error {
 	if err := writeMasterRecord(filepath.Join(d.dir, "master.nm"), beginLSN); err != nil {
 		return err
 	}
-	return d.wal.truncateBefore(beginLSN)
+	if err := d.wal.truncateBefore(beginLSN); err != nil {
+		return err
+	}
+	// flushHeader rewrote data.nm after persistPages, so refresh the
+	// fingerprint only once all writes are done.
+	return d.refreshFingerprint()
 }
 
 // Checkpoint publishes a durable checkpoint master record.
@@ -589,7 +663,7 @@ func (d *DB) Checkpoint() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return fmt.Errorf("database is closed")
+		return wrapError(ErrorInvalid, ErrInvalid, "database is closed")
 	}
 	if n := d.active.count(); n > 0 {
 		return fmt.Errorf("checkpoint blocked by %d active transaction(s)", n)
@@ -608,11 +682,20 @@ func (d *DB) Close() error {
 		d.mu.Unlock()
 		return fmt.Errorf("close blocked by %d active transaction(s)", n)
 	}
-	err := d.checkpointLocked()
+	var err error
+	if !d.readOnly {
+		err = d.checkpointLocked()
+	}
 	d.closed = true
 	// The final header flush in pf.close() must not append to a closed WAL.
 	d.pf.setWALHook(nil)
+	lock := d.lock
 	d.mu.Unlock()
+	if lock != nil {
+		if e := lock.release(); err == nil {
+			err = e
+		}
+	}
 	if e := d.wal.close(); err == nil {
 		err = e
 	}

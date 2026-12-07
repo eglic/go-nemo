@@ -118,6 +118,9 @@ func cloneViews(views map[string]*Table) map[string]*Table {
 // Begin starts a new transaction with a globally unique id and a stable
 // snapshot of all committed rows.
 func (d *DB) Begin() (*Tx, error) {
+	if d.readOnly {
+		return nil, wrapError(ErrorReadOnly, ErrReadOnly, "database is read-only")
+	}
 	id := d.allocTxID()
 	ts := loadCommitTS(d)
 	if _, err := d.wal.append(walTypeTxnBegin, id, nil); err != nil {
@@ -263,7 +266,10 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return 0, fmt.Errorf("database is closed")
+		return 0, wrapError(ErrorInvalid, ErrInvalid, "database is closed")
+	}
+	if d.readOnly {
+		return 0, wrapError(ErrorReadOnly, ErrReadOnly, "database is read-only")
 	}
 	deltas, err := d.computeDeltasLocked(views, snapshotTS, true)
 	if err != nil {
@@ -295,6 +301,9 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	}
 	if _, err := d.wal.append(walTypeTxnCommit, txID, nil); err != nil {
 		d.abortTxnLocked(txID)
+		return 0, err
+	}
+	if err := d.syncContentVersion(); err != nil {
 		return 0, err
 	}
 
@@ -368,7 +377,7 @@ func (d *DB) computeDeltasLocked(views map[string]*Table, snapshotTS uint64, che
 			store := d.tables[name].versionStore()
 			for _, delta := range ds {
 				if store.changedAfter(delta.rowID, snapshotTS) {
-					return nil, fmt.Errorf("write conflict: row %d in table %q was modified by another transaction", delta.rowID, name)
+					return nil, wrapError(ErrorConflict, ErrWriteConflict, "write conflict: row %d in table %q was modified by another transaction", delta.rowID, name)
 				}
 			}
 		}
@@ -380,7 +389,10 @@ func (d *DB) publishViews(views map[string]*Table, snapshotTS uint64, checkConfl
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return 0, fmt.Errorf("database is closed")
+		return 0, wrapError(ErrorInvalid, ErrInvalid, "database is closed")
+	}
+	if d.readOnly {
+		return 0, wrapError(ErrorReadOnly, ErrReadOnly, "database is read-only")
 	}
 	deltas, err := d.computeDeltasLocked(views, snapshotTS, checkConflicts)
 	if err != nil {

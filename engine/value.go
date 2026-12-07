@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Type mirrors nemo::types::TypeID. The numeric values are part of the on-disk
@@ -439,6 +440,8 @@ func ValueFromAny(x any) (Value, error) {
 		return StringValue(t), nil
 	case []byte:
 		return BytesValue(t), nil
+	case time.Time:
+		return IntValue(t.UnixMicro()), nil
 	default:
 		return NullValue(), fmt.Errorf("unsupported driver value type %T", x)
 	}
@@ -646,11 +649,21 @@ func (v Value) CastTo(t Type) (Value, error) {
 		case TypeNumeric:
 			return Value{Kind: t, I: int64(numericFloat(v))}, nil
 		case TypeText, TypeVarChar, TypeChar:
-			i, err := strconv.ParseInt(v.S, 10, 64)
-			if err != nil {
-				return NullValue(), err
+			if i, err := strconv.ParseInt(v.S, 10, 64); err == nil {
+				return Value{Kind: t, I: i}, nil
 			}
-			return Value{Kind: t, I: i}, nil
+			if tm, err := parseISOTime(v.S); err == nil {
+				switch t {
+				case TypeDate:
+					return Value{Kind: t, I: tm.Unix() / 86400}, nil
+				case TypeTime:
+					micros := int64(tm.Hour())*3600*1e6 + int64(tm.Minute())*60*1e6 + int64(tm.Second())*1e6 + int64(tm.Nanosecond())/1000
+					return Value{Kind: t, I: micros}, nil
+				default:
+					return Value{Kind: t, I: tm.UnixMicro()}, nil
+				}
+			}
+			return NullValue(), fmt.Errorf("invalid value %q for type %s", v.S, t.String())
 		}
 	case TypeReal, TypeDouble:
 		switch v.Kind {

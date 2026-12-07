@@ -136,7 +136,7 @@ func (d *DB) prepareConstraints(table string) (preparedConstraints, error) {
 		if c.RefTable != "" && p.refs[c.RefTable] == nil {
 			ref := d.tables[c.RefTable]
 			if ref == nil {
-				return p, fmt.Errorf("FOREIGN KEY constraint failed: %s.%s references missing table %s", table, c.Column, c.RefTable)
+				return p, wrapError(ErrorConstraint, ErrConstraint, "FOREIGN KEY constraint failed: %s.%s references missing table %s", table, c.Column, c.RefTable)
 			}
 			p.refs[c.RefTable] = ref
 		}
@@ -170,16 +170,16 @@ func (p preparedConstraints) validate(table string, cols []Column, row Row) erro
 		if c.checkExpr != nil {
 			v, err := evalX(c.checkExpr, ctx, &evalEnv{db: p.db})
 			if err != nil {
-				return fmt.Errorf("CHECK constraint failed: %s.%s: %w", table, c.Column, err)
+				return wrapError(ErrorConstraint, ErrConstraint, "CHECK constraint failed: %s.%s: %v", table, c.Column, err)
 			}
 			if !v.IsNull() && !truthy(v) {
-				return fmt.Errorf("CHECK constraint failed: %s.%s", table, c.Column)
+				return wrapError(ErrorConstraint, ErrConstraint, "CHECK constraint failed: %s.%s", table, c.Column)
 			}
 		}
 		if c.RefTable != "" {
 			ref := p.refs[c.RefTable]
 			if ref == nil {
-				return fmt.Errorf("FOREIGN KEY constraint failed: %s.%s references missing table %s", table, c.Column, c.RefTable)
+				return wrapError(ErrorConstraint, ErrConstraint, "FOREIGN KEY constraint failed: %s.%s references missing table %s", table, c.Column, c.RefTable)
 			}
 			refIdx := -1
 			ref.mu.RLock()
@@ -198,7 +198,7 @@ func (p preparedConstraints) validate(table string, cols []Column, row Row) erro
 			}
 			ref.mu.RUnlock()
 			if !found {
-				return fmt.Errorf("FOREIGN KEY constraint failed: %s.%s -> %s.%s", table, c.Column, c.RefTable, c.RefColumn)
+				return wrapError(ErrorConstraint, ErrConstraint, "FOREIGN KEY constraint failed: %s.%s -> %s.%s", table, c.Column, c.RefTable, c.RefColumn)
 			}
 		}
 	}

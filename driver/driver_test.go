@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestDatabaseSQLDriver(t *testing.T) {
@@ -67,6 +68,49 @@ func TestDatabaseSQLDriver(t *testing.T) {
 	if n := countRows(t, reopened); n != 2 {
 		t.Fatalf("persistence mismatch after reopen: %d", n)
 	}
+}
+
+func TestDriverTypesAndLastInsertID(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "db")
+	db, err := sql.Open("nss-nemo", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE typed (id INTEGER AUTOINCREMENT PRIMARY KEY, amount NUMERIC(10,2), ts TIMESTAMP)"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := db.Exec("INSERT INTO typed (amount, ts) VALUES (?, ?)", "123.45", "2026-01-02 03:04:05")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil || id != 1 {
+		t.Fatalf("LastInsertId = %d, %v; want 1", id, err)
+	}
+	var amount string
+	var ts time.Time
+	if err := db.QueryRow("SELECT amount, ts FROM typed WHERE id = 1").Scan(&amount, &ts); err != nil {
+		t.Fatal(err)
+	}
+	if amount != "123.45" {
+		t.Fatalf("NUMERIC = %q, want 123.45", amount)
+	}
+	if ts.Format("2006-01-02 15:04:05") != "2026-01-02 03:04:05" {
+		t.Fatalf("TIMESTAMP = %v", ts)
+	}
+	rows, err := db.Query("SELECT id, amount, ts FROM typed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(types) != 3 || types[0].DatabaseTypeName() != "INTEGER" {
+		t.Fatalf("column types = %v", types)
+	}
+	rows.Close()
 }
 
 func countRows(t *testing.T, db *sql.DB) int {

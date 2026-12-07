@@ -203,6 +203,38 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 	return records, segments, last, nil
 }
 
+// walNeedsRecovery reports whether the WAL holds records newer than the last
+// durable checkpoint. Checkpoint bookkeeping records themselves do not count.
+func walNeedsRecovery(dir string) (bool, error) {
+	records, _, _, err := readWALRecords(filepath.Join(dir, "wal"))
+	if err != nil {
+		return false, err
+	}
+	if len(records) == 0 {
+		return false, nil
+	}
+	master, err := readMasterRecord(filepath.Join(dir, "master.nm"))
+	if err != nil {
+		return false, err
+	}
+	if master == nil {
+		return true, nil
+	}
+	for _, r := range records {
+		if r.LSN <= master.CheckpointLSN {
+			continue
+		}
+		// Checkpoint bookkeeping and the header page write it performs are
+		// already reflected in data.nm. Only transaction records describe
+		// work that still needs analysis/redo/undo.
+		switch r.Type {
+		case walTypeTxnBegin, walTypeTxnCommit, walTypeTxnAbort, walTypeTxnEnd, walTypeCLR:
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 type walTxnState struct {
 	first uint64
 	last  uint64

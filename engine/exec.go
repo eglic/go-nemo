@@ -37,7 +37,11 @@ func (d *DB) query(ctx context.Context, query string, args []any, tx *Tx) (Resul
 	if err != nil {
 		return ResultSet{}, err
 	}
-	return d.queryX(ctx, st, args, tx)
+	rs, err := d.queryX(ctx, st, args, tx)
+	if err == nil {
+		rs.ensureColumnTypes()
+	}
+	return rs, err
 }
 
 func (d *DB) createTable(s *createStmt) (Result, error) {

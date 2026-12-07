@@ -220,7 +220,7 @@ func ensureSchemaForTableLocked(d *DB, name string) error {
 	}
 	schema := name[:i]
 	if _, ok := d.schemas[schema]; !ok {
-		return fmt.Errorf("schema %q does not exist", schema)
+		return wrapError(ErrorNotFound, ErrNotFound, "schema %q does not exist", schema)
 	}
 	return nil
 }
@@ -251,7 +251,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			if s.IfNotExists {
 				return Result{}, nil
 			}
-			return Result{}, fmt.Errorf("schema %q already exists", s.Name)
+			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "schema %q already exists", s.Name)
 		}
 		next := uint32(1)
 		for _, id := range d.schemas {
@@ -269,7 +269,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			if s.IfExists {
 				return Result{}, nil
 			}
-			return Result{}, fmt.Errorf("schema %q does not exist", s.Name)
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "schema %q does not exist", s.Name)
 		}
 		if s.Name == "main" {
 			d.mu.Unlock()
@@ -292,7 +292,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			if s.IfNotExists {
 				return Result{}, nil
 			}
-			return Result{}, fmt.Errorf("table %q already exists", s.Name)
+			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "table %q already exists", s.Name)
 		}
 		if err := ensureSchemaForTableLocked(d, s.Name); err != nil {
 			d.mu.Unlock()
@@ -303,13 +303,14 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			return Result{}, err
 		}
 		t := &Table{Name: s.Name}
-		for _, c := range s.Columns {
+		for i, c := range s.Columns {
 			c.Table = s.Name
 			if c.AutoIncrement || c.PrimaryKey {
 				c.PrimaryKey = true
 				c.Nullable = false
 			}
 			if c.AutoIncrement {
+				t.AutoColIdx = uint64(i)
 				c.SequenceName = s.Name + "_" + c.Name + "_seq"
 				t.AutoSeqName = c.SequenceName
 				if _, ok := d.sequences[c.SequenceName]; !ok {
@@ -318,13 +319,13 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 						MinVal: 1, MaxVal: math.MaxInt64}
 				}
 			}
-		t.Cols = append(t.Cols, c)
-		if err := d.setConstraint(s.Name, c); err != nil {
-			d.mu.Unlock()
-			return Result{}, err
+			t.Cols = append(t.Cols, c)
+			if err := d.setConstraint(s.Name, c); err != nil {
+				d.mu.Unlock()
+				return Result{}, err
+			}
 		}
-	}
-	d.tables[s.Name] = t
+		d.tables[s.Name] = t
 		for _, c := range t.Cols {
 			if c.Unique && !c.PrimaryKey {
 				name := hiddenUniqueIndexName(s.Name, c.Name)
@@ -347,7 +348,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		d.mu.Unlock()
 		if !ok && !s.IfExists {
-			return Result{}, fmt.Errorf("table %q does not exist", s.Name)
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", s.Name)
 		}
 		return Result{}, d.Flush()
 	case "TRUNCATE_TABLE":
@@ -359,7 +360,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		t := d.tables[s.Name]
 		if t == nil {
 			d.mu.Unlock()
-			return Result{}, fmt.Errorf("table %q does not exist", s.Name)
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", s.Name)
 		}
 		t.mu.Lock()
 		n := len(t.Rows)
@@ -508,7 +509,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		delete(d.sequences, s.Name)
 		d.mu.Unlock()
 		if !ok && !s.IfExists {
-			return Result{}, fmt.Errorf("sequence %q does not exist", s.Name)
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "sequence %q does not exist", s.Name)
 		}
 		return Result{}, d.Flush()
 	case "CREATE_INDEX":
@@ -519,12 +520,12 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			if s.IfNotExists {
 				return Result{}, nil
 			}
-			return Result{}, fmt.Errorf("index %q already exists", s.Name)
+			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "index %q already exists", s.Name)
 		}
 		t, ok := d.tables[s.Extra]
 		if !ok {
 			d.mu.Unlock()
-			return Result{}, fmt.Errorf("table %q does not exist", s.Extra)
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", s.Extra)
 		}
 		if err := validateIndexColumn(t, s.NewName, s.Unique); err != nil {
 			d.mu.Unlock()
@@ -540,7 +541,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		delete(d.indexes, s.Name)
 		d.mu.Unlock()
 		if !ok && !s.IfExists {
-			return Result{}, fmt.Errorf("index %q does not exist", s.Name)
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "index %q does not exist", s.Name)
 		}
 		return Result{}, d.Flush()
 	case "CREATE_VIEW":
@@ -554,7 +555,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		delete(d.views, s.Name)
 		d.mu.Unlock()
 		if !ok && !s.IfExists {
-			return Result{}, fmt.Errorf("view %q does not exist", s.Name)
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "view %q does not exist", s.Name)
 		}
 		return Result{}, d.Flush()
 	default:
@@ -675,7 +676,6 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 				}
 			}
 		}
-		_ = autoColIdx
 		if err := checkNotNull(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
@@ -772,28 +772,36 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 							t.mu.Unlock()
 							return d.insertAbort(tx, err)
 						}
-					merged[idx], _ = v.CastTo(cols[idx].Type)
-				}
-				if err := checkNotNull(s.Table, cols, merged); err != nil {
-					t.mu.Unlock()
-					return d.insertAbort(tx, err)
-				}
-				if err := prepared.validate(s.Table, cols, merged); err != nil {
-					t.mu.Unlock()
-					return d.insertAbort(tx, err)
-				}
-				updates[found] = merged
-				t.markDirty(t.RowIDs[found])
-				indices = append(indices, found)
-				continue
+						merged[idx], _ = v.CastTo(cols[idx].Type)
+					}
+					if err := checkNotNull(s.Table, cols, merged); err != nil {
+						t.mu.Unlock()
+						return d.insertAbort(tx, err)
+					}
+					if err := prepared.validate(s.Table, cols, merged); err != nil {
+						t.mu.Unlock()
+						return d.insertAbort(tx, err)
+					}
+					updates[found] = merged
+					t.markDirty(t.RowIDs[found])
+					indices = append(indices, found)
+					continue
 				}
 				t.mu.Unlock()
-				return d.insertAbort(tx, fmt.Errorf("UNIQUE constraint failed: %s.%s", s.Table, cols[conflictCol].Name))
+				return d.insertAbort(tx, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s.%s", s.Table, cols[conflictCol].Name))
 			}
 		}
 	}
 
 	// Commit phase: nothing above can fail, so all rows land atomically.
+	var lastID int64
+	if int(autoColIdx) < len(cols) {
+		for _, row := range candidates {
+			if int(autoColIdx) < len(row) && !row[autoColIdx].IsNull() {
+				lastID = row[autoColIdx].I
+			}
+		}
+	}
 	for idx, row := range updates {
 		t.Rows[idx] = row
 	}
@@ -818,7 +826,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			return Result{}, err
 		}
 	}
-	return Result{RowsAffected: int64(len(indices)), RowIndices: indices}, nil
+	return Result{RowsAffected: int64(len(indices)), LastInsertID: lastID, RowIndices: indices}, nil
 }
 
 func firstConflictCol(m map[int]bool) int {
@@ -835,7 +843,7 @@ func checkNotNull(table string, cols []Column, row Row) error {
 		if c.Nullable || i >= len(row) || !row[i].IsNull() {
 			continue
 		}
-		return fmt.Errorf("NOT NULL constraint failed: %s.%s", table, c.Name)
+		return wrapError(ErrorConstraint, ErrConstraint, "NOT NULL constraint failed: %s.%s", table, c.Name)
 	}
 	return nil
 }
@@ -1356,7 +1364,7 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, []Column, e
 					}
 				}
 			}
-			return nil, nil, fmt.Errorf("table %q does not exist", first.Name)
+			return nil, nil, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", first.Name)
 		}
 		alias := first.Alias
 		if alias == "" {
@@ -2156,9 +2164,14 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		}
 		return ValueFromAny(env.args[x.I])
 	case *colExpr:
+		if strings.HasPrefix(x.Name, "@@") && env.db != nil {
+			if v, ok := env.db.systemVariable(x.Name); ok {
+				return v, nil
+			}
+		}
 		v, ok := c.get(x.Table, x.Name)
 		if !ok {
-			return NullValue(), fmt.Errorf("unknown column %q", x.Name)
+			return NullValue(), wrapError(ErrorNotFound, ErrNotFound, "unknown column %q", x.Name)
 		}
 		return v, nil
 	case *unaryExpr:
@@ -2528,7 +2541,7 @@ func (d *DB) currVal(name string) (Value, error) {
 	s := d.sequences[strings.ToLower(name)]
 	d.mu.RUnlock()
 	if s == nil {
-		return NullValue(), fmt.Errorf("sequence %q does not exist", name)
+		return NullValue(), wrapError(ErrorNotFound, ErrNotFound, "sequence %q does not exist", name)
 	}
 	return IntValue(s.CurrentVal), nil
 }
