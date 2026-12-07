@@ -753,9 +753,14 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			found := -1
 			conflictCol := 0
 			for _, group := range constraintGroups {
-				for k, existing := range t.Rows {
+				for k := range t.Flags {
 					if skipped[k] || !isRowVisible(t.Flags, k) {
 						continue
+					}
+					existing, err := t.rowAt(k)
+					if err != nil {
+						t.mu.Unlock()
+						return d.insertAbort(tx, err)
 					}
 					match := true
 					for _, ci := range group {
@@ -781,14 +786,19 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 				}
 				if s.Conflict == "UPDATE" {
 					skipped[rowNum] = true
-					values := append(append([]Value(nil), t.Rows[found]...), row...)
+					foundRow, err := t.rowAt(found)
+					if err != nil {
+						t.mu.Unlock()
+						return d.insertAbort(tx, err)
+					}
+					values := append(append([]Value(nil), foundRow...), row...)
 					names := append(append([]string(nil), columnNames(cols)...), columnNames(cols)...)
 					c := &rowCtx{
 						values: values,
 						names:  names,
 						scopes: map[string]int{s.Table: 0, "excluded": len(cols)},
 					}
-					merged := cloneRow(t.Rows[found])
+					merged := cloneRow(foundRow)
 					for _, set := range s.ConflictSets {
 						idx := -1
 						for j, col := range cols {

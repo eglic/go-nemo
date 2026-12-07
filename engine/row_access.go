@@ -44,7 +44,11 @@ func (t *Table) rowAt(i int) (Row, error) {
 		return t.Rows[i], nil
 	}
 	if t.base != nil {
-		return t.base.rowAt(i)
+		id := t.RowIDs[i]
+		if row, ok := t.base.versionStore().visible(id, t.snapshotTS); ok {
+			return row, nil
+		}
+		return nil, fmt.Errorf("row %d/%d is not visible at snapshot %d", i, id, t.snapshotTS)
 	}
 	if t.db == nil {
 		return nil, fmt.Errorf("row %d is not resident and table has no disk handle", i)

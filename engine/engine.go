@@ -36,9 +36,10 @@ type Table struct {
 	// db is set on shared tables and lets rowAt resolve a logical row id to
 	// its disk page through the bounded row window.
 	db *DB
-	// base backs a sparse transaction view. When a row is not materialized in
-	// this view, rowAt falls back to the shared table (autocommit DML only).
-	base *Table
+	// base backs a lazy transaction view. Unmaterialized rows resolve through
+	// the version store at snapshotTS.
+	base       *Table
+	snapshotTS uint64
 	// RowIDs gives every logical row a stable identity across DML. Rows that
 	// are DELETEd keep their id so a snapshot taken before the delete can
 	// still recover the old version from the version chain.

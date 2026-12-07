@@ -263,6 +263,7 @@ func (d *DB) sparseMutableView(tx *Tx, shared *Table) *Table {
 		RecordIDs:   append([]RecordID(nil), shared.RecordIDs...),
 		RowIDs:      append([]uint64(nil), shared.RowIDs...),
 		base:        shared,
+		snapshotTS:  tx.snapshotTS,
 		mvcc:        shared.mvcc,
 		RootPage:    shared.RootPage,
 		AutoColIdx:  shared.AutoColIdx,

@@ -131,6 +131,29 @@ func (s *rowVersionStore) visible(id uint64, ts uint64) (Row, bool) {
 	return nil, false
 }
 
+// visibleIDs returns the logical row ids visible at ts without materializing
+// values. Used to build lazy transaction snapshots.
+func (s *rowVersionStore) visibleIDs(ts uint64) []uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ids := make([]uint64, 0, len(s.chains))
+	for id, chain := range s.chains {
+		for i := len(chain) - 1; i >= 0; i-- {
+			v := chain[i]
+			if v.begin > ts {
+				continue
+			}
+			if v.end != 0 && v.end <= ts {
+				break
+			}
+			ids = append(ids, id)
+			break
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
 // visibleRows returns every logical row visible at ts, sorted by row id.
 // It includes rows that have since been deleted from the shared table, which
 // a snapshot taken before the delete must still observe.
@@ -346,6 +369,33 @@ func (t *Table) markDirty(id uint64) {
 		t.dirty = make(map[uint64]bool)
 	}
 	t.dirty[id] = true
+}
+
+// lazySnapshotView captures visible row ids at ts but defers row values until
+// rowAt is called. It is the transaction-private snapshot used by DML and
+// explicit reads.
+func lazySnapshotView(shared *Table, ts uint64) *Table {
+	shared.mu.RLock()
+	store := shared.versionStore()
+	ids := store.visibleIDs(ts)
+	v := &Table{
+		Name:        shared.Name,
+		Cols:        append([]Column(nil), shared.Cols...),
+		Rows:        make([]Row, len(ids)),
+		Flags:       make([]uint8, len(ids)),
+		RowIDs:      ids,
+		base:        shared,
+		snapshotTS:  ts,
+		mvcc:        store,
+		RootPage:    shared.RootPage,
+		AutoColIdx:  shared.AutoColIdx,
+		AutoSeqName: shared.AutoSeqName,
+	}
+	for i := range v.Flags {
+		v.Flags[i] = flagCommitted
+	}
+	shared.mu.RUnlock()
+	return v
 }
 
 // snapshotTable materializes the rows of t visible at commit timestamp ts.

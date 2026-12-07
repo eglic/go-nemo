@@ -58,18 +58,7 @@ func (t *Tx) viewFor(name string, shared *Table) *Table {
 	if v := t.views[name]; v != nil {
 		return v
 	}
-	base := snapshotTable(shared, t.snapshotTS)
-	v := &Table{
-		Name:        base.Name,
-		Cols:        base.Cols,
-		Rows:        base.Rows,
-		Flags:       base.Flags,
-		RowIDs:      base.RowIDs,
-		mvcc:        base.mvcc, // shared row-id allocator, private row values
-		RootPage:    base.RootPage,
-		AutoColIdx:  base.AutoColIdx,
-		AutoSeqName: base.AutoSeqName,
-	}
+	v := lazySnapshotView(shared, t.snapshotTS)
 	t.views[name] = v
 	return v
 }
@@ -109,6 +98,8 @@ func cloneViews(views map[string]*Table) map[string]*Table {
 			RootPage:    v.RootPage,
 			AutoColIdx:  v.AutoColIdx,
 			AutoSeqName: v.AutoSeqName,
+			base:        v.base,
+			snapshotTS:  v.snapshotTS,
 		}
 		v.mu.RUnlock()
 	}
