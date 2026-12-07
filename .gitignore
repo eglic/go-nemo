@@ -7,7 +7,7 @@
 /.vscode/
 __pycache__/
 *.py[cod]
-/python/nemo/_nemo_native.h
-/python/nemo/_nemo_native.so
-/python/nemo/_nemo_native.dll
+# nemo-py derived compatibility layer: local development only, not published.
+/python/nemo/
+/tests/python/
 /tests/python/.run/
