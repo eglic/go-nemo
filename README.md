@@ -21,7 +21,7 @@ nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式链接�
 | 存储 | 自有 `data.nm` 格式；页缓存、粗粒度行窗口、磁盘 B+ 树 |
 | 完整性 | 主键、UNIQUE、NOT NULL、CHECK、外键；约束随 state 提交 |
 | 版本 | content version 在 header；MVCC 水位与可选版本日志 |
-| 接入 | `database/sql`；C ABI |
+| 接入 | `database/sql`；独立 CLI 与本地 Web 控制台 |
 
 ## 快速开始
 
@@ -44,12 +44,22 @@ go test -race ./engine ./driver
 
 数据库目录包含 `data.nm`、`wal/`、进程锁文件和 checkpoint 后的 `master.nm`；不再生成 JSON sidecar。默认打开会取独占进程锁，同一目录不能被第二个进程同时打开，关闭时释放。
 
+命令行工具与 Web 控制台已合并到主线：
+
+```bash
+go build -o nss-nemo ./cmd/nss-nemo
+./nss-nemo --create ./data/mydb
+./nss-nemo web ./data/mydb
+```
+
+Web 默认绑定 `127.0.0.1:8888`，模板和 assets 通过 `go:embed` 打进二进制。
+
 ## 适用边界
 
 - 单进程、本地目录使用；不是多用户服务端，也不提供网络协议。数据库目录默认加独占进程锁，多进程打开会返回 `ErrLocked`。
 - 适合中等数据量；checkpoint 只写元数据，VACUUM 才做全表压缩，大库启动仍要扫描表页。
 - autocommit、显式事务和旧快照读取都使用惰性快照；带索引表的写入增量持久化并失效索引根，查询回退哈希缓存，checkpoint 再重建 B+ 树。
-- 命令行工具在 `features/CLI` 分支开发，尚未合并；Python 包源码在 `python/nemo`，尚未发布 wheel。
+- 主线包含 `nss-nemo` CLI 和本地 Web 控制台；不提供 Python 绑定。
 - 不建议直接承载生产数据；容量、故障注入和长期恢复矩阵仍在建设中。
 
 ## 文档
@@ -64,6 +74,7 @@ go test -race ./engine ./driver
 | [函数参考](docs/functions.md) | 聚合、窗口、标量函数与边界 | 使用与迁移 |
 | [兼容性](docs/compatibility.md) | 格式版本、API 边界与升级规则 | 迁移与集成 |
 | [性能](docs/performance.md) | 本机读写基线与测量方法 | 评估者 |
+| [Web 控制台](docs/web.md) | 页面、查询历史、探活与关闭 | 使用与运维 |
 | [实现来源](docs/provenance.md) | 独立实现与代码来源声明 | 评审与合规 |
 
 ## 许可
@@ -75,3 +86,4 @@ go test -race ./engine ./driver
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-12-07 | 0.4 | 自有格式、粗粒度行存储、B+ 树与稀疏写路径；移除外部兼容承诺 |
+| 2026-12-07 | 0.4 | CLI/Web 合并主线；移除 Python 绑定与旧分支 |

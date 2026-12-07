@@ -19,7 +19,7 @@ go build -o nss-nemo ./cmd/nss-nemo
 go test ./internal/cli
 ```
 
-Windows 产物为 `nss-nemo.exe`。CLI 当前在 `features/CLI` 分支开发，已合并 master 0.4 线；远端同名分支可获取。
+Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 
 ## 数据库路径
 
@@ -134,7 +134,7 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 
 ## 开发进展
 
-当前分支为 `features/CLI`，已合并 master 0.4 线。当前状态：
+CLI 已合并到主线 0.4。当前状态：
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
@@ -185,4 +185,4 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
-| 2026-12-07 | 0.3 | 合并 master 0.4 线；sidecar 删除、checkpoint 轻量化、vacuum/archive 更新 |
+| 2026-12-07 | 0.4 | 合并 master 0.4 线；CLI/Web 合并主线、Python 绑定移除 |

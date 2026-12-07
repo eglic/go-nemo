@@ -5,12 +5,3 @@
 /.nemo/
 /coverage/
 /.vscode/
-__pycache__/
-*.py[cod]
-# nemo-py derived compatibility layer: local development only, not published.
-/tests/python/.run/
-/python/nemo/_nemo_native.dll
-/python/nemo/_nemo_native.so
-/python/nemo/_nemo_native.h
-/python/nemo/__pycache__/
-/tests/python/__pycache__/

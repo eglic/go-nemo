@@ -8,7 +8,7 @@ nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式运行�
 
 ## 范围与非目标
 
-当前范围包括 SQL 解析与执行、事务与 MVCC、页缓存与粗粒度行存储、磁盘 B+ 树、WAL 与恢复、`database/sql` 驱动、C ABI。
+当前范围包括 SQL 解析与执行、事务与 MVCC、页缓存与粗粒度行存储、磁盘 B+ 树、WAL 与恢复、`database/sql` 驱动、CLI 与本地 Web 控制台。
 
 当前非目标如下：
 
@@ -16,17 +16,15 @@ nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式运行�
 - 外部/nemo-py 双向格式兼容；旧 Go 格式不提供迁移器。
 - 多进程写协调；当前锁是 best-effort 的本地文件锁。
 - 生产级容量承诺、百万行基准和完整故障注入矩阵。
-- 已发布的 Python 包；`nemo` 包仍在重新设计。
-- 命令行工具已在新分支开发，但尚未合并到主线。
+- Python 绑定；主线不再维护 Python 包或 C ABI。
 
 ## 总体结构
 
 ```mermaid
 flowchart LR
     APP[Go 应用] --> DRV[database/sql 驱动]
-    APP --> API[C ABI]
-    DRV --> ENG[engine]
-    API --> ENG
+    CLI[CLI / Web] --> ENG[engine]
+    DRV --> ENG
     ENG --> SQL[SQL 解析与执行]
     ENG --> TX[事务与 MVCC]
     ENG --> ST[页缓存、B+ 树、WAL 与恢复]
@@ -44,7 +42,7 @@ flowchart LR
 | `engine/wal.go` | WAL 段、记录、analysis/redo/undo、checkpoint |
 | `engine/engine.go` | 打开/关闭、刷页、checkpoint、恢复入口 |
 | `driver` | `database/sql` 适配、DSN、进程内句柄 registry |
-| `bindings/go` | c-shared C ABI，JSON 边界 |
+| `internal/cli`、`internal/web` | 命令行与本地 Web 控制台 |
 
 ## 关键流程
 
@@ -94,7 +92,6 @@ WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存
 | Open 成本 | 从表页扫描重建 RecordID/RowID | 大库启动是 O(rows)，后续做增量句柄加载/校验 |
 | 行窗口容量 | 解码行按 LRU 保留 | 容量过小会重复解码，过大则内存上升 |
 | 多进程 | 打开目录默认取独占进程锁；崩溃后按 PID 回收 | 不提供多进程协调；需要服务端模式 |
-| C ABI | JSON 传参/结果 | 大整数和类型映射仍需收紧 |
 
 ## 验证
 

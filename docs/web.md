@@ -16,7 +16,7 @@ nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefi
 | `--prefix` | 无 | 所有页面、assets、API 统一加前缀 |
 | `--dev` | 无 | 把内嵌的 `web/` 展开到指定目录，并用该目录调试；已有文件不覆盖 |
 
-Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI、Web 或 Python 进程打开同一个数据库。页面和接口只绑定一个 `engine.DB`。
+Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 Web 进程打开同一个数据库。页面和接口只绑定一个 `engine.DB`。
 
 ## 页面
 

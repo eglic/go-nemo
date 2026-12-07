@@ -22,7 +22,7 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | SQL | 文档列出的语法与类型；未列出的语法不保证 |
 | 磁盘格式 | 同一 0.x 小版本内保持可打开；跨小版本可能破坏 |
 | 崩溃恢复 | WAL、checkpoint、约束、索引根和 content version 的现有测试矩阵 |
-| Python | 重新设计中的 `nemo` 包；尚未发布，不承诺旧 API |
+| Python | 不提供；主线已移除 Python 绑定与 C ABI |
 
 项目处于 0.x，没有 1.0 格式稳定性承诺。版本号中的 minor 变化可能带来磁盘或 API 不兼容；出现不兼容时以 Git tag 和变更日志为准，不提供自动迁移器。
 
@@ -39,7 +39,7 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 
 - 读取 0.3 或更早的 Go 数据库；旧库需要用旧二进制导出后重灌。
 - 读取或写出 外部参考引擎 的完整格式；页字节可能相似，但 state、索引、约束和版本日志不保证互操作。
-- Python 旧 facade、py-nemo 测试或任何外部 nemo 客户端的二进制兼容。
+- Python 绑定；主线不提供 CPython 调用接口。
 - 跨平台数据库目录直接拷贝后的行为；路径、锁和 fsync 语义按本机文件系统测试。
 
 ## 升级规则

@@ -186,7 +186,7 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 	switch s.Kind {
 	case "BEGIN", "COMMIT", "ROLLBACK":
-		// Transaction boundaries are managed by the Python facade / database/sql.
+		// Transaction boundaries are managed by the CLI and database/sql.
 		return Result{}, nil
 	case "SAVEPOINT":
 		if tx != nil {

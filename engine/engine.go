@@ -884,5 +884,5 @@ func (d *DB) Close() error {
 	return err
 }
 
-// EngineVersion is exposed to the Python layer.
+// EngineVersion is exposed to the CLI, web console and drivers.
 func EngineVersion() string { return "nss-nemo/0.4.0" }

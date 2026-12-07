@@ -438,7 +438,7 @@ func parseX(sql string) (xstmt, error) {
 	}
 	// Reject trailing tokens. Without this, "DELETE FROM t LIMIT 1" silently
 	// became "DELETE FROM t" and destroyed whole tables. A single trailing
-	// semicolon is accepted because the Python facade passes statements with
+	// semicolon is accepted because the CLI and drivers pass statements with
 	// one (e.g. "SAVEPOINT sp1;").
 	p.acceptSym(";")
 	if p.cur().kind != tokEOF {

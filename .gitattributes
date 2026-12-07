@@ -1,3 +1,2 @@
 # Development-only material is excluded from release archives.
-/tests/python/  export-ignore
 /.vscode/       export-ignore
