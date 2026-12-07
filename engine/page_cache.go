@@ -16,12 +16,12 @@ import (
 const defaultPageCacheCapacity = 256
 
 type pageCacheStats struct {
-	Hits   uint64 // readPage lookups served from the cache
-	Misses uint64 // readPage lookups that reached the disk
-	ReadAt uint64 // physical page reads (readPage misses + before images)
+	Hits    uint64 // readPage lookups served from the cache
+	Misses  uint64 // readPage lookups that reached the disk
+	ReadAt  uint64 // physical page reads (readPage misses + before images)
 	WriteAt uint64 // physical page writes
-	CRC    uint64 // page checksum verifications performed
-	Evict  uint64 // LRU evictions
+	CRC     uint64 // page checksum verifications performed
+	Evict   uint64 // LRU evictions
 }
 
 type cacheEntry struct {

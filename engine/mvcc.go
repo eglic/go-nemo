@@ -419,8 +419,8 @@ func (d *DB) installDeltasLocked(deltas map[string][]rowDelta, ts uint64) {
 
 // activeSnapshots tracks transaction snapshots for version garbage collection.
 type activeSnapshots struct {
-	mu    sync.Mutex
-	txns  map[uint64]uint64
+	mu   sync.Mutex
+	txns map[uint64]uint64
 }
 
 func newActiveSnapshots() *activeSnapshots {
