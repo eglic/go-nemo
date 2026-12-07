@@ -34,7 +34,7 @@ func TestJSONTableBasic(t *testing.T) {
 	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "5" {
 		t.Fatalf("nested path = %+v", rs.Rows)
 	}
-	rs, err := db.Query(ctx, "SELECT $ FROM user_setting WHERE user_id = 1", nil)
+	rs, err = db.Query(ctx, "SELECT $ FROM user_setting WHERE user_id = 1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
