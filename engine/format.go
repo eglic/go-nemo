@@ -88,6 +88,10 @@ type DatabaseHeader struct {
 	Flags             uint64
 	Checksum          uint32
 	CheckpointLSN     uint64
+	// CommitTS / PublishTS occupy previously unused header bytes (92..107).
+	// Persisting the MVCC watermark lets version chains survive reopen.
+	CommitTS  uint64
+	PublishTS uint64
 }
 
 func newDatabaseHeader() DatabaseHeader {
@@ -115,6 +119,8 @@ func (h DatabaseHeader) serialize(b []byte) {
 	putU32(b, 72, h.Checksum)
 	putU64(b, 76, h.CheckpointLSN)
 	putU64(b, 84, h.MetadataRootPage)
+	putU64(b, 92, h.CommitTS)
+	putU64(b, 100, h.PublishTS)
 }
 
 func (h *DatabaseHeader) deserialize(b []byte) error {
@@ -140,6 +146,10 @@ func (h *DatabaseHeader) deserialize(b []byte) error {
 	h.CheckpointLSN = getU64(b, 76)
 	if len(b) >= 92 {
 		h.MetadataRootPage = getU64(b, 84)
+	}
+	if len(b) >= 108 {
+		h.CommitTS = getU64(b, 92)
+		h.PublishTS = getU64(b, 100)
 	}
 	if h.FormatVersion == 1 {
 		// C++ upgrades v1 in memory: metadata root was stored in catalog_root_page.
