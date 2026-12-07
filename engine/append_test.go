@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+import (
+	"context"
+	"fmt"
+	"testing"
+)
+
+// TestFastAppendPreservesExistingRows exercises the insert-only page append
+// path repeatedly and then reopens the database. A regression here means the
+// append path dropped or relinked existing records.
+func TestFastAppendPreservesExistingRows(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1000; i++ {
+		if _, err := tx.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(i), fmt.Sprintf("v%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1000; i < 1005; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(i), fmt.Sprintf("v%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	re, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re.Close()
+	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM w"); got != "1005" {
+		t.Fatalf("count after reopen = %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM w WHERE id >= 0"); got != "1005" {
+		t.Fatalf("visible count after reopen = %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT v FROM w WHERE id = 0"); got != "v0" {
+		t.Fatalf("first row = %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT v FROM w WHERE id = 1004"); got != "v1004" {
+		t.Fatalf("last row = %q", got)
+	}
+}
+
+// TestFastAppendFallsBackForIndexedTable ensures indexed tables keep the full
+// persist path until index maintenance is incremental.
+func TestFastAppendFallsBackForIndexedTable(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE INDEX idx_w_id ON w(id)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(i), "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := p0Scalar(t, db, "SELECT COUNT(*) FROM w WHERE id = 7"); got != "1" {
+		t.Fatalf("indexed lookup = %q", got)
+	}
+}

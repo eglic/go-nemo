@@ -19,7 +19,10 @@ func BenchmarkAutocommitInsert(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			defer db.Close()
+			defer func() {
+				b.StopTimer()
+				_ = db.Close()
+			}()
 			ctx := context.Background()
 			if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
 				b.Fatal(err)

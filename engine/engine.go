@@ -426,6 +426,10 @@ func (d *DB) persistPages() error {
 // overlay lets a committing transaction serialize its own write set without
 // first installing uncommitted rows into shared tables.
 func (d *DB) persistPagesWith(overrides map[string]*Table) error {
+	return d.persistPagesWithOptions(overrides, nil)
+}
+
+func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[string]bool) error {
 	// 1. Table pages. Reuse the existing chain where possible.
 	tableState := make(map[string]*Table, len(d.tables))
 	for name, t := range d.tables {
@@ -439,6 +443,9 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 	}
 
 	for _, name := range sortedKeys(tableState) {
+		if skip[name] {
+			continue
+		}
 		t := tableState[name]
 		t.mu.Lock()
 		layout := newTupleLayout(columnTypes(t.Cols))
