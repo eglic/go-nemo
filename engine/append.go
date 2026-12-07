@@ -156,3 +156,51 @@ func (d *DB) loadTableChainLocked(root uint64) ([]Page, error) {
 	}
 	return chain, nil
 }
+
+// canSparseInsert reports whether an autocommit INSERT can use a view that
+// contains only the new rows. Tables with uniqueness constraints, indexes,
+// CHECK/FK constraints or ON CONFLICT need an existing-row scan and keep the
+// full snapshot path.
+func (d *DB) canSparseInsert(s *xinsert) bool {
+	if s.Select != nil || s.Conflict != "" || len(s.ConflictCols) > 0 {
+		return false
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, idx := range d.indexes {
+		if idx.Table == s.Table {
+			return false
+		}
+	}
+	if len(d.constraints[s.Table]) > 0 {
+		return false
+	}
+	t := d.tables[s.Table]
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, c := range t.Cols {
+		if c.PrimaryKey || c.Unique {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *DB) sparseInsertView(tx *Tx, shared *Table) *Table {
+	shared.mu.RLock()
+	v := &Table{
+		Name:        shared.Name,
+		Cols:        append([]Column(nil), shared.Cols...),
+		mvcc:        shared.mvcc,
+		RootPage:    shared.RootPage,
+		AutoColIdx:  shared.AutoColIdx,
+		AutoSeqName: shared.AutoSeqName,
+		dirty:       make(map[uint64]bool),
+	}
+	shared.mu.RUnlock()
+	tx.views[shared.Name] = v
+	return v
+}

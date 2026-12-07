@@ -85,3 +85,28 @@ func TestFastAppendFallsBackForIndexedTable(t *testing.T) {
 		t.Fatalf("indexed lookup = %q", got)
 	}
 }
+
+// TestSparseInsertFallsBackForInsertSelect ensures INSERT ... SELECT keeps the
+// full snapshot view; the sparse view must only be used for literal VALUES.
+func TestSparseInsertFallsBackForInsertSelect(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(i), fmt.Sprintf("v%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO w SELECT id + 100, v FROM w", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := p0Scalar(t, db, "SELECT COUNT(*) FROM w"); got != "10" {
+		t.Fatalf("count after INSERT SELECT = %q", got)
+	}
+}

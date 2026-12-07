@@ -594,9 +594,23 @@ func zeroForType(t Type) Value {
 // ---- INSERT / UPDATE / DELETE ----------------------------------------------
 
 func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
-	t, err := d.writableTable(s.Table, &tx)
-	if err != nil {
-		return Result{}, err
+	var t *Table
+	var err error
+	if tx == nil && d.canSparseInsert(s) {
+		shared, terr := d.table(s.Table)
+		if terr != nil {
+			return Result{}, terr
+		}
+		id := d.allocTxID()
+		ts := loadCommitTS(d)
+		d.active.add(id, ts)
+		tx = newTx(d, id, true, ts)
+		t = d.sparseInsertView(tx, shared)
+	} else {
+		t, err = d.writableTable(s.Table, &tx)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	rows, err := d.valuesForInsert(s, args, tx)
 	if err != nil {
