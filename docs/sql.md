@@ -41,6 +41,23 @@
 
 复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；SQL 字面量与通用 `CAST` 支持不完整。`JSON`/`JSONB` 不能出现在普通表列定义中，`INTERVAL` 不能作为表列类型；JSON 表与原型是后续独立能力。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。
 
+### JSON TABLE（基础）
+
+```sql
+CREATE JSON TABLE user_setting
+PROTOTYPE {
+  user_id: BIGINT REQUIRED PRIMARY KEY,
+  view: { size: INT }
+}
+ALLOW EXTRA;
+
+INSERT INTO user_setting(user_id) VALUES (1);
+SELECT user_setting.$ FROM user_setting;
+SELECT user_setting.$.user_id FROM user_setting;
+```
+
+当前基础能力：原始 `$` JSONB 文档、原型标量字段、顶层默认值、顶层 `$.field` 路径、原型元数据持久化。对象数组隐藏子表、嵌套路径和完整 JSON 查询仍待实现。
+
 ### ENUM 类型
 
 ENUM 是全局类型，普通表可以直接使用：
