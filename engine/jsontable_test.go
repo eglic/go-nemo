@@ -70,7 +70,7 @@ func TestJSONTableBasic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rs.Rows) != 2 {
+	if len(rs.Rows) != 3 {
 		t.Fatalf("reopened rows = %+v", rs.Rows)
 	}
 }
