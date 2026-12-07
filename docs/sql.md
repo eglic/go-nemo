@@ -1,0 +1,164 @@
+# nss-nemo SQL 参考
+
+读者是编写 SQL 的应用开发者、迁移人员与测试。本文描述当前解析器与执行器支持的语句、类型、表达式与已知语义边界；未列出的语法视为不支持。存储与事务设计见[架构](architecture.md)，跨引擎边界见[兼容性](compatibility.md)。
+
+## 类型
+
+类型名大小写不敏感，列定义中的长度、精度等修饰符可被解析，但当前不参与约束或校验。
+
+| TypeID | SQL 名称 | 别名 | 说明 |
+| ---: | --- | --- | --- |
+| 0 | `NULL` | 无 | 仅作为表达式空值 |
+| 1 | `BOOLEAN` | `BOOL` | 1 字节 |
+| 2 | `SMALLINT` | `INT2`、`TINYINT` | 2 字节 |
+| 3 | `INTEGER` | `INT`、`INT4` | 4 字节 |
+| 4 | `BIGINT` | `INT8`、`SERIAL`、`BIGSERIAL` | 8 字节；`SERIAL` 只是类型别名，自增需 `AUTOINCREMENT` |
+| 5 | `REAL` | `FLOAT4` | 4 字节浮点 |
+| 6 | `DOUBLE` | `DOUBLE PRECISION`、`FLOAT8`、`FLOAT` | 8 字节浮点 |
+| 7 | `NUMERIC` | `DECIMAL` | scaled `int64` 定点数 |
+| 8 | `CHAR` | `BPCHAR` | 长度不校验 |
+| 9 | `VARCHAR` | `STRING`、`CHARACTER VARYING` | 长度不校验 |
+| 10 | `TEXT` | 无 | 变长文本 |
+| 11 | `BYTEA` | `BLOB`、`BINARY`、`BYTES` | 原始字节；文本输入按 hex 解析 |
+| 12 | `DATE` | 无 | epoch 天数 |
+| 13 | `TIME` | 无 | 当日微秒数 |
+| 14 | `TIMESTAMP` | 无 | epoch 微秒 |
+| 15 | `TIMESTAMPTZ` | 无 | 存储同 `TIMESTAMP`，不做时区转换 |
+| 16 | `INTERVAL` | 无 | 月、日、微秒三段 |
+| 17 | `UUID` | 无 | 16 字节 |
+| 18 | `JSON` | 无 | 带类型标签的 JSON 存储 |
+| 19 | `JSONB` | 无 | JSON 文本存储 |
+| 20 | `DICT` | 无 | 字符串键值映射 |
+| 21 | `ARRAY` | 无 | 值数组；无数组字面量语法 |
+| 22 | `ENUM` | 无 | 整数 id 加标签；无 enum DDL |
+| 23 | `BIT` | 无 | 位串文本 |
+| 24 | `VARBIT` | 无 | 变长位串文本 |
+| 25 | `INET` | 无 | 网络地址文本 |
+| 26 | `CIDR` | 无 | 网段文本 |
+| 27 | `MACADDR` | 无 | MAC 地址文本 |
+| 28 | `RANGE` | 无 | 范围文本 |
+
+复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；SQL 字面量与通用 `CAST` 支持不完整，写入前应确认目标列的实际行为。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。
+
+## 语句
+
+### DDL
+
+| 语句 | 支持形态与说明 |
+| --- | --- |
+| `CREATE SCHEMA` | `CREATE SCHEMA [IF NOT EXISTS] name` |
+| `DROP SCHEMA` | `DROP SCHEMA [IF EXISTS] name`；非空 schema 拒绝 |
+| `CREATE TABLE` | 列定义、列级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY` |
+| `DROP TABLE` | `DROP TABLE [IF EXISTS] name` |
+| `ALTER TABLE` | `ADD [COLUMN]`、`DROP [COLUMN]`、`RENAME COLUMN`、`RENAME TO` |
+| `CREATE INDEX` | `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table(col)`；单列 |
+| `DROP INDEX` | `DROP INDEX [IF EXISTS] name` |
+| `CREATE VIEW` | `CREATE [OR REPLACE] VIEW name AS <select>`；视图 SQL 以 token 拼接，字符串字面量可能丢失 |
+| `DROP VIEW` | `DROP VIEW [IF EXISTS] name` |
+| `CREATE SEQUENCE` | `START WITH`、`INCREMENT BY`、`MINVALUE`、`MAXVALUE`、`CYCLE` |
+| `DROP SEQUENCE` | `DROP SEQUENCE [IF EXISTS] name` |
+| `TRUNCATE` | `TRUNCATE [TABLE] name`；存在活跃事务时拒绝 |
+| `ANALYZE` | 接受可选表名，实际执行刷新 |
+| `VACUUM` | 接受，实际执行刷新 |
+
+列级约束说明：
+
+- `PRIMARY KEY` 与 `UNIQUE` 通过隐藏唯一索引检查；`UNIQUE` 的 NULL 语义按当前实现处理。
+- `NOT NULL` 可解析，但当前 INSERT/UPDATE 不强制执行。
+- `CHECK`、`REFERENCES` 可出现在列定义中，但解析后不建立约束；表级 `PRIMARY KEY`、`UNIQUE`、`FOREIGN KEY`、`CHECK` 不支持，可能直接解析失败。
+- `DEFAULT` 只接受字面量；表达式默认值会被忽略。
+- `ALTER TABLE ... ALTER COLUMN ... TYPE` 可解析，但当前不改变列类型。
+- `CREATE TABLE` 的类型修饰符（如 `VARCHAR(64)`、`NUMERIC(10,2)`）不校验长度或精度。
+
+### DML
+
+| 语句 | 支持形态 |
+| --- | --- |
+| `INSERT` | `INSERT INTO t [(cols)] VALUES (...), (...)`；`INSERT INTO t [(cols)] SELECT ...` |
+| `ON CONFLICT` | `ON CONFLICT [(cols)] DO NOTHING` 或 `DO UPDATE SET ...`；可用 `EXCLUDED` |
+| `RETURNING` | INSERT、UPDATE、DELETE 均支持列列表或 `*` |
+| `UPDATE` | `UPDATE t SET col = expr, ... [WHERE ...] [RETURNING ...]`；不支持 `UPDATE ... FROM` |
+| `DELETE` | `DELETE FROM t [WHERE ...] [RETURNING ...]`；不支持 `USING` 与 `LIMIT` |
+| `INSERT` 默认值 | 不支持 `INSERT ... DEFAULT VALUES` |
+| 锁查询 | 不支持 `FOR UPDATE`/`FOR SHARE` |
+
+多行 INSERT 在单条语句内原子生效。事务内写操作进入私有视图；未提交行不会出现在其他会话的读结果中。
+
+### 查询
+
+`SELECT [DISTINCT] <projection> [FROM ...] [WHERE ...] [GROUP BY ...] [HAVING ...] [ORDER BY ...] [LIMIT ...] [OFFSET ...] [FETCH ...]`，支持 `UNION [ALL|DISTINCT]`、`INTERSECT`、`EXCEPT`。
+
+| 子句 | 支持范围 |
+| --- | --- |
+| 投影 | 列、表达式、别名、`*`；不支持 `table.*` |
+| FROM | 表、schema 限定表、子查询、逗号连接、视图 |
+| JOIN | `[INNER]`、`LEFT`、`RIGHT`、`FULL`、`CROSS`；`ON` 与 `USING`；不支持 `NATURAL`、`LATERAL` |
+| WHERE | 任意布尔表达式 |
+| GROUP BY | 表达式列表；不强制非聚合列出现在 GROUP BY 中 |
+| HAVING | 聚合过滤 |
+| ORDER BY | 表达式、别名、序号、`ASC`/`DESC`；`NULLS FIRST/LAST` 仅窗口排序生效 |
+| LIMIT/OFFSET | 表达式；支持 `LIMIT n OFFSET m` 与 `LIMIT m, n` |
+| FETCH | `FETCH FIRST/NEXT n ROWS ONLY` |
+| 集合运算 | `UNION`、`INTERSECT`、`EXCEPT`，可带 `ALL` |
+| 窗口 | 见下文 |
+
+`SELECT` 可以没有 `FROM`，例如 `SELECT 1`。没有 `ORDER BY` 时不保证行顺序。
+
+### 表达式
+
+| 形式 | 说明 |
+| --- | --- |
+| 字面量 | 数字、单引号字符串、`TRUE`、`FALSE`、`NULL` |
+| 参数 | `?` 位置参数，按出现顺序绑定 |
+| 列引用 | `col`、`table.col`（表别名或裸表名）；不支持 `schema.table.col` |
+| 算术 | `+`、`-`、`*`、`/`、`%`、字符串连接 `||` |
+| 比较 | `=`、`==`、`<>`、`!=`、`<`、`>`、`<=`、`>=` |
+| 逻辑 | `AND`、`OR`、`NOT` |
+| 空值判断 | `IS [NOT] NULL`、`IS [NOT] TRUE/FALSE` |
+| 集合判断 | `[NOT] IN (...)`、`[NOT] BETWEEN ... AND ...` |
+| 模式匹配 | `[NOT] LIKE`、`[NOT] ILIKE`；无 `ESCAPE` 子句 |
+| 条件 | `CASE WHEN ... THEN ... ELSE ... END` |
+| 转换 | `CAST(expr AS type)`、`TRY_CAST(expr AS type)` |
+| 时间提取 | `EXTRACT(field FROM expr)` |
+| 子串 | `SUBSTRING(expr [FROM start] [FOR length])` |
+
+表达式不支持子查询、`EXISTS`、`ANY`/`ALL`、窗口函数之外的聚合嵌套。`ILIKE` 当前与 `LIKE` 一样按大小写敏感执行，属于已知偏差。
+
+### 窗口
+
+窗口函数写在 `OVER (...)` 中，支持 `PARTITION BY`、`ORDER BY` 与 `ROWS`/`RANGE` 帧。
+
+| 函数 | 说明 |
+| --- | --- |
+| `row_number()` | 分区内行号 |
+| `rank()`、`dense_rank()`、`percent_rank()`、`cume_dist()` | 排名与分布 |
+| `ntile(n)` | 分桶 |
+| `lag(expr [, offset])`、`lead(expr [, offset])` | 前后行 |
+| `first_value(expr)`、`last_value(expr)`、`nth_value(expr, n)` | 帧内取值 |
+| `count/sum/avg/min/max/total` | 帧内聚合 |
+
+`ROWS` 支持数值前后偏移；`RANGE` 只支持无偏移的帧边界。`GROUPS`、命名窗口与 `FILTER` 不支持。
+
+### 函数
+
+函数调用形态为 `name(args)`；聚合函数为 `count`、`sum`、`avg`、`min`、`max`、`total`。标量函数覆盖数值、字符串、数组、字典、JSON、时间、UUID、网络与范围；完整函数表见[函数参考](functions.md)。
+
+聚合的当前边界：`COUNT(*)` 在空输入上返回 1，带列聚合在空输入上报 `unknown column`；`DISTINCT` 聚合参数被解析但当前未生效。这些行为属于已知语义缺口，不应作为标准 SQL 语义依赖。
+
+### 事务与控制
+
+| 语句 | 说明 |
+| --- | --- |
+| `BEGIN`、`COMMIT`、`ROLLBACK` | 解析器接受；通过 `engine.Exec` 调用时不会自行开启或结束事务，应使用驱动 `BeginTx` 或 `Tx` API |
+| `SAVEPOINT`、`ROLLBACK TO [SAVEPOINT]`、`RELEASE [SAVEPOINT]` | 仅在已有事务内生效；无事务时为空操作 |
+| `TRUNCATE`，以及引擎 API `Checkpoint`/`Close` | 存在活跃事务时拒绝；DDL 不参与事务 |
+| `EXPLAIN` | 解析器接受，但 `EXPLAIN SELECT ...` 会被尾随 token 校验拒绝；当前不可用 |
+| `WITH`/CTE、`SET`、`COPY`、`PRAGMA`、`SHOW`、`MERGE` | 不支持 |
+
+单次 `Exec`/`Query` 只处理一条语句；末尾分号允许，批量脚本需要在客户端切分。标识符大小写不敏感，双引号或反引号引用的标识符会被折叠为小写；字符串字面量区分大小写。`SELECT @@content_version` 这类系统变量语法尚不支持。
+
+## 变更日志
+
+| 日期 | 版本 | 变更 |
+| --- | --- | --- |
+| 2026-12-07 | 1.0 | 新增 SQL 参考：类型、语句、表达式、窗口、事务与语义边界 |

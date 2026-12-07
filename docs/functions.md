@@ -1,0 +1,208 @@
+# nss-nemo 函数参考
+
+读者是编写 SQL、迁移查询或补齐函数覆盖的开发者。本文列出当前注册的标量函数、聚合函数与窗口函数；未列出的函数视为不支持。SQL 语法与类型见[SQL 参考](sql.md)，函数注册实现见[functions.go](../engine/functions.go)。
+
+函数名大小写不敏感，调用形态为 `name(args)`。参数不足时多数函数返回 NULL 而不是报错；未知函数返回 `unknown function`。标量函数普遍不遵循 SQL 的 NULL 传播，部分函数会把 NULL 当作 0、空串或字符串 `"NULL"`，使用前应显式 `COALESCE`。
+
+## 聚合与窗口
+
+### 聚合函数
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `count` | `*` 或表达式 | BIGINT | 计数；空输入见边界 |
+| `sum` | 数值表达式 | DOUBLE | 忽略 NULL；空输入见边界 |
+| `avg` | 数值表达式 | DOUBLE | 忽略 NULL；空输入见边界 |
+| `min` | 任意表达式 | 同输入类型 | 忽略 NULL；空输入见边界 |
+| `max` | 任意表达式 | 同输入类型 | 忽略 NULL；空输入见边界 |
+| `total` | 数值表达式 | DOUBLE | `sum` 的别名式行为；空输入见边界 |
+
+`COUNT(DISTINCT x)` 与 `SUM(DISTINCT x)` 的 `DISTINCT` 当前被解析但不生效。GROUP BY 不强制非聚合列出现在分组键中。
+
+### 窗口函数
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `row_number` | 无 | BIGINT | 分区内行号 |
+| `rank` | 无 | BIGINT | 并列排名，跳号 |
+| `dense_rank` | 无 | BIGINT | 并列排名，不跳号 |
+| `percent_rank` | 无 | DOUBLE | 相对排名 |
+| `cume_dist` | 无 | DOUBLE | 累积分布 |
+| `ntile` | 正整数 | BIGINT | 分桶编号 |
+| `lag` | 表达式[, 偏移] | 同输入类型 | 前 offset 行，默认 1 |
+| `lead` | 表达式[, 偏移] | 同输入类型 | 后 offset 行，默认 1 |
+| `first_value` | 表达式 | 同输入类型 | 帧内首行 |
+| `last_value` | 表达式 | 同输入类型 | 帧内末行 |
+| `nth_value` | 表达式, n | 同输入类型 | 帧内第 n 行 |
+| 聚合函数 | 同聚合定义 | 同聚合定义 | 在帧内计算 |
+
+窗口支持 `PARTITION BY`、`ORDER BY`、`ROWS` 帧与无偏移的 `RANGE` 帧。`RANGE` 带数值偏移、`GROUPS`、命名窗口与 `FILTER` 不支持。
+
+## 标量函数
+
+### 数值
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `abs` | 数值 | 同类型 | 整数保持整数，浮点保持浮点 |
+| `ceil`、`ceiling` | 数值 | DOUBLE | 向上取整 |
+| `floor` | 数值 | DOUBLE | 向下取整 |
+| `round` | 数值[, 位数] | DOUBLE | 位数默认 0 |
+| `trunc` | 数值[, 位数] | DOUBLE | 截断到指定小数位 |
+| `sign` | 数值 | BIGINT | 负数、零、正数分别返回 -1、0、1 |
+| `sqrt` | 数值 | DOUBLE | 平方根 |
+| `power`、`pow` | 底数, 指数 | DOUBLE | 幂 |
+| `mod` | 整数, 整数 | BIGINT | 除数为 0 时返回 NULL |
+| `greatest` | 任意值列表 | 同类型 | 忽略 NULL |
+| `least` | 任意值列表 | 同类型 | 忽略 NULL |
+| `random` | 无 | DOUBLE | 区间 [0,1) |
+
+### 空值与类型
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `coalesce`、`ifnull` | 任意值列表 | 首个非 NULL | 全部为 NULL 时返回 NULL |
+| `isnull` | 任意值 | BOOLEAN | 是否 NULL |
+| `nullif` | 任意, 任意 | 任意 | 相等返回 NULL |
+| `typeof` | 任意值 | TEXT | 类型名的小写形式 |
+
+### 字符串与编码
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `length`、`char_length`、`character_length` | 文本 | BIGINT | 按 Unicode 码点数 |
+| `octet_length` | 文本 | BIGINT | UTF-8 字节数 |
+| `bit_length` | 文本 | BIGINT | 字节数乘 8 |
+| `bit_count` | 文本 | BIGINT | 统计字符 `1` 的个数，不是整数的二进制位 |
+| `lower`、`upper` | 文本 | TEXT | 大小写转换 |
+| `trim`、`ltrim`、`rtrim` | 文本 | TEXT | 去除空白 |
+| `lpad`、`rpad` | 文本, 长度[, 填充] | TEXT | 按码点填充或截断 |
+| `substring`、`substr` | 文本, 起始[, 长度] | TEXT | 起始为 1 |
+| `replace` | 文本, 原串, 新串 | TEXT | 全部替换 |
+| `reverse` | 文本 | TEXT | 按码点反转 |
+| `repeat` | 文本, 次数 | TEXT | 重复 |
+| `position` | 子串, 文本 | BIGINT | 返回 1 基位置，未找到为 0 |
+| `split_part` | 文本, 分隔符, 序号 | TEXT | 序号从 1 开始 |
+| `concat` | 任意值列表 | TEXT | 逐值拼接 |
+| `concat_ws` | 分隔符, 值列表 | TEXT | 用分隔符拼接 |
+| `starts_with`、`ends_with`、`contains` | 文本, 文本 | BOOLEAN | 前缀、后缀、包含 |
+| `hex_encode` | 文本 | TEXT | UTF-8 字节转 hex |
+| `hex_decode` | 文本 | TEXT | hex 转文本，失败报错 |
+| `base64_encode`、`base64_decode` | 文本 | TEXT | Base64 编解码 |
+| `string_to_array` | 文本, 分隔符 | ARRAY | 按分隔符切分 |
+| `bit_and`、`bit_or`、`bit_xor` | 整数, 整数 | BIGINT | 按位运算 |
+| `bit_not` | 整数 | BIGINT | 按位取反 |
+
+### 数组
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `array_append`、`array_prepend` | 数组, 值 | ARRAY | 尾部或头部追加 |
+| `array_concat` | 数组, 数组 | ARRAY | 拼接 |
+| `array_contains` | 数组, 值 | BOOLEAN | 是否包含 |
+| `array_get` | 数组, 序号 | 任意 | 1 基索引，越界返回 NULL |
+| `array_length`、`array_cardinality` | 数组 | BIGINT | 元素数 |
+| `array_is_empty` | 数组 | BOOLEAN | 是否为空 |
+| `array_first`、`array_last` | 数组 | 任意 | 首尾元素 |
+| `array_sum`、`array_avg` | 数组 | DOUBLE | 数值求和、均值 |
+| `array_min`、`array_max` | 数组 | 任意 | 最小、最大元素 |
+| `array_distinct` | 数组 | ARRAY | 按字符串键去重 |
+| `array_sort` | 数组 | ARRAY | 按比较器排序 |
+| `array_reverse` | 数组 | ARRAY | 反转 |
+| `array_slice` | 数组, 起始, 结束 | ARRAY | 1 基、闭区间 |
+| `array_dims` | 数组 | TEXT | 形如 `[1:n]` |
+| `array_ndims` | 数组 | BIGINT | 固定返回 1 |
+| `array_lower`、`array_upper` | 数组 | BIGINT | 固定返回 1 与元素数 |
+| `array_to_string` | 数组, 分隔符 | TEXT | 元素拼接 |
+| `array_to_json` | 数组 | TEXT | JSON 文本 |
+
+标量值传给数组函数时按单元素数组处理；文本形式的 `[ ... ]` 会尝试按 JSON 数组解析。
+
+### 字典
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `dict_size` | 字典 | BIGINT | 键数量 |
+| `dict_is_empty` | 字典 | BOOLEAN | 是否为空 |
+| `dict_has_key` | 字典, 文本 | BOOLEAN | 是否含键 |
+| `dict_get` | 字典, 文本 | 任意 | 缺失返回 NULL |
+| `dict_get_or` | 字典, 文本, 默认值 | 任意 | 缺失返回默认值 |
+| `dict_set` | 字典, 文本, 值 | 字典 | 返回新字典 |
+| `dict_remove` | 字典, 文本 | 字典 | 返回新字典 |
+| `dict_keys`、`dict_values` | 字典 | ARRAY | 按 key 排序 |
+| `dict_merge` | 字典, 字典 | 字典 | 后者覆盖前者 |
+| `dict_to_json` | 字典 | TEXT | JSON 文本 |
+
+### JSON 与 JSONB
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `json_to_dict`、`json_to_array` | 文本 | DICT、ARRAY | JSON 解析 |
+| `json_valid` | 文本 | BOOLEAN | 是否为合法 JSON |
+| `json_length` | JSON | BIGINT | 数组/对象元素数，标量为 0 |
+| `json_keys`、`json_values` | JSON | ARRAY | 对象键或值，按键排序 |
+| `json_extract`、`json_value` | JSON, 路径 | 任意 | 点路径取值 |
+| `json_get_text`、`json_get_int`、`json_get_float`、`json_get_bool` | JSON, 路径 | 指定类型 | 类型化取值 |
+| `json_typeof` | JSON | TEXT | null、boolean、number、string、array、object |
+| `json_pretty` | JSON | TEXT | 缩进格式化 |
+| `json_contains` | JSON, 文本 | BOOLEAN | 在序列化结果中做子串匹配，语义较弱 |
+| `json_exists` | JSON, 路径 | BOOLEAN | 路径是否存在 |
+| `json_insert`、`json_set` | JSON, 路径, 值 | TEXT | 写入或覆盖 |
+| `json_remove` | JSON, 路径 | TEXT | 删除路径 |
+| `jsonb_extract`、`jsonb_contains`、`jsonb_set` | 同 JSON 版本 | 同 JSON 版本 | JSONB 别名 |
+
+路径以 `.` 分段，可省略前导 `$`；数组下标写成 `.0`、`.1`，不支持 `[0]` 形式。路径越界或字段缺失返回 NULL。
+
+### 时间
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `current_date` | 无 | DATE | 当前 UTC 日期的 epoch 天数 |
+| `current_time` | 无 | TIME | 当前 UTC 当日微秒数 |
+| `current_timestamp`、`now` | 无 | TIMESTAMP | 当前 UTC 微秒时间戳 |
+| `date_part`、`extract` | 字段, 时间值 | BIGINT 或 DOUBLE | 取 year、month、day、hour、minute、second、epoch、dow、doy |
+
+`date_part` 对 DATE、TIME、TIMESTAMP 与 ISO 文本按类型解释；未知字段返回 0。`dow` 以 0 表示周日，`doy` 为一年中的第几天。
+
+### UUID、网络与范围
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `uuid_generate` | 无 | UUID | 随机 16 字节 |
+| `uuid_parse` | 文本 | UUID | 去连字符后按 hex 解析 |
+| `uuid_to_string` | UUID | TEXT | 标准带连字符形式 |
+| `is_ipv4`、`is_ipv6` | 文本 | BOOLEAN | 基于点号/冒号的启发式判断 |
+| `host` | 文本 | TEXT | 去掉 `/` 后缀 |
+| `netmask` | 文本 | TEXT | 取 `/` 后缀；无后缀返回 24 |
+| `range` | 下界, 上界 | RANGE | 生成 `[lo, hi)` 文本 |
+| `range_lower`、`range_upper` | RANGE | TEXT | 取边界 |
+| `range_contains` | RANGE, 数值 | BOOLEAN | 数值是否落在区间 |
+
+网络函数是便捷实现，不做完整地址合法性校验。
+
+### 序列
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `nextval` | 序列名 | BIGINT | 取下一个值；序列不存在时自动创建 |
+| `currval` | 序列名 | BIGINT | 当前值；不存在报错 |
+| `nextval_range` | 序列名, 数量 | ARRAY | 返回 `[start, end]` 两元素数组 |
+
+序列函数会修改数据库状态，与普通标量函数不同；在事务中调用时，序列推进不随事务回滚。
+
+## 已知边界
+
+- 标量函数普遍不传播 NULL；`length(NULL)`、`lower(NULL)` 等会按字符串 `"NULL"` 计算，数值函数可能按 0 计算。
+- 聚合空输入行为未对齐标准 SQL：`COUNT(*)` 返回 1，带列聚合报 `unknown column`。
+- `DISTINCT` 聚合参数未生效。
+- `json_contains` 是序列化文本的子串匹配，不是结构化包含。
+- `bit_count` 统计字符 `1`，不是整数的二进制位。
+- `array_distinct`、`json_contains` 等基于字符串表示，复合值和类型差异可能产生非预期结果。
+- `date_part` 使用 UTC；时间列的文本转换与 ISO 字面量支持不完整。
+- 函数参数数量通常不做严格校验，缺参可能返回 NULL。
+
+## 变更日志
+
+| 日期 | 版本 | 变更 |
+| --- | --- | --- |
+| 2026-12-07 | 1.0 | 新增函数参考：聚合、窗口、标量与边界说明 |

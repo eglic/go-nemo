@@ -1,73 +1,71 @@
-# 兼容性边界
+# nss-nemo 兼容性边界
+
+读者是负责迁移、集成与跨引擎验证的开发者。
 
 ## 结论
 
-`nss-nemo` 是面向生产的嵌入式数据库引擎，兼容 C++ Nemo 的磁盘格式与 API 形态只是工程约束之一。它已通过 py-nemo 的 90 个 Python 测试，并通过 C++ ↔ Go golden `.nm` 双向读取验证。因此在本测试矩阵覆盖的 SQL、类型和页布局范围内，存量 C++ `.nm` 文件可以被 Go 引擎打开，Go 新写文件也可以被 C++ 引擎打开。
+nss-nemo 以 Nemo C++ 引擎的 `.nm` 磁盘格式为兼容对象。本测试矩阵覆盖的页布局、类型编号、记录编码、NST1/NCAT1 元数据、WAL 与 checkpoint 范围内，C++ 生成的数据库可由 Go 引擎打开，Go 新写的数据库也可由 C++ 引擎打开。
 
-SCHEMA 是唯一有意保留的能力差异：Go 支持 `CREATE SCHEMA` 与 `schema.table`，C++ 不支持该 SQL 语法，但能打开带 schema 的 Go 库并按裸表名访问非 main 表。
+SCHEMA 是当前唯一有意保留的能力差异。Go 支持 `CREATE SCHEMA` 与 `schema.table`；C++ 不支持限定名，但可按裸表名访问非 main schema 中的表。
 
-## 已实现且与 C++ 结构对齐
+兼容性只承诺矩阵内行为，不承诺矩阵外的 SQL 语义与错误类型。C++ 与 Go 的证据见[架构](architecture.md)与[性能](performance.md)。
 
-| 层面 | 说明 |
-|---|---|
-| 数据库头 | `data.nm` 页 0 为 128 字节 `DatabaseHeader`，magic `NEMODB\0\0`，CRC32C 校验 |
-| 页格式 | 8192 字节页；36 字节 `PageHeader`；`TablePageHeader` 32 字节；12 字节 `Slot`；slot offset/upper bound 保留 C++ `sizeof(PageHeader)=40` 的 4 字节坐标偏移 |
-| 记录格式 | 40 字节 `RecordHeader`（含 32 字节 MVCC 头）、null bitmap、定长区、变长 offset 数组 |
-| 类型系统 | `TypeID` 数值与 C++ 一致，序列化小端，覆盖 0–29 的主要类型 |
-| SQL 状态 | `NEMOSTA1` 元数据页链，支持 schema/table/column/sequence/view/index 持久化 |
-| Catalog | `NEMOCAT1` / `NCAT` catalog 页链 |
-| SCHEMA | Go 内部 `schema.table`；NST1/catalog 使用裸表名 + 真实 `schema_id`；schema 与 table→schema 映射编码为保留 sequence |
-| WAL 布局 | `.nemo/<name>/wal/0000000000000001.wal` 起，24 字节段头，magic `0x4b4c5741`，41 字节记录头，CRC32/IEEE |
-| WAL 恢复 | analysis/redo/undo、PageWrite before/after image、CLR、loser transaction abort/end、损坏记录拒绝 |
+## 结构对齐
+
+| 层面 | 对齐内容 |
+| --- | --- |
+| 数据库头 | 页 0 为 128 字节 `DatabaseHeader`，magic `NEMODB\0\0`，CRC32C |
+| 页格式 | 8192 字节页；36 字节 `PageHeader`；32 字节表页头；12 字节 slot；slot offset 使用 C++ `sizeof(PageHeader)=40` 的 4 字节偏移 |
+| 记录格式 | 40 字节记录头，含 32 字节多版本并发控制（MVCC）位、null bitmap、定长区、变长 offset 数组 |
+| 类型系统 | `TypeID` 数值与 C++ 一致，序列化小端，覆盖 0–29 |
+| SQL 状态 | `NEMOSTA1` 页链，持久化 schema、表、列、序列、视图与索引 |
+| Catalog | `NEMOCAT1` / `NCAT` 页链 |
+| SCHEMA | 内部 `schema.table`；NST1/catalog 写裸表名与真实 schema id；映射编码为保留 sequence |
+| WAL | 24 字节段头、41 字节记录头、magic `0x4b4c5741`、CRC32/IEEE、before/after 全页镜像 |
 | Checkpoint | `master.nm` 32 字节记录，`NEMOMCP1` magic 与 CRC32C |
-| Python API | `nemo.connect()`、`Database`、`SyncConnection`、`Transaction`、pool、`_nemo` facade |
-| 绑定方式 | Go `-buildmode=c-shared` + `ctypes`，替代 PyBind11 |
-| 事务语义 | 快照隔离（行级 MVCC）；事务内写自见；按行写写冲突检测；提交后按连续已提交前缀可见；回滚不可见；SAVEPOINT 嵌套 |
-| MVCC 存储 | 行版本链仅在进程内存中，记录头的 32 字节 MVCC 位保持全零以维持 C++ 文件兼容；重启即新 MVCC 纪元 |
-| SQL 覆盖 | JOIN、聚合、窗口函数（排名/取值/帧内聚合）、集合运算、RETURNING、UPSERT、DDL、内置函数与复合类型 |
-| 索引与约束 | 元数据与 C++ NST1/NCAT1 布局兼容；运行时为内存索引（数值键精确比较），支持单列等值/范围（`>`/`>=`/`<`/`<=`/`BETWEEN`）探测、UNIQUE/PRIMARY KEY 检查；不是 B+ 树，不做多列/ORDER BY 利用 |
+| 事务持久化 | 行版本链只在内存；记录头 MVCC 位保持兼容；重启进入新的 MVCC 纪元 |
 
 ## 已验证
 
-- `go test ./...`：通过
-- `go vet ./...`：通过
-- `go test -race ./...`：通过
-- `python tools/run_python_tests.py`：90 passed / 0 failed / 0 skipped
-- C++ 生成的 golden `.nm` 由 Go `engine.Open` 读取，`SELECT id, name FROM golden ORDER BY id` 返回 `1|alpha`、`2|beta`
-- Go 生成的 `.nm` 由 `tools/cpp/nemo_golden.exe` 读取，返回相同的两行
-- Go 创建含 `geo.places` 的 schema 库后，Go 通过 `SELECT id FROM geo.places` 读到 2；C++ 可无错打开，并通过 `SELECT id FROM places` 读到 2
-- C++ crash + Go 恢复、Go crash + C++ 恢复均撤销 loser 行并保留 committed golden 行
-- `python tools/run_diff_tests.py`：32 个 SQL/错误类型用例通过，12 个 C++ 已知宽松/错误行为显式标记为 `KNOWN`
-- 本地性能基线由 `python tools/run_bench.py` 与 `python tools/run_readonly_bench.py` 生成，详见 `docs/performance.md`
-- 损坏 WAL 段头与损坏 WAL 记录会在 `Open` 时显式报错，不会把数据库误判为可用
+| 项目 | 结果 |
+| --- | --- |
+| `go test ./...` | 通过 |
+| `go vet ./...` | 通过 |
+| `go test -race ./...` | 通过 |
+| `engine` 覆盖率 | 约 56% |
+| C++ golden → Go | 读取 `1|alpha`、`2|beta` |
+| Go golden → C++ | 读取相同两行 |
+| Go schema 库 → C++ | C++ 可按裸表名读到非 main 表 |
+| C++ crash → Go 恢复 | loser 行撤销，committed 行保留 |
+| Go crash → C++ 恢复 | loser 行撤销，committed 行保留 |
+| 差分矩阵 | 32 用例通过，12 个 C++ 已知差异标记为 `KNOWN` |
+| WAL 残尾 | 最后一条不完整记录可截断，后续记录损坏仍拒绝打开 |
+| page 0 | 写入 WAL，恢复时按页镜像重放 |
 
-## 尚未验证 / 未实现
+Python 兼容测试集不随仓库发布。README 所述 90 用例只能在本机自备测试集与 C ABI 库时运行，不构成仓库内可复现的验证项。
 
-| 项目 | 状态 | 影响 |
-|---|---|---|
-| C++ → Go 读取既有 `.nm` | golden 文件测试通过 | 在本测试矩阵内可迁移存量数据 |
-| Go → C++ 读取新写 `.nm` | golden 文件测试通过 | 在本测试矩阵内下游 C++ 工具可读 |
-| 完整 WAL 回放 / ARIES | 已实现；C++/Go 双向 crash + loser undo 交叉验证通过 | 覆盖本测试矩阵内的恢复语义 |
-| SIMD 聚合 | 已评估，暂不启用 | Go 1.27 `simd` 无 ReduceSum，手工归约更慢；详见 `docs/performance.md` |
-| 多进程 advisory lock | best-effort，与上游一致，作为兼容性决策保留 | 不阻止跨进程误开同一目录；本工程不将其改为强约束 |
-| C++ schema-qualified SQL | C++ SQL 解析器不支持 `schema.table` | C++ 可以按裸表名访问非 main 表；不能解析限定名 |
-| 跨 schema 同名裸表 | Go 侧显式拒绝 | C++ SQL state 按裸表名索引表，无法无损表达 `a.t` 与 `b.t` |
-| 全部 70+ 内置函数 | 覆盖 py-nemo 测试集所用函数 | 未覆盖的函数需要按测试补齐 |
-| 性能基线 | 已建立：逐语句 INSERT 基线与 10,000 行只读扫描/聚合基线 | 本机可复现，不作为跨机器性能承诺 |
+## 不承诺的边界
 
-## 差分测试计划
+| 项目 | 说明 |
+| --- | --- |
+| 矩阵外的 SQL 语义 | 只验证差分矩阵覆盖的语句与错误类型 |
+| 全部 70+ 内置函数 | 只覆盖测试集使用的函数集合 |
+| CHECK、FOREIGN KEY、CTE、ALTER COLUMN TYPE | 未实现或未纳入兼容矩阵 |
+| B+ 树与多列索引 | 索引为内存结构，不支持多列与 ORDER BY 利用 |
+| C++ schema 限定名 | C++ SQL 解析器不能解析 `schema.table` |
+| 跨 schema 同名裸表 | Go 显式拒绝，C++ SQL state 无法无损表达 |
+| 多进程并发 | advisory lock 为 best-effort，不阻止跨进程误开同一目录 |
+| 空 WAL 段 | 0 字节或半写段头仍拒绝打开；只有尾部残记录可截断 |
+| CLI 与 WebUI | 尚未提供 |
 
-1. ~~建立 golden 数据库目录（含 `data.nm`、WAL、`master.nm`），验证双向读取。~~ 已完成。
-2. ~~固定 SQL 与参数集合，分别由 C++ 引擎和 nss-nemo 执行，比较结果与错误类型。~~ 已完成 32 用例。
-3. ~~在事务提交前后强制终止进程，验证重启后可见行集合与 WAL 回放结果。~~ 已完成双向 crash 场景。
-4. 多连接、多表读写混合压测，要求 `go test -race` 通过。
-5. 在本机重跑 C++ 基准，逐项设定 Go 实现的接受阈值。
+## 升级与风险
 
-## 升级到存量数据兼容的前置条件
+存量 `.nm` 迁移前，先在副本上执行 `go test ./engine -run TestGolden` 与差分矩阵，确认 SQL、类型与页布局落在当前矩阵内。C++ 与 Go 交替写入时，Go 的 schema 映射与 MVCC 版本链不会跨引擎保留；C++ 侧只理解裸表名与磁盘页，不理解 Go 的内存扩展。
 
-宣布支持打开既有 `.nm` 的两项前置条件现已满足：
+跨引擎验证依赖本地 `tools/cpp/nemo_golden.exe` 与上游 C++ 库。干净 clone 缺少该 helper 时，C++ 侧测试会跳过，不能视为已验证。
 
-1. C++ 生成的 `data.nm` 能被 Go 引擎无错打开，且查询结果一致；
-2. Go 生成的 `data.nm` 能被 C++ 引擎无错打开，且查询结果一致。
+## 变更日志
 
-当前兼容范围是**本测试矩阵覆盖的 SQL/类型/页布局 + py-nemo API/测试语义 + 双向 golden 文件读取 + 本矩阵内的双向崩溃恢复 + 带 schema 库的 Go/C++ 双向打开**。SCHEMA 兼容有明确边界：C++ 只能按裸表名访问非 main 表，不能解析 `schema.table`。矩阵之外的函数与错误类型仍需逐项扩展。
+| 日期 | 版本 | 变更 |
+| --- | --- | --- |
+| 2026-12-07 | 1.0 | 重写兼容性文档：补充矩阵、验证结果、空 WAL 段与跨引擎风险 |

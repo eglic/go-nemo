@@ -1,75 +1,110 @@
 # nss-nemo 架构
 
-## 设计原则
+读者是维护引擎、评审设计与排查存储问题的开发者。SQL 类型与语法见[SQL 参考](sql.md)。
 
-1. **生产引擎目标**：`nss-nemo` 是面向生产的嵌入式数据库引擎，C++ Nemo 是设计参考与存量文件兼容对象，不是项目边界。
-2. **结构对齐是约束**：磁盘格式、类型编号、元数据结构尽量按 C++ Nemo 实现，以保持存量 `.nm` 文件互通。
-3. **单一有意差异**：SCHEMA 是 Go 相对 C++ 的唯一新增能力差异；其余差异应尽量收敛到标准 SQL 语义。
-4. **语义先于微优化**：先保证事务可见性、SAVEPOINT、DML 与 NULL/类型语义正确，再处理 SIMD 与性能基线。
-5. **API 兼容用于验证**：Python facade 的目标是无修改运行 py-nemo 测试集，并作为 v0.1 口径的验收基线。
+## 背景与目标
 
-## 分层与 C++ 模块映射
+nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式运行在应用进程内，不提供独立服务。磁盘格式以 Nemo C++ 引擎为兼容对象，目标是在 Go 生态中提供可继续维护的 SQL 存储，并让存量 `.nm` 文件可双向读取。
 
-| C++ 模块 | Go 对应 | 状态 |
-|---|---|---|
-| `types::Value` / `types/*` | `engine.Value`、`engine/value.go` | `TypeID` 数值对齐，覆盖测试集类型 |
-| `storage::TypeSerializer` | `engine/format_type.go` | 小端二进制序列化，含 JSON tag 编码 |
-| `storage::RecordBuilder/RecordView` | `engine/format_record.go` | 40 字节记录头、null bitmap、offset 数组 |
-| `storage::Page/TablePage` | `engine/format.go`、`engine/format_record.go` | 8 KB slotted page、CRC32C、页链 |
-| `sql::SQLState` / catalog | `engine/format_state.go` | `NEMOSTA1` / `NEMOCAT1` 页链 |
-| `sql::Lexer/Parser/AST` | `engine/sqlx.go` | 手写词法 + 递归下降，覆盖测试集 SQL |
-| `api::query_engine` | `engine/execx.go` | DDL/DML/SELECT/JOIN/聚合/集合运算/RETURNING |
-| `execution::FunctionRegistry` | `engine/functions.go` | 内置函数注册表 |
-| `transaction::*` | `engine/tx.go` | Read-Committed、事务私有 copy-on-write view、SAVEPOINT 全量 view 快照 |
-| `wal::*` / checkpoint | `engine/wal.go`、`engine/engine.go` | 完整 WAL 记录、ARIES analysis/redo/undo、CLR、checkpoint、`master.nm` |
-| `python/module.cpp` | `bindings/go/main.go` + `python/nemo/_nemo.py` | c-shared C ABI + ctypes facade |
-| `api::api_internal` | `driver/driver.go` | `database/sql` 驱动 |
+项目处于 v0.1 前的工程化阶段。设计优先级依次为数据正确性、兼容性、可验证性，最后才是性能优化。
 
-## 并发模型
+## 范围与非目标
 
-- `DB.mu` 保护表/序列/视图/索引映射；`Table.mu` 保护共享表行、标志与记录 ID。
-- 索引分两层：`IndexMeta` 持久化到 NST1/NCAT1；`Table.indexCache` 是当前视图的运行时索引（按规范化键映射到行，数值键用 `big.Rat` 保证精确比较）。DML 使缓存失效，下次查询按当前行重建；事务私有 view 持有独立缓存，互不污染。锁序固定为 `d.mu` → `t.mu`，避免与提交路径反转。
-- 索引探测覆盖单列 `=`/`>`/`>=`/`<`/`<=`/`BETWEEN`（含操作符翻转写法）；候选集只是 WHERE 的超集，最终语义仍由 WHERE 完整求值保证。多列索引与 ORDER BY 利用索引尚未实现。
-- `DB.txMu` 独立分配事务 ID，避免与 `DB.mu` 形成锁序反转；写事务不再全局串行。
-- `Begin()` 捕获 `DB.commitTS` 作为快照。每行有内存版本链（`rowVersionStore`），`visibleRows(ts)` 按 rowID 重建快照，包含已删除但快照仍可见的旧行。
-- 每个事务持有 `views map[string]*Table` 与每表的 `dirty` 逻辑行集合；写操作只修改私有 view，`diffRows()` 只按 `dirty` 生成变更，避免把别人已提交的修改当成自己的写入回退。
-- `publishViews()` 在 `DB.mu` 内完成按行写写冲突检测与合并：行的 `begin/end` 晚于事务快照即报冲突；只更新改动行及其版本链，并按最老活跃快照回收旧版本。
-- 可见性由 `DB.commitTS` 控制，只在 WAL commit 记录写完后按连续已提交前缀推进；`DB.publishTS` 表示已安装版本的 newest 时间戳。读路径发现 `snapshotTS < publishTS` 时从版本链物化，消除提交期间的提前可见窗口。
-- SAVEPOINT 保存并恢复完整 view set 与 `dirty` 集合，因此 UPDATE/DELETE 的 savepoint 回滚同样有效。
-- advisory lock 为 best-effort，与 C++ 一致；版本链不跨进程重启，磁盘记录头布局保持不变。
+当前范围包括 SQL 解析与执行、事务与多版本并发控制（MVCC）、页与记录编码、预写日志（WAL）与恢复、`database/sql` 驱动、C ABI。
 
-## 持久化路径
+当前非目标如下：
 
-1. 写页前先由 `PagedFile.walHook` 追加 `PageWrite`（before/after 全页镜像），保证 WAL 先于数据页落盘。
-2. `Flush()`：在隐式事务中将可见行写入表页链，重写 `NEMOSTA1` 状态链与 `NEMOCAT1` catalog 链，刷新 `DatabaseHeader`（page 0 也走 WAL hook）。
-3. `Checkpoint()`：刷新数据与 WAL，写 `CheckpointBegin/CheckpointEnd`，更新 `DatabaseHeader.CheckpointLSN` 与 `master.nm`，再截断安全 WAL 段。
-4. `Open()`：校验 `data.nm` 头与页，执行 `recoverWAL()` 的 analysis/redo/undo，再加载状态、catalog 与表页；损坏 WAL 记录会直接拒绝打开。
-5. `TablePage` 的 slot offset 与 upper bound 使用 C++ `sizeof(PageHeader)`（40）而非序列化头长（36）作为坐标原点；Go 保留这一 4 字节偏移以读取 C++ golden 文件。
-6. 行可见性由 1 字节标志表达：`committed` 与 `deleted`；回滚行不会进入持久化页链。
-7. SCHEMA：NST1 表名保持裸名，schema 注册表与 `table -> schema` 映射写入保留 sequence 条目；catalog 写真实 `schema_id` + 裸表名。Go 加载时把裸表名还原为内部 `schema.table` 键。
+- 命令行工具与 WebUI，尚无 `cmd` 实现。
+- B+ 树页结构与多列索引，索引仍是内存结构。
+- 增量刷盘、页缓存与空闲页回收，提交时仍重写页链。
+- CHECK、FOREIGN KEY、CTE、ALTER COLUMN TYPE 等 SQL 特性。
+- Python 兼容层，不随仓库发布，只保留本地验证。
 
-## 多 SCHEMA 实现
+## 总体结构
 
-- Go 内部表名键为 `schema.table`，`main.t` 规范化为 `t`。
-- `DB.schemas` 保存 schema 名到 catalog schema id 的映射，`main` 固定为 1；新 schema id 从当前最大 id 递增，不受 DROP 后编号空洞影响。
-- `CREATE SCHEMA` / `DROP SCHEMA` 在 NST1 中以保留 sequence 名 `__nemo_schema__<name>` 持久化；`DROP SCHEMA` 对非空 schema 返回错误。
-- 表到 schema 的关系以 `__nemo_table_schema__<bare_table>` 持久化，Go 加载时恢复内部限定名。
-- 为了被 C++ `state_storage` 接受，NST1 与 catalog 中的表名都写裸名；catalog 保留真实 `schema_id`。
-- 因为 C++ 按裸表名索引 SQL state，Go 侧拒绝跨 schema 同名裸表；C++ SQL 层不能解析 `schema.table`，只能按裸名访问非 main 表。
+```mermaid
+flowchart LR
+    APP[Go 应用] --> DRV[database/sql 驱动]
+    APP --> API[C ABI]
+    DRV --> ENG[engine]
+    API --> ENG
+    ENG --> SQL[SQL 解析与执行]
+    ENG --> TX[事务与 MVCC]
+    ENG --> ST[页、WAL 与恢复]
+```
 
-## Python 绑定
+图说明：应用经驱动或 C ABI 进入引擎，引擎内部按 SQL、事务、存储三层协作，三者共享同一套 `Value` 与页格式。
 
-- Go 侧导出 `nemo_open/close/flush/checkpoint/begin/commit/rollback/exec/version/free_string`。
-- `nemo_exec` 使用 JSON-over-C ABI 传递 SQL 参数与结果，避免手写变长结构体跨语言 ABI。
-- `_nemo.py` 复现 pybind11 模块的类与属性，包括 `Connection` 上的活动事务状态：SQL `BEGIN/COMMIT/ROLLBACK` 会绑定/结束原生事务，后续 `execute` 自动携带 `txid`。
-- `RETURNING` 语句由绑定层路由到 `Query` 路径，确保结果列和行返回给 Python。
+| 模块 | 职责 |
+| --- | --- |
+| `engine/format*.go` | 8KB 页、记录、类型序列化、NST1/NCAT1 元数据链 |
+| `engine/sqlx.go` | 词法、递归下降解析、AST |
+| `engine/execx.go` | DDL、DML、查询、聚合、窗口、集合运算、索引探测 |
+| `engine/tx.go` | 事务生命周期、私有写集、保存点、提交协议 |
+| `engine/mvcc.go` | 行版本链、快照物化、冲突检测、版本回收 |
+| `engine/wal.go` | WAL 段、记录、ARIES analysis/redo/undo、checkpoint 状态 |
+| `engine/engine.go` | 打开/关闭、刷页、checkpoint、恢复入口 |
+| `driver` | `database/sql` 适配、DSN、进程内句柄 registry |
+| `bindings/go` | c-shared C ABI，JSON 边界 |
 
-## 驱动层
+## 关键流程
 
-- `driver.Driver.Open` 解析 DSN 并从进程级 registry 获取或创建共享 `engine.DB`。
-- `Conn` 实现 `ExecContext`、`QueryContext`、`BeginTx`、`Ping`；`Stmt` 实现 Context 变体。
-- `engine.Value` 到 `driver.Value` 的映射按 `TypeID` 完成：整数/日期时间→`int64`，浮点→`float64`，字符串/JSON/网络类型→`string`，字节类型→`[]byte`。
+### 提交
 
-## 验证与剩余工作
+事务在 `Begin` 时捕获 `commitTS` 作为快照。写操作只修改事务私有 COW 视图，并按逻辑 rowID 记录 dirty 行；读路径先看私有视图，因此读自己的写。
 
-当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、P1 谓词/NULL/BIGINT/NUMERIC/窗口/索引/范围索引/日期时间/派生表副作用回归、崩溃恢复后自动 checkpoint、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。`fromRows` 现在在物化 FROM 时一次性返回列元数据，避免派生表/视图被二次执行（修复 `nextval()` 多调）。多值 `VALUES` 批量写入已验证；行级 MVCC 回归覆盖快照隔离、读自己的写、不同行并发写、同行写冲突、删除/插入对快照的影响、长读不阻塞写与并发插入。SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是把内存版本链落盘并升级为增量持久化，把内存索引升级为 B+ 树页结构以支持多列索引与 ORDER BY 利用索引，详见 `docs/performance.md`。
+提交在 `DB.mu` 内按以下顺序执行：
+
+1. `computeDeltasLocked` 生成行级变更并做按行写写冲突检测。
+2. 生成仅含本事务写集的 overlay，`persistPagesWith` 用它序列化页链，不把未提交行写入共享表。
+3. 追加 WAL commit 记录。
+4. `installDeltasLocked` 把已持久化的变更安装到共享表与版本链。
+5. 推进 `publishTS` 与 `commitTS`，新快照才能看到本次提交。
+
+页写或 WAL append 失败时追加 abort/end，不安装内存版本；恢复阶段按 loser 事务回滚页写。`Checkpoint`、`Close` 与 `TRUNCATE` 在存在活跃事务时拒绝执行，避免把中间状态落盘。
+
+### 读取
+
+显式事务使用 `snapshotTS` 从版本链物化快照；非事务语句使用当前 `commitTS`。当 `snapshotTS` 小于 `publishTS` 时，读路径走 `snapshotTable`，否则直接读共享表。
+
+索引是内存哈希与排序键结构，覆盖单列等值与范围探测。索引候选集只是 WHERE 的超集，最终结果仍由 WHERE 完整求值；索引不改变语义，只减少扫描范围。
+
+### 恢复与检查点
+
+`Open` 校验 `data.nm` 头与页，执行 WAL 的 analysis/redo/undo，再加载 NST1 状态与 NCAT1 catalog。最后一条残记录可安全截断；中间损坏或空段仍拒绝打开。
+
+`Checkpoint` 刷新数据与 WAL，写 `CheckpointBegin/CheckpointEnd` 与 `master.nm`，更新 `DatabaseHeader.CheckpointLSN`，再截断安全 WAL 段。每次非干净打开后会自动 checkpoint，避免 WAL 跨重启无限增长。
+
+## 数据与存储
+
+`data.nm` 页 0 是 128 字节 `DatabaseHeader`，页大小为 8192 字节，页头 36 字节。表页为 slotted page，slot offset 与 upper bound 使用 C++ `sizeof(PageHeader)=40` 的坐标原点，Go 保留 4 字节偏移以读取 C++ 文件。
+
+记录由 40 字节记录头、null bitmap、定长区与变长 offset 数组组成。表数据通过 NST1 状态链记录的 `RecordID` 定位；catalog 使用 NCAT1 链描述 schema、表、列、索引与序列。
+
+WAL 段头 24 字节，记录头 41 字节，记录类型包括事务控制、页写、CLR 与 checkpoint 状态。页写保存 before/after 全页镜像，page 0 也纳入 WAL。
+
+多 schema 的内部表名键为 `schema.table`，`main.t` 规范化为 `t`。NST1 与 catalog 仍写裸表名加真实 schema id，schema 与 table→schema 映射编码为保留 sequence，以便 C++ 引擎按裸表名打开。
+
+## 风险与取舍
+
+| 风险 | 现状 | 取舍 |
+| --- | --- | --- |
+| 全库常驻内存 | 所有行在内存，提交时全表重写页链 | 先保证正确性与格式兼容，增量持久化后置 |
+| 版本链回收 | 按最老活跃快照裁剪版本并删除空 chain；长事务会保留更多旧版本 | 版本数量与活跃快照时长成正比 |
+| 语句级快照 | 显式事务有固定 snapshotTS，非事务语句每次读 commitTS | FROM、索引探测与 JOIN 可能看到不同提交点 |
+| DDL 与约束 | CHECK/FK/CTE/ALTER COLUMN TYPE 未实现，NOT NULL 边界不完整 | 不作为当前 SQL 能力承诺 |
+| 索引能力 | 内存索引，单列等值/范围，无 B+ 树、多列与 ORDER BY 利用 | 满足当前测试矩阵，后续替换为页结构 |
+| 多进程 | advisory lock 为 best-effort | 与 C++ 行为一致，CLI 需要独占锁 |
+| C ABI | JSON 传参/结果，大整数存在精度边界 | 绑定层仍需收紧类型映射 |
+
+## 验证
+
+`go test ./...`、`go vet ./...` 与 `go test -race ./...` 均通过；`engine` 语句覆盖率约 56%。C++ ↔ Go golden `.nm` 双向读取、双向 crash 恢复与 32 用例差分矩阵均有测试。
+
+Python 兼容测试集不随仓库发布，README 所述 90 用例只能在本机自备测试集时运行。
+
+## 变更日志
+
+| 日期 | 版本 | 变更 |
+| --- | --- | --- |
+| 2026-12-07 | 1.0 | 重写架构文档：补充提交协议、MVCC 读路径、范围与非目标、风险表 |
