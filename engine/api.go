@@ -50,11 +50,12 @@ type SequenceInfo struct {
 
 // Catalog is an immutable snapshot of database metadata.
 type Catalog struct {
-	Schemas   []string
-	Tables    []TableInfo
-	Views     map[string]string
-	Indexes   []IndexInfo
-	Sequences []SequenceInfo
+	Schemas         []string
+	ExternalSchemas []string
+	Tables          []TableInfo
+	Views           map[string]string
+	Indexes         []IndexInfo
+	Sequences       []SequenceInfo
 }
 
 // Catalog returns a deep snapshot of all metadata. Callers may freely mutate
@@ -66,13 +67,17 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	c := Catalog{
-		Schemas:   make([]string, 0, len(d.schemas)),
-		Views:     make(map[string]string, len(d.views)),
-		Indexes:   make([]IndexInfo, 0, len(d.indexes)),
-		Sequences: make([]SequenceInfo, 0, len(d.sequences)),
+		Schemas:         make([]string, 0, len(d.schemas)),
+		ExternalSchemas: make([]string, 0, len(d.externalSchemas)),
+		Views:           make(map[string]string, len(d.views)),
+		Indexes:         make([]IndexInfo, 0, len(d.indexes)),
+		Sequences:       make([]SequenceInfo, 0, len(d.sequences)),
 	}
 	for name := range d.schemas {
 		c.Schemas = append(c.Schemas, name)
+	}
+	for name := range d.externalSchemas {
+		c.ExternalSchemas = append(c.ExternalSchemas, name)
 	}
 	for name, sql := range d.views {
 		c.Views[name] = sql
@@ -108,6 +113,7 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 		c.Tables = append(c.Tables, info)
 	}
 	sortStrings(c.Schemas)
+	sortStrings(c.ExternalSchemas)
 	return c, nil
 }
 
