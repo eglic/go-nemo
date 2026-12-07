@@ -80,7 +80,7 @@ usage:
   nss-nemo archive <db> [-o out.nmz]
   nss-nemo extract file.nmz -o <dir> [--force]
   nss-nemo vacuum <db>                 compact table pages and state
-  nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix /nss] [--dev ./web]
+  nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] [--dev <dir>]
 `)
 }
 
