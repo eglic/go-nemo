@@ -74,7 +74,7 @@ flowchart LR
 
 `Open` 校验 `data.nm` 头与页，执行 WAL 的 analysis/redo/undo，再加载 state。state 包含表、约束、索引根；逻辑 RowID 写在记录头，Open 扫描表页重建 `RecordID`/`RowID`。version-log 根与 content version 在数据库 header。
 
-`Checkpoint` 刷新数据与 WAL，写 `CheckpointBegin/CheckpointEnd` 与 `master.nm`，更新 `DatabaseHeader.CheckpointLSN`，再截断安全 WAL 段。
+`Checkpoint` 不再重写表页：它刷新 state、索引、free bitmap 与 header，写 `CheckpointBegin/CheckpointEnd` 与 `master.nm`，更新 `DatabaseHeader.CheckpointLSN`，再截断安全 WAL 段。`VACUUM` 才执行全表重写与尾页回收。
 
 ## 数据与存储
 
@@ -88,7 +88,7 @@ WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存
 
 | 风险 | 现状 | 取舍 |
 | --- | --- | --- |
-| checkpoint/Close | 仍重写表页与 state | 和 VACUUM/压缩一起做增量维护 |
+| checkpoint/Close | 只写元数据，不压缩表页 | 删除后的空间回收依赖显式 VACUUM |
 | UPDATE/DELETE | 无索引时扫描全表定位目标 | 写只改目标 slot，但读放大仍是 O(N) |
 | 索引表 | DML 后根失效，checkpoint 重建 B+ 树 | 写入不再全表重写，但首次索引查询/checkpoint 有 O(N) 成本 |
 | Open 成本 | 从表页扫描重建 RecordID/RowID | 大库启动是 O(rows)，后续做增量句柄加载/校验 |

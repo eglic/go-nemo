@@ -292,7 +292,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		// WAL replay restores the tree images; rebuilding here would double-
 		// free pages before the bitmap is refreshed.
 		d.mu.Lock()
-		ckptErr := d.checkpointLocked()
+		ckptErr := d.checkpointLocked(false)
 		d.mu.Unlock()
 		if ckptErr != nil {
 			return cleanup(fmt.Errorf("checkpoint after recovery: %w", ckptErr))
@@ -422,10 +422,10 @@ func (d *DB) persistPages() error {
 // overlay lets a committing transaction serialize its own write set without
 // first installing uncommitted rows into shared tables.
 func (d *DB) persistPagesWith(overrides map[string]*Table) error {
-	return d.persistPagesWithOptions(overrides, nil)
+	return d.persistPagesWithOptions(overrides, nil, false)
 }
 
-func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[string]bool) error {
+func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[string]bool, skipTables bool) error {
 	// 1. Table pages. Reuse the existing chain where possible.
 	tableState := make(map[string]*Table, len(d.tables))
 	for name, t := range d.tables {
@@ -438,139 +438,141 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 		src.mu.RUnlock()
 	}
 
-	for _, name := range sortedKeys(tableState) {
-		if skip[name] {
-			continue
-		}
-		t := tableState[name]
-		t.mu.Lock()
-		layout := newTupleLayout(columnTypes(t.Cols))
-		var chain []Page
-		if t.RootPage != 0 {
-			ids := []uint64{}
-			for id := t.RootPage; validPageID(id); {
-				p, err := d.pf.readPage(id)
-				if err != nil {
-					t.mu.Unlock()
-					return err
-				}
-				ids = append(ids, id)
-				id = asTablePage(p).next()
-			}
-			for _, id := range ids {
-				p, err := d.pf.readPage(id)
-				if err != nil {
-					t.mu.Unlock()
-					return err
-				}
-				tp := asTablePage(p)
-				tp.init()
-				tp.setHeader(p.header())
-				chain = append(chain, p)
-			}
-		}
-		recordIDs := make([]RecordID, 0, len(t.Rows))
-		for i := range t.Rows {
-			if !isRowVisible(t.Flags, i) {
-				recordIDs = append(recordIDs, RecordID{})
+	if !skipTables {
+		for _, name := range sortedKeys(tableState) {
+			if skip[name] {
 				continue
 			}
-			// Overlays carry real rows; shared tables may be sparse, so
-			// resolve through the bounded row window before serializing.
-			row := t.Rows[i]
-			if row == nil {
-				var err error
-				row, err = t.rowAt(i)
+			t := tableState[name]
+			t.mu.Lock()
+			layout := newTupleLayout(columnTypes(t.Cols))
+			var chain []Page
+			if t.RootPage != 0 {
+				ids := []uint64{}
+				for id := t.RootPage; validPageID(id); {
+					p, err := d.pf.readPage(id)
+					if err != nil {
+						t.mu.Unlock()
+						return err
+					}
+					ids = append(ids, id)
+					id = asTablePage(p).next()
+				}
+				for _, id := range ids {
+					p, err := d.pf.readPage(id)
+					if err != nil {
+						t.mu.Unlock()
+						return err
+					}
+					tp := asTablePage(p)
+					tp.init()
+					tp.setHeader(p.header())
+					chain = append(chain, p)
+				}
+			}
+			recordIDs := make([]RecordID, 0, len(t.Rows))
+			for i := range t.Rows {
+				if !isRowVisible(t.Flags, i) {
+					recordIDs = append(recordIDs, RecordID{})
+					continue
+				}
+				// Overlays carry real rows; shared tables may be sparse, so
+				// resolve through the bounded row window before serializing.
+				row := t.Rows[i]
+				if row == nil {
+					var err error
+					row, err = t.rowAt(i)
+					if err != nil {
+						t.mu.Unlock()
+						return err
+					}
+				}
+				normalized := make([]Value, len(row))
+				for j, v := range row {
+					cv, err := v.CastTo(t.Cols[j].Type)
+					if err != nil {
+						t.mu.Unlock()
+						return err
+					}
+					normalized[j] = cv
+				}
+				b, err := serializeRecordWithID(normalized, layout, t.RowIDs[i])
 				if err != nil {
 					t.mu.Unlock()
 					return err
 				}
-			}
-			normalized := make([]Value, len(row))
-			for j, v := range row {
-				cv, err := v.CastTo(t.Cols[j].Type)
-				if err != nil {
-					t.mu.Unlock()
-					return err
+				placed := false
+				for _, p := range chain {
+					id, err := asTablePage(p).insert(b)
+					if err == nil {
+						recordIDs = append(recordIDs, id)
+						placed = true
+						break
+					}
+					asTablePage(p).compact()
+					id, err = asTablePage(p).insert(b)
+					if err == nil {
+						recordIDs = append(recordIDs, id)
+						placed = true
+						break
+					}
 				}
-				normalized[j] = cv
-			}
-			b, err := serializeRecordWithID(normalized, layout, t.RowIDs[i])
-			if err != nil {
-				t.mu.Unlock()
-				return err
-			}
-			placed := false
-			for _, p := range chain {
-				id, err := asTablePage(p).insert(b)
-				if err == nil {
+				if !placed {
+					_, p, err := d.pf.allocatePage()
+					if err != nil {
+						t.mu.Unlock()
+						return err
+					}
+					tp := asTablePage(p)
+					tp.init()
+					chain = append(chain, p)
+					id, err := tp.insert(b)
+					if err != nil {
+						t.mu.Unlock()
+						return err
+					}
 					recordIDs = append(recordIDs, id)
-					placed = true
-					break
-				}
-				asTablePage(p).compact()
-				id, err = asTablePage(p).insert(b)
-				if err == nil {
-					recordIDs = append(recordIDs, id)
-					placed = true
-					break
 				}
 			}
-			if !placed {
-				_, p, err := d.pf.allocatePage()
-				if err != nil {
-					t.mu.Unlock()
-					return err
-				}
+			// Rows are packed from the front, so any page left with zero live
+			// records is a trailing page made redundant by deletes or a shrink.
+			// Trim it from the chain and return it to the free set. This keeps the
+			// file from growing monotonically under churn and gives VACUUM its
+			// compaction semantics without a separate rewrite pass.
+			trimAt := len(chain)
+			for trimAt > 0 && asTablePage(chain[trimAt-1]).live() == 0 {
+				trimAt--
+			}
+			if trimAt < len(chain) {
+				d.pf.releasePages(pageIDs(chain[trimAt:]))
+				chain = chain[:trimAt]
+			}
+			for i, p := range chain {
 				tp := asTablePage(p)
-				tp.init()
-				chain = append(chain, p)
-				id, err := tp.insert(b)
-				if err != nil {
+				if i+1 < len(chain) {
+					tp.setNext(chain[i+1].header().PageID)
+				} else {
+					tp.setNext(invalidPageID)
+				}
+				h := p.header()
+				h.PayloadSize = uint32(pageSize - pageHeaderSize)
+				p.setHeader(h)
+			}
+			for _, p := range chain {
+				if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
 					t.mu.Unlock()
 					return err
 				}
-				recordIDs = append(recordIDs, id)
 			}
-		}
-		// Rows are packed from the front, so any page left with zero live
-		// records is a trailing page made redundant by deletes or a shrink.
-		// Trim it from the chain and return it to the free set. This keeps the
-		// file from growing monotonically under churn and gives VACUUM its
-		// compaction semantics without a separate rewrite pass.
-		trimAt := len(chain)
-		for trimAt > 0 && asTablePage(chain[trimAt-1]).live() == 0 {
-			trimAt--
-		}
-		if trimAt < len(chain) {
-			d.pf.releasePages(pageIDs(chain[trimAt:]))
-			chain = chain[:trimAt]
-		}
-		for i, p := range chain {
-			tp := asTablePage(p)
-			if i+1 < len(chain) {
-				tp.setNext(chain[i+1].header().PageID)
+			if len(chain) > 0 {
+				t.RootPage = chain[0].header().PageID
 			} else {
-				tp.setNext(invalidPageID)
+				t.RootPage = 0
 			}
-			h := p.header()
-			h.PayloadSize = uint32(pageSize - pageHeaderSize)
-			p.setHeader(h)
+			t.RecordIDs = recordIDs
+			t.pageCacheCurrent = true
+			t.mu.Unlock()
 		}
-		for _, p := range chain {
-			if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
-				t.mu.Unlock()
-				return err
-			}
-		}
-		if len(chain) > 0 {
-			t.RootPage = chain[0].header().PageID
-		} else {
-			t.RootPage = 0
-		}
-		t.RecordIDs = recordIDs
-		t.pageCacheCurrent = true
-		t.mu.Unlock()
 	}
 
 	// 4. B+ tree index pages. Build fresh trees from the persisted table
@@ -735,13 +737,18 @@ func (d *DB) flushWithVisibility(visibleTS uint64) error {
 
 // checkpointLocked mirrors CheckpointManager::perform_checkpoint.
 // d.mu must be held.
-func (d *DB) checkpointLocked() error {
+func (d *DB) checkpointLocked(compact bool) error {
 	if d.readOnly {
 		return wrapError(ErrorReadOnly, ErrReadOnly, "database is read-only")
 	}
 	old := d.walTxn
 	d.walTxn = 0
-	err := d.persistPages()
+	var err error
+	if compact {
+		err = d.persistPages()
+	} else {
+		err = d.persistPagesWithOptions(nil, nil, true)
+	}
 	d.walTxn = old
 	if err != nil {
 		return err
@@ -788,7 +795,7 @@ func (d *DB) Checkpoint() error {
 	if n := d.active.count(); n > 0 {
 		return fmt.Errorf("checkpoint blocked by %d active transaction(s)", n)
 	}
-	return d.checkpointLocked()
+	return d.checkpointLocked(false)
 }
 
 // Close checkpoints, then releases the WAL and data file handles.
@@ -804,7 +811,7 @@ func (d *DB) Close() error {
 	}
 	var err error
 	if !d.readOnly {
-		err = d.checkpointLocked()
+		err = d.checkpointLocked(false)
 	}
 	d.closed = true
 	// The final header flush in pf.close() must not append to a closed WAL.

@@ -133,3 +133,39 @@ func BenchmarkIndexedAutocommitInsert(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkCheckpoint10k measures metadata-only checkpoint after a 10k-row
+// seed. VACUUM still performs the full table rewrite; Checkpoint no longer does.
+func BenchmarkCheckpoint10k(b *testing.B) {
+	db, err := Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		b.StopTimer()
+		_ = db.Close()
+	}()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE c (id INTEGER, v TEXT)", nil); err != nil {
+		b.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 10000; i++ {
+		if _, err := tx.Exec(ctx, "INSERT INTO c VALUES (?, ?)", []any{int64(i), "seed"}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := db.Checkpoint(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

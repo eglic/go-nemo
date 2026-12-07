@@ -373,7 +373,7 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 		}
 		overrides[name] = overlay
 	}
-	err = d.persistPagesWithOptions(overrides, fast)
+	err = d.persistPagesWithOptions(overrides, fast, false)
 	d.walTxn = old
 	if err != nil {
 		restoreRoots()

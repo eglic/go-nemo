@@ -60,6 +60,14 @@ go test ./engine -run '^$' -bench 'BenchmarkAutocommit(Insert|Update)' -benchtim
 | 1,000 | 12.9 ms | 0.89 MB |
 | 10,000 | 16.7 ms | 4.20 MB |
 
+10,000 行表的 metadata-only checkpoint：
+
+| 操作 | 耗时 | 分配 |
+| --- | ---: | ---: |
+| `Checkpoint` | 13.9 ms | 0.33 MB |
+
+`VACUUM` 仍执行全表重写与压缩；上表不是 VACUUM 指标。
+
 改造前，10,000 行表的单行 INSERT 为约 1.19 s、1.06 GB 分配。当前插入路径不再整表重写页链，也不在无索引/无约束的 autocommit 场景复制整表行。
 
 ## 解释
@@ -68,12 +76,13 @@ INSERT 的剩余成本主要来自固定提交开销、WAL/fsync 和 header/stat
 
 UPDATE 仍要扫描全表定位目标行；在没有索引时这是 O(N) 的读放大。写只修改目标记录槽，不再重写整表。分配主要来自逐行 `rowAt` 解码，而不是整表 COW。
 
-checkpoint、`Close` 和 VACUUM 仍会重写表页与 state；它们的耗时没有包含在上表的单条写入指标里。
+checkpoint/`Close` 不再重写表页，只写 state、索引、free bitmap 与 header；VACUUM 仍做全表压缩。
 
 ## 局限
 
 - 只覆盖 10,000 行级别，没有百万行或并发压测。
 - 只覆盖单进程、本地文件系统；没有网络盘或低 fsync 环境。
+- checkpoint 不压缩表页；频繁删除后的空间回收要显式执行 VACUUM。
 - 带索引表的 DML 不再重写整表页，但索引根会失效；查询退回哈希缓存，checkpoint 时重建 B+ 树。
 - 显式事务 DML 与旧快照读取都使用惰性快照；剩余成本主要是改表页重建和 checkpoint。
 - Open 仍需扫描表页重建 `RecordID`/`RowID`，大库启动是 O(rows)。

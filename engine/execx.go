@@ -209,7 +209,7 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 		// persistPages repacks every table from the front and releases trailing
 		// empty pages into the free chain. Checkpoint also truncates the WAL,
 		// matching the C++ "compact on checkpoint or VACUUM" behaviour.
-		return Result{}, d.Checkpoint()
+		return Result{}, d.checkpointLocked(true)
 	default:
 		return Result{}, nil
 	}
