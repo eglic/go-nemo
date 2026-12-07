@@ -18,14 +18,14 @@
 - WAL/ARIES、崩溃恢复、SQL 差分矩阵有可验证测试；
 - `DS.md` 指出的 P0 数据正确性问题已修复并有回归测试。
 
-已完成两批 P1 修复：减法/NOT 谓词/IS 布尔/NULL 比较/ORDER BY 非投影列、BIGINT 精确整数运算、NUMERIC 定点运算；以及窗口函数真实语义、运行时索引与唯一约束。仍需完成的是：行级 MVCC 与存储模型、真实 B+ 树页结构、API 完整度，以及性能/稳定性工程化。
+已完成三批 P1 修复：减法/NOT 谓词/IS 布尔/NULL 比较/ORDER BY 非投影列、BIGINT 精确整数运算、NUMERIC 定点运算；窗口函数真实语义、运行时索引与唯一约束；派生表/视图 `nextval()` 单次求值、日期时间语义一致、索引范围谓词、恢复后自动 checkpoint。仍需完成的是：行级 MVCC 与存储模型、真实 B+ 树页结构、多列索引、API 完整度，以及性能/稳定性工程化。
 
 | 领域 | 状态 |
 |---|---|
 | py-nemo 测试集 | 已通过：90 passed / 0 failed / 0 skipped |
 | C++ ↔ Go 文件双向读取 | 极小 golden 矩阵双向通过；带 schema 的 Go 库也可被 C++ 打开 |
-| WAL / ARIES 恢复链 | 双向 crash/loser undo 通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；Commit 崩溃窗口仍需继续收紧 |
-| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA、窗口函数、等值索引扫描、UNIQUE/PRIMARY KEY 约束可用 |
+| WAL / ARIES 恢复链 | 双向 crash/loser undo 通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；恢复后自动 checkpoint，WAL 不再跨重启无限累积 |
+| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA、窗口函数、等值+范围索引扫描、UNIQUE/PRIMARY KEY 约束可用 |
 | 类型系统 | 30 个 `TypeID` 数值与 C++ 对齐；BIGINT 走 int64 精确运算，NUMERIC 走定点小数运算 |
 | 事务与隔离 | 事务私有 copy-on-write view；UPDATE/DELETE/savepoint 回滚、读已提交、原子提交均有回归测试 |
 | 并发 | `writeMu` 串行化写事务，`txMu` 独立分配事务 ID；并发读写/自增与 Flush 竞态用例通过 `-race` |
@@ -205,14 +205,14 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 | 数组 | `array_append` `array_prepend` `array_concat` `array_contains` `array_get` `array_length` `array_cardinality` `array_is_empty` `array_first` `array_last` `array_sum` `array_avg` `array_min` `array_max` `array_distinct` `array_sort` `array_reverse` `array_slice` `array_dims` `array_ndims` `array_lower` `array_upper` `array_to_string` |
 | 字典 | `dict_size` `dict_is_empty` `dict_has_key` `dict_get` `dict_get_or` `dict_set` `dict_remove` `dict_keys` `dict_values` `dict_merge` |
 | JSON / JSONB | `array_to_json` `dict_to_json` `json_to_dict` `json_to_array` `json_valid` `json_length` `json_keys` `json_values` `json_extract` `json_value` `json_get_text` `json_get_int` `json_get_float` `json_get_bool` `json_typeof` `json_pretty` `json_contains` `json_exists` `json_insert` `json_set` `json_remove` `jsonb_extract` `jsonb_contains` `jsonb_set` |
-| 日期 / 时间 | `current_date` `current_time` `current_timestamp` `now` `date_part` |
+| 日期 / 时间 | `current_date` `current_time` `current_timestamp` `now` `date_part` `extract` |
 | UUID | `uuid_generate` `uuid_parse` `uuid_to_string` |
 | 网络 | `is_ipv4` `is_ipv6` `host` `netmask` |
 | 范围 | `range` `range_lower` `range_upper` `range_contains` |
 | 序列 | `nextval` `currval` `nextval_range` |
 | 聚合 | `count` `sum` `avg` `min` `max` `total` |
 
-覆盖的是 py-nemo 测试集所用集合；`substr` 别名注册顺序导致的 panic 已修复，日期时间模型仍有自相矛盾之处。
+覆盖的是 py-nemo 测试集所用集合；`substr` 别名注册顺序导致的 panic 已修复。`date_part`/`extract` 现在按参数类型（DATE 天数、TIME 午夜微秒、TIMESTAMP epoch 微秒、ISO 字符串）统一解释，`extract` 作为 `date_part` 别名注册。
 
 ---
 
@@ -260,7 +260,9 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 
 **已修复**：事务 ID 单一分配并从 WAL `maxTxnID` 恢复；尾部残 WAL 记录被容忍并截断；page 0 的 before/after 镜像纳入 WAL；关闭前会清除 WAL hook，避免写已关闭 WAL。
 
-**剩余缺口**：Commit 仍存在"刷页完成、commit 记录未追加"的极短崩溃窗口；恢复后尚未自动 checkpoint；真实损坏页/中间损坏段仍按设计拒绝打开。
+**恢复后自动 checkpoint**：`Open()` 在完成 WAL 恢复后自动发布 checkpoint、更新 `master.nm` 并截断安全 WAL 段，因此重复开库不会让 WAL 无限增长，干净重开无需 redo。已用崩溃注入测试验证：loser 事务即使页已落盘但 commit 记录缺失，恢复后仍被正确回滚，自动 checkpoint 不会复活它。
+
+**剩余缺口**：提交执行期间（共享表已 apply、commit 记录尚未追加的极短窗口）并发读可能提前看到新值——彻底消除需要把持久化改为从事务 view 直接序列化，属于行级 MVCC 改造范围；真实损坏页/中间损坏段仍按设计拒绝打开。
 
 ---
 
@@ -296,7 +298,7 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 差分矩阵：`passed=32 failed=0 known=12 total=32`（12 个差异均为 C++ 已知宽松/错误行为）。
 
-**重要**：上述测试是"功能走查 + P0/P1 回归"而非完整边界验证。`p0_test.go`、`p1_test.go`、`window_test.go` 与 `index_test.go` 覆盖事务/并发、SQL 谓词、NULL 语义、BIGINT/NUMERIC 精度、窗口帧与唯一约束；Commit 崩溃窗口、视图/子查询副作用、范围索引扫描与多列索引仍不在当前验证矩阵内。
+**重要**：上述测试是"功能走查 + P0/P1 回归"而非完整边界验证。`p0_test.go`、`p1_test.go`、`sideeffect_test.go`、`temporal_test.go`、`window_test.go`、`index_test.go`、`range_index_test.go` 与 `recovery_checkpoint_test.go` 覆盖事务/并发、SQL 谓词、NULL 语义、BIGINT/NUMERIC 精度、派生表/视图副作用、日期时间语义、窗口帧、等值/范围索引与唯一约束、崩溃恢复后 checkpoint；提交期间提前可见、多列索引与 B+ 树化仍不在当前验证矩阵内。
 
 ---
 
@@ -344,10 +346,17 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 - 列级 `UNIQUE` 被丢弃：现在生成内部唯一索引并在 INSERT/UPDATE 时拒绝冲突；`CREATE UNIQUE INDEX` 会校验已有数据；UPDATE 不再能造出重复主键。
 - 普通索引与唯一索引名重复时不再静默覆盖。
 
+**已修复的 P1 — 副作用、时间与索引范围**
+
+- 派生表/视图的 `nextval()` 被重复调用：列发现阶段不再二次执行子查询/视图，`SELECT *` 展开也复用一次物化结果，序列每行列只推进一次。
+- 视图 SQL 的字符串字面量丢失引号：重建时恢复单引号与转义，`nextval('s')` 视图可正常解析。
+- 日期时间模型矛盾：`date_part`/`extract` 按参数 Kind 统一解释（DATE/TIME/TIMESTAMP/ISO 字符串），`current_date()` 的结果可正确取到年份。
+- 索引仅支持等值：现在 `>`/`>=`/`<`/`<=`/`BETWEEN` 与翻转写法走索引范围探测，结果与全表扫描一致。
+
 **P1 — 仍未完成**
 
-- 视图/子查询被重复执行（`nextval()` 多调）；日期时间模型矛盾。
-- 索引仅支持单列等值探测；范围谓词、多列索引、ORDER BY 利用索引尚未实现，且索引结构是内存哈希表而非 B+ 树。
+- 多列索引、ORDER BY 利用索引尚未实现；索引结构是内存哈希/范围键扫描而非 B+ 树页结构。
+- 提交执行期间并发读可能提前看到新值（需行级 MVCC 改造）。
 
 **P2 — API / 风格**
 
@@ -357,12 +366,10 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 ### 若继续推进的优先级
 
-1. **收紧 Commit 崩溃窗口**：保证 commit 记录与页刷盘的顺序可恢复，并在恢复后自动 checkpoint。
-2. **减小 COW 粒度**：利用记录头 32B MVCC 位承载事务信息与 undo 链，从整表 COW 过渡到行级版本。
-3. **索引结构升级**：从内存哈希索引演进为 B+ 树页结构，支持范围扫描、多列索引与 ORDER BY 利用索引。
-4. **视图/子查询副作用**：修复 `nextval()` 被重复调用，统一求值次数。
-5. **类型边界**：补齐复合类型、日期时间模型和驱动层大整数映射。
-6. **对齐文档承诺**：`EXPLAIN`、`statistics` 等占位能力不应表现为可用。
+1. **减小 COW 粒度**：利用记录头 32B MVCC 位承载事务信息与 undo 链，从整表 COW 过渡到行级版本，同时消除提交期间提前可见。
+2. **索引结构升级**：从内存哈希/范围键演进为 B+ 树页结构，支持多列索引与 ORDER BY 利用索引。
+3. **类型边界**：补齐复合类型运行时处理与驱动层大整数/`time.Time` 映射。
+4. **对齐文档承诺**：`EXPLAIN`、`statistics` 等占位能力不应表现为可用。
 
 ---
 

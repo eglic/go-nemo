@@ -40,6 +40,64 @@ func asString(v Value) string { return v.String() }
 func asFloat(v Value) float64 { return valueNumber(v) }
 func asInt(v Value) int64     { return int64(valueNumber(v)) }
 
+// temporalValueToTime interprets a temporal Value according to its declared
+// kind. This is the single place that maps the on-disk integer encodings to a
+// civil time, so date_part/extract agree with current_date/current_time and
+// with TIMESTAMP columns. Encodings (kept stable for disk compatibility):
+//
+//	DATE                -> days since 1970-01-01 (UTC)
+//	TIME                -> microseconds since midnight
+//	TIMESTAMP / TZ      -> microseconds since 1970-01-01 (UTC)
+//	INTERVAL / TEXT     -> ISO-8601 string "YYYY-MM-DD[T ]HH:MM:SS[.ffffff]"
+func temporalValueToTime(v Value) (time.Time, error) {
+	switch v.Kind {
+	case TypeDate:
+		return time.Unix(v.I*86400, 0).UTC(), nil
+	case TypeTime:
+		base := time.Unix(0, 0).UTC()
+		return base.Add(time.Duration(v.I) * time.Microsecond), nil
+	case TypeTimestamp, TypeTimestampTZ:
+		return time.Unix(0, v.I*int64(time.Microsecond)).UTC(), nil
+	case TypeText, TypeVarChar, TypeChar:
+		return parseISOTime(v.S)
+	default:
+		// Numeric columns produced by e.g. CAST still carry microsecond
+		// semantics, matching the historical date_part behaviour.
+		return parseISOTimeOrMicros(v)
+	}
+}
+
+var isoLayouts = []string{
+	"2006-01-02T15:04:05.999999Z07:00",
+	"2006-01-02T15:04:05Z07:00",
+	"2006-01-02 15:04:05.999999",
+	"2006-01-02T15:04:05.999999",
+	"2006-01-02 15:04:05",
+	"2006-01-02T15:04:05",
+	"2006-01-02",
+}
+
+func parseISOTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	for _, layout := range isoLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("cannot parse temporal value %q", s)
+}
+
+func parseISOTimeOrMicros(v Value) (time.Time, error) {
+	s := v.String()
+	if t, err := parseISOTime(s); err == nil {
+		return t, nil
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return time.Unix(0, n*int64(time.Microsecond)).UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("cannot parse temporal value %q", s)
+}
+
 func init() {
 	// ---- numeric ----
 	registerBuiltin("abs", func(a []Value) (Value, error) {
@@ -690,7 +748,11 @@ func init() {
 	registerBuiltin("now", builtins["current_timestamp"])
 	registerBuiltin("date_part", func(a []Value) (Value, error) {
 		field := strings.ToLower(asString(arg(a, 0)))
-		t := time.Unix(0, asInt(arg(a, 1))*int64(time.Microsecond))
+		v := arg(a, 1)
+		t, err := temporalValueToTime(v)
+		if err != nil {
+			return NullValue(), err
+		}
 		switch field {
 		case "year":
 			return IntValue(int64(t.Year())), nil
@@ -704,9 +766,16 @@ func init() {
 			return IntValue(int64(t.Minute())), nil
 		case "second":
 			return IntValue(int64(t.Second())), nil
+		case "epoch":
+			return IntValue(t.Unix()), nil
+		case "dow":
+			return IntValue(int64(t.Weekday())), nil
+		case "doy":
+			return IntValue(int64(t.YearDay())), nil
 		}
 		return FloatValue(0), nil
 	})
+	registerBuiltin("extract", builtins["date_part"])
 
 	// ---- UUID / network / range ----
 	registerBuiltin("uuid_generate", func(a []Value) (Value, error) {

@@ -137,6 +137,20 @@ func Open(dir string) (*DB, error) {
 	if max := wm.maxTransactionID(); max > d.nextTx {
 		d.nextTx = max
 	}
+	// After recovery, the data file already reflects the replayed/undone
+	// state. Publish a fresh checkpoint so the WAL does not grow without
+	// bound across repeated open/recover cycles, and so a clean reopen needs
+	// no redo at all.
+	if !fresh {
+		d.mu.Lock()
+		ckptErr := d.checkpointLocked()
+		d.mu.Unlock()
+		if ckptErr != nil {
+			_ = wm.close()
+			_ = pf.close()
+			return nil, fmt.Errorf("checkpoint after recovery: %w", ckptErr)
+		}
+	}
 	return d, nil
 }
 

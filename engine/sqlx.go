@@ -1070,7 +1070,14 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		p.acceptKw("AS")
 		parts := []string{}
 		for p.cur().kind != tokEOF && !p.sym(";") {
-			parts = append(parts, p.next().text)
+			t := p.next()
+			// tokString carries the literal without quotes; restore them so a
+			// reparsed view keeps string arguments (e.g. nextval('s')) intact.
+			if t.kind == tokString {
+				parts = append(parts, "'"+strings.ReplaceAll(t.text, "'", "''")+"'")
+			} else {
+				parts = append(parts, t.text)
+			}
 		}
 		s.ViewSQL = strings.Join(parts, " ")
 		return s, nil

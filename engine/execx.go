@@ -940,7 +940,7 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 		return combineSet(left, right, s.SetOp, s.SetAll), nil
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
-	rows, err := d.fromRows(s.From, args, tx)
+	rows, projectionCols, err := d.fromRows(s.From, args, tx)
 	if err != nil {
 		return ResultSet{}, err
 	}
@@ -997,7 +997,7 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 			env.agg = nil
 		}
 	} else {
-		cols, names := expandProjection(s.Proj, d.projectionColumns(s.From, args, tx), "")
+		cols, names := expandProjection(s.Proj, projectionCols, "")
 		rs.Columns = names
 		src = append(src, rows...)
 		d.applyWindows(s, &rs, src, env)
@@ -1050,33 +1050,6 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	return rs, nil
 }
 
-func (d *DB) projectionColumns(from []xtable, args []any, tx *Tx) []Column {
-	var cols []Column
-	for _, ref := range from {
-		if ref.Sub != nil {
-			rs, err := d.selectX(context.Background(), ref.Sub, args, tx)
-			if err != nil {
-				continue
-			}
-			for _, name := range rs.Columns {
-				cols = append(cols, Column{Name: name, Table: ref.Name})
-			}
-			continue
-		}
-		t, err := d.readTable(ref.Name, tx)
-		if err != nil {
-			continue
-		}
-		t.mu.RLock()
-		for _, c := range t.Cols {
-			c.Table = ref.Name
-			cols = append(cols, c)
-		}
-		t.mu.RUnlock()
-	}
-	return cols
-}
-
 // readTable returns the transaction-private view when one exists, otherwise
 // the shared table. DDL is autocommitted and never takes a private view.
 func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
@@ -1091,21 +1064,29 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	return d.table(name)
 }
 
-func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
+// fromRows materializes the FROM clause once and returns, alongside the row
+// contexts, the columns produced by each relation. Callers use those columns
+// to expand SELECT * without re-executing a derived table or view (which would
+// double-invoke side-effecting functions such as nextval()).
+func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, []Column, error) {
 	if len(refs) == 0 {
-		return []*rowCtx{{}}, nil
+		return []*rowCtx{{}}, nil, nil
 	}
 	rows := []*rowCtx{}
+	var cols []Column
 	first := refs[0]
 	if first.Sub != nil {
 		rs, err := d.selectX(context.Background(), first.Sub, args, tx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		names := rs.Columns
 		scopes := map[string]int{}
 		for _, r := range rs.Rows {
 			rows = append(rows, &rowCtx{values: r, names: names, scopes: scopes})
+		}
+		for _, n := range names {
+			cols = append(cols, Column{Name: n, Table: first.Name})
 		}
 	} else {
 		t, err := d.readTable(first.Name, tx)
@@ -1121,7 +1102,7 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
 					}
 				}
 			}
-			return nil, fmt.Errorf("table %q does not exist", first.Name)
+			return nil, nil, fmt.Errorf("table %q does not exist", first.Name)
 		}
 		alias := first.Alias
 		if alias == "" {
@@ -1130,6 +1111,11 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
 		names := columnNames(t.Cols)
 		scopes := map[string]int{alias: 0, first.Name: 0}
 		t.mu.RLock()
+		for _, c := range t.Cols {
+			cc := c
+			cc.Table = alias
+			cols = append(cols, cc)
+		}
 		for i, row := range t.Rows {
 			if !rowVisibleForTx(first.Name, t.Flags, i, tx) {
 				continue
@@ -1144,18 +1130,24 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
 	for _, ref := range refs[1:] {
 		right, err := d.tableRowsForJoin(ref, args, tx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		rows = combineJoin(rows, right, ref, &evalEnv{db: d, args: args, tx: tx})
+		cols = append(cols, right.cols...)
+		rows = combineJoin(rows, right.rows, ref, &evalEnv{db: d, args: args, tx: tx})
 	}
-	return rows, nil
+	return rows, cols, nil
 }
 
-func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) ([]*rowCtx, error) {
+type joinedRows struct {
+	rows []*rowCtx
+	cols []Column
+}
+
+func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) (joinedRows, error) {
 	if ref.Sub != nil {
 		rs, err := d.selectX(context.Background(), ref.Sub, args, tx)
 		if err != nil {
-			return nil, err
+			return joinedRows{}, err
 		}
 		out := []*rowCtx{}
 		names := rs.Columns
@@ -1163,11 +1155,15 @@ func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) ([]*rowCtx, error)
 		for _, r := range rs.Rows {
 			out = append(out, &rowCtx{values: r, names: names, scopes: scopes})
 		}
-		return out, nil
+		var cols []Column
+		for _, n := range names {
+			cols = append(cols, Column{Name: n, Table: ref.Alias})
+		}
+		return joinedRows{rows: out, cols: cols}, nil
 	}
 	t, err := d.readTable(ref.Name, tx)
 	if err != nil {
-		return nil, fmt.Errorf("table %q does not exist", ref.Name)
+		return joinedRows{}, fmt.Errorf("table %q does not exist", ref.Name)
 	}
 	out := []*rowCtx{}
 	alias := ref.Alias
@@ -1176,15 +1172,21 @@ func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) ([]*rowCtx, error)
 	}
 	names := columnNames(t.Cols)
 	scopes := map[string]int{alias: 0, ref.Name: 0}
+	var cols []Column
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	for _, c := range t.Cols {
+		cc := c
+		cc.Table = alias
+		cols = append(cols, cc)
+	}
 	for i, row := range t.Rows {
 		if !rowVisibleForTx(ref.Name, t.Flags, i, tx) {
 			continue
 		}
 		out = append(out, &rowCtx{values: row, names: names, scopes: scopes})
 	}
-	return out, nil
+	return joinedRows{rows: out, cols: cols}, nil
 }
 
 func combineJoin(left, right []*rowCtx, ref xtable, env *evalEnv) []*rowCtx {

@@ -7,6 +7,7 @@ package engine
 
 import (
 	"fmt"
+	"math/big"
 	"sort"
 	"strings"
 )
@@ -129,53 +130,158 @@ func invalidateIndexCache(t *Table) {
 	t.mu.Unlock()
 }
 
-// indexProbe describes a recognised single-column equality predicate.
+// indexProbe describes a recognised single-column predicate. Op is one of
+// "=", ">", ">=", "<", "<=", "BETWEEN"; Lo/Hi hold the comparison bounds
+// (for "=" only Lo is set).
 type indexProbe struct {
 	table  string
 	column string
-	value  Value
+	op     string
+	lo     Value
+	hi     Value
 }
 
-func (d *DB) probeIndex(s *xselect, args []any, tx *Tx, env *evalEnv) *indexProbe {
-	if s.Where == nil || len(s.From) != 1 || s.From[0].Sub != nil {
-		return nil
+// probeSimple extracts a column-vs-literal comparison and normalises it so the
+// column is always on the left (flipping the operator when necessary).
+func (d *DB) probeSimple(s *xselect, e xexpr, env *evalEnv) (*indexProbe, bool) {
+	b, ok := e.(*binaryExpr)
+	if !ok {
+		return nil, false
 	}
-	b, ok := s.Where.(*binaryExpr)
-	if !ok || b.Op != "=" {
-		return nil
-	}
+	flip := map[string]string{"<": ">", "<=": ">=", ">": "<", ">=": "<="}
+	op := b.Op
 	var col *colExpr
 	var valueExpr xexpr
 	if c, ok := b.L.(*colExpr); ok {
 		col, valueExpr = c, b.R
 	} else if c, ok := b.R.(*colExpr); ok {
 		col, valueExpr = c, b.L
+		if f, ok := flip[op]; ok {
+			op = f
+		}
 	} else {
-		return nil
+		return nil, false
+	}
+	switch op {
+	case "=", ">", ">=", "<", "<=":
+	default:
+		return nil, false
 	}
 	switch valueExpr.(type) {
 	case *litExpr, *paramExpr:
 	default:
-		return nil
+		return nil, false
 	}
 	alias := s.From[0].Name
 	if s.From[0].Alias != "" {
 		alias = s.From[0].Alias
 	}
 	if col.Table != "" && !strings.EqualFold(col.Table, alias) && !strings.EqualFold(col.Table, s.From[0].Name) {
-		return nil
+		return nil, false
 	}
 	v, err := evalX(valueExpr, &rowCtx{}, env)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	for _, idx := range d.tableIndexes(s.From[0].Name) {
 		if strings.EqualFold(idx.Column, col.Name) {
-			return &indexProbe{table: s.From[0].Name, column: col.Name, value: v}
+			return &indexProbe{table: s.From[0].Name, column: col.Name, op: op, lo: v}, true
+		}
+	}
+	return nil, false
+}
+
+func (d *DB) probeIndex(s *xselect, args []any, tx *Tx, env *evalEnv) *indexProbe {
+	if s.Where == nil || len(s.From) != 1 || s.From[0].Sub != nil {
+		return nil
+	}
+	// Equality / range comparisons.
+	if p, ok := d.probeSimple(s, s.Where, env); ok {
+		return p
+	}
+	// BETWEEN low AND high (e.g. "score BETWEEN 10 AND 20").
+	if bt, ok := s.Where.(*betweenExpr); ok && !bt.Not {
+		col, ok := bt.E.(*colExpr)
+		if !ok {
+			return nil
+		}
+		switch bt.Lo.(type) {
+		case *litExpr, *paramExpr:
+		default:
+			return nil
+		}
+		switch bt.Hi.(type) {
+		case *litExpr, *paramExpr:
+		default:
+			return nil
+		}
+		alias := s.From[0].Name
+		if s.From[0].Alias != "" {
+			alias = s.From[0].Alias
+		}
+		if col.Table != "" && !strings.EqualFold(col.Table, alias) && !strings.EqualFold(col.Table, s.From[0].Name) {
+			return nil
+		}
+		lo, err := evalX(bt.Lo, &rowCtx{}, env)
+		if err != nil {
+			return nil
+		}
+		hi, err := evalX(bt.Hi, &rowCtx{}, env)
+		if err != nil {
+			return nil
+		}
+		for _, idx := range d.tableIndexes(s.From[0].Name) {
+			if strings.EqualFold(idx.Column, col.Name) {
+				return &indexProbe{table: s.From[0].Name, column: col.Name, op: "BETWEEN", lo: lo, hi: hi}
+			}
 		}
 	}
 	_ = tx
 	return nil
+}
+
+// compareIndexKeys compares two normalised index keys numerically when both
+// are numeric, otherwise lexicographically. It mirrors compareValues so range
+// probes return the same rows a full scan with WHERE would.
+func compareIndexKeys(a, b string) int {
+	an, aok := numericIndexKey(a)
+	bn, bok := numericIndexKey(b)
+	if aok && bok {
+		return an.Cmp(bn)
+	}
+	return strings.Compare(a, b)
+}
+
+func numericIndexKey(key string) (*big.Rat, bool) {
+	if !strings.HasPrefix(key, "N:") {
+		return nil, false
+	}
+	r, ok := new(big.Rat).SetString(strings.TrimPrefix(key, "N:"))
+	return r, ok
+}
+
+// keyInRange reports whether a normalised index key satisfies the probe.
+// NULL keys never satisfy a range/equality probe (SQL three-valued logic).
+func keyInRange(key string, p *indexProbe) bool {
+	if key == "\x00NULL" {
+		return false
+	}
+	cmp := compareIndexKeys(key, indexValueKey(p.lo))
+	switch p.op {
+	case "=":
+		return cmp == 0
+	case ">":
+		return cmp > 0
+	case ">=":
+		return cmp >= 0
+	case "<":
+		return cmp < 0
+	case "<=":
+		return cmp <= 0
+	case "BETWEEN":
+		return cmp >= 0 && compareIndexKeys(key, indexValueKey(p.hi)) <= 0
+	}
+	return false
 }
 
 // indexCandidates returns the set of row positions matching the predicate, or
@@ -202,12 +308,23 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[i
 		if !strings.EqualFold(idx.Column, probe.column) {
 			continue
 		}
-		rows, ok := t.indexCache[idx.Name]
+		keys, ok := t.indexCache[idx.Name]
 		if !ok {
 			continue
 		}
-		for _, row := range rows[indexValueKey(probe.value)] {
-			out[row] = true
+		if probe.op == "=" {
+			for _, row := range keys[indexValueKey(probe.lo)] {
+				out[row] = true
+			}
+			continue
+		}
+		for key, rows := range keys {
+			if !keyInRange(key, probe) {
+				continue
+			}
+			for _, row := range rows {
+				out[row] = true
+			}
 		}
 	}
 	return out
