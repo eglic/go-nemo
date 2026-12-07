@@ -226,6 +226,10 @@ type PagedFile struct {
 	file    *os.File
 	header  DatabaseHeader
 	walHook pageWriteHook
+	// freePages/freeSet track reusable page ids from the NFR1 bitmap chain.
+	// They are rebuilt from disk on open and persisted on every flush.
+	freePages []uint64
+	freeSet   map[uint64]bool
 }
 
 func (pf *PagedFile) setWALHook(h pageWriteHook) { pf.walHook = h }
@@ -235,7 +239,7 @@ func createPagedFile(path string) (*PagedFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	pf := &PagedFile{path: path, file: f, header: newDatabaseHeader()}
+	pf := &PagedFile{path: path, file: f, header: newDatabaseHeader(), freeSet: make(map[uint64]bool)}
 	page0 := make(Page, pageSize)
 	pf.header.Checksum = 0
 	pf.header.serialize(page0)
@@ -260,7 +264,7 @@ func openPagedFile(path string) (*PagedFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	pf := &PagedFile{path: path, file: f}
+	pf := &PagedFile{path: path, file: f, freeSet: make(map[uint64]bool)}
 	page0, err := pf.readPage(0)
 	if err != nil {
 		_ = f.Close()
@@ -352,6 +356,48 @@ func (pf *PagedFile) writePage(id uint64, p Page) error {
 	return err
 }
 
+// writePageDirty skips the write entirely when the page image already matches
+// the on-disk bytes. persistPages rewrites every table on each commit, so most
+// pages are byte-identical; skipping them removes the largest source of WAL
+// write amplification without changing a single byte of the disk format.
+//
+// The comparison uses the sealed image (with its checksum) because that is
+// exactly what a reader would see. The page LSN is excluded: it is assigned by
+// the WAL hook only after this decision, and redo already treats a higher LSN
+// on disk as "already applied".
+func (pf *PagedFile) writePageDirty(id uint64, p Page) error {
+	if id == 0 {
+		return pf.writePage(id, p)
+	}
+	sealed := append(Page(nil), p...)
+	sealed.seal()
+	before, err := pf.pageBeforeImage(id)
+	if err != nil {
+		return err
+	}
+	if pageImageEqual(before, sealed) {
+		return nil
+	}
+	return pf.writePage(id, p)
+}
+
+func pageImageEqual(a, b Page) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		// PageHeader.LSN occupies bytes 12..20 and is set by the WAL hook
+		// after the dirty check, so it is intentionally ignored here.
+		if i >= 12 && i < 20 {
+			continue
+		}
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // writeRecoveryPage bypasses WAL and sealing; recovery has already stamped
 // the page LSN and checksum into the after image.
 func (pf *PagedFile) writeRecoveryPage(id uint64, p Page) error {
@@ -383,16 +429,6 @@ func (pf *PagedFile) reloadHeader() error {
 	}
 	pf.header = h
 	return nil
-}
-
-func (pf *PagedFile) allocatePage() (uint64, Page, error) {
-	id := pf.header.NextPageID
-	pf.header.NextPageID++
-	p := newPage(id)
-	if err := pf.writePage(id, p); err != nil {
-		return 0, nil, err
-	}
-	return id, p, nil
 }
 
 func (pf *PagedFile) flushHeader() error {

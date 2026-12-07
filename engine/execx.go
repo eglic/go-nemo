@@ -203,8 +203,13 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 			return Result{}, tx.Release(s.Name)
 		}
 		return Result{}, nil
-	case "ANALYZE", "VACUUM":
+	case "ANALYZE":
 		return Result{}, d.Flush()
+	case "VACUUM":
+		// persistPages repacks every table from the front and releases trailing
+		// empty pages into the free chain. Checkpoint also truncates the WAL,
+		// matching the C++ "compact on checkpoint or VACUUM" behaviour.
+		return Result{}, d.Checkpoint()
 	default:
 		return Result{}, nil
 	}
@@ -336,8 +341,9 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		return Result{}, d.Flush()
 	case "DROP_TABLE":
 		d.mu.Lock()
-		_, ok := d.tables[s.Name]
+		old, ok := d.tables[s.Name]
 		if ok {
+			d.pf.releaseTableChain(old.RootPage)
 			delete(d.tables, s.Name)
 			d.dropTableConstraints(s.Name)
 			for name, idx := range d.indexes {
@@ -364,6 +370,9 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		t.mu.Lock()
 		n := len(t.Rows)
+		// The old page chain is about to be replaced; return it to the free
+		// set so TRUNCATE does not leak pages on every invocation.
+		d.pf.releaseTableChain(t.RootPage)
 		t.Rows = nil
 		t.Flags = nil
 		t.RowIDs = nil

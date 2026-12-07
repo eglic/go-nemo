@@ -236,6 +236,12 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 			return cleanup(err)
 		}
 	}
+	// Load the free page bitmap after WAL recovery: redo may have rewritten
+	// bitmap pages, and the header root is only final once recovery completes.
+	// C++ databases without a bitmap chain simply yield an empty free set.
+	if err := pf.initFreePages(); err != nil {
+		return cleanup(err)
+	}
 	pf.setWALHook(d.logPageWrite)
 	if max := wm.maxTransactionID(); max > d.nextTx {
 		d.nextTx = max
@@ -468,6 +474,19 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 				recordIDs = append(recordIDs, id)
 			}
 		}
+		// Rows are packed from the front, so any page left with zero live
+		// records is a trailing page made redundant by deletes or a shrink.
+		// Trim it from the chain and return it to the free set. This keeps the
+		// file from growing monotonically under churn and gives VACUUM its
+		// compaction semantics without a separate rewrite pass.
+		trimAt := len(chain)
+		for trimAt > 0 && asTablePage(chain[trimAt-1]).live() == 0 {
+			trimAt--
+		}
+		if trimAt < len(chain) {
+			d.pf.releasePages(pageIDs(chain[trimAt:]))
+			chain = chain[:trimAt]
+		}
 		for i, p := range chain {
 			tp := asTablePage(p)
 			if i+1 < len(chain) {
@@ -480,7 +499,7 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 			p.setHeader(h)
 		}
 		for _, p := range chain {
-			if err := d.pf.writePage(p.header().PageID, p); err != nil {
+			if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
 				t.mu.Unlock()
 				return err
 			}
@@ -519,7 +538,7 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 		return err
 	}
 	for _, p := range pages {
-		if err := d.pf.writePage(p.header().PageID, p); err != nil {
+		if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
 			return err
 		}
 	}
@@ -547,9 +566,15 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 		return err
 	}
 	for _, p := range catPages {
-		if err := d.pf.writePage(p.header().PageID, p); err != nil {
+		if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
 			return err
 		}
+	}
+
+	// 4. Free page bitmap. Must come last: it may allocate its own metadata
+	// pages, and its contents describe the page set after all rewrites above.
+	if err := d.pf.persistFreeBitmap(); err != nil {
+		return err
 	}
 	return d.pf.flushHeader()
 }
