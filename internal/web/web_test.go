@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -127,5 +128,44 @@ func TestPrefixNormalization(t *testing.T) {
 	p, err := normalizePrefix("nss/")
 	if err != nil || p != "/nss" {
 		t.Fatalf("prefix = %q, %v", p, err)
+	}
+}
+
+func TestEmbeddedWebSource(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("embedded home = %d: %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/assets/img/favicon.png", nil)
+	rec = httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+		t.Fatalf("embedded favicon = %d, %d bytes", rec.Code, rec.Body.Len())
+	}
+}
+
+func TestDevMaterializesFiles(t *testing.T) {
+	dev := filepath.Join(t.TempDir(), "web-dev")
+	fsys, err := resolveWebSource(dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Stat(fsys, "head.html"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Stat(fsys, "assets/img/favicon.png"); err != nil {
+		t.Fatal(err)
 	}
 }

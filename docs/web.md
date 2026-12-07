@@ -5,7 +5,7 @@
 ## 启动
 
 ```bash
-nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix /nss] [--dev ./web]
+nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] [--dev <dir>]
 ```
 
 | 参数 | 默认 | 说明 |
@@ -14,7 +14,7 @@ nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix /nss] 
 | `--port` | `8888` | HTTP 端口 |
 | `--readonly` | false | 只读打开数据库；查询页拒绝写 SQL |
 | `--prefix` | 无 | 所有页面、assets、API 统一加前缀 |
-| `--dev` | 无 | 从指定目录加载 `/web` 模板和 assets，便于开发 |
+| `--dev` | 无 | 把内嵌的 `web/` 展开到指定目录，并用该目录调试；已有文件不覆盖 |
 
 Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI、Web 或 Python 进程打开同一个数据库。页面和接口只绑定一个 `engine.DB`。
 
@@ -63,4 +63,4 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI、Web
 
 Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。`/folder` 只列数据库目录，不接受路径参数。
 
-`--dev` 使用磁盘上的 `web/` 模板和 assets；生产部署需要把 `web/` 目录放在可执行文件附近，或显式传 `--dev`。没有复制 nss-ui 的 GPL 资源，当前使用项目自带的轻量 CSS。
+默认使用 `go:embed` 打进二进制的 `web/`，部署时不需要额外目录。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。当前没有复制 nss-ui 的 GPL 资源，使用项目自带的轻量 CSS。

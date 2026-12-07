@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
+	webassets "git.ziima.cn/eglic/nss-nemo/web"
 )
 
 type Config struct {
@@ -34,7 +36,7 @@ type Config struct {
 
 type Server struct {
 	cfg       Config
-	webDir    string
+	webFS     fs.FS
 	templates *template.Template
 	history   *History
 	http      *http.Server
@@ -100,11 +102,11 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	cfg.Prefix = prefix
-	webDir, err := resolveWebDir(cfg.Dev)
+	webFS, err := resolveWebSource(cfg.Dev)
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := loadTemplates(webDir)
+	tmpl, err := loadTemplates(webFS)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +114,7 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, webDir: webDir, templates: tmpl, history: h}
+	s := &Server{cfg: cfg, webFS: webFS, templates: tmpl, history: h}
 	s.http = &http.Server{
 		Addr:              net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)),
 		Handler:           s.routes(),
@@ -156,7 +158,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/history/pin", s.handleHistoryPin)
 	mux.HandleFunc("/api/history/delete", s.handleHistoryDelete)
 	mux.HandleFunc("/api/shutdown", s.handleShutdown)
-	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.Dir(filepath.Join(s.webDir, "assets")))))
+	assets, err := fs.Sub(s.webFS, "assets")
+	if err != nil {
+		panic(err)
+	}
+	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(assets))))
 	if s.cfg.Prefix == "" {
 		return mux
 	}
@@ -534,37 +540,52 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, code int, m
 	_ = s.templates.ExecuteTemplate(w, "error", data)
 }
 
-func loadTemplates(dir string) (*template.Template, error) {
+func loadTemplates(webFS fs.FS) (*template.Template, error) {
 	files := []string{"head.html", "foot.html", "menu.html", "error.html", "index.html", "schema.html", "table.html", "query.html", "events.html", "folder.html"}
-	paths := make([]string, 0, len(files))
-	for _, name := range files {
-		paths = append(paths, filepath.Join(dir, name))
-	}
-	t, err := template.New("").ParseFiles(paths...)
+	t, err := template.New("").ParseFS(webFS, files...)
 	if err != nil {
 		return nil, fmt.Errorf("load templates: %w", err)
 	}
 	return t, nil
 }
 
-func resolveWebDir(dev string) (string, error) {
-	if dev != "" {
-		if _, err := os.Stat(filepath.Join(dev, "head.html")); err != nil {
-			return "", fmt.Errorf("web dev dir %s: %w", dev, err)
+func resolveWebSource(dev string) (fs.FS, error) {
+	if dev == "" {
+		return webassets.FS, nil
+	}
+	abs, err := filepath.Abs(dev)
+	if err != nil {
+		return nil, err
+	}
+	if err := materializeDev(abs); err != nil {
+		return nil, err
+	}
+	return os.DirFS(abs), nil
+}
+
+// materializeDev expands the embedded tree into path without overwriting
+// files that already exist, so edits survive a restart.
+func materializeDev(path string) error {
+	return fs.WalkDir(webassets.FS, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		return dev, nil
-	}
-	candidates := []string{"web"}
-	if exe, err := os.Executable(); err == nil {
-		d := filepath.Dir(exe)
-		candidates = append(candidates, filepath.Join(d, "web"), filepath.Join(d, "..", "web"))
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(filepath.Join(c, "head.html")); err == nil {
-			return c, nil
+		target := filepath.Join(path, filepath.FromSlash(name))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
 		}
-	}
-	return "", errors.New("web directory not found; use --dev or run from the repository root")
+		if _, err := os.Stat(target); err == nil {
+			return nil
+		}
+		b, err := fs.ReadFile(webassets.FS, name)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, b, 0o644)
+	})
 }
 
 func normalizePrefix(p string) (string, error) {
