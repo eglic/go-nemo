@@ -13,17 +13,17 @@
 - C++ ↔ Go 的 golden `.nm` 文件双向可读；
 - WAL/ARIES、崩溃恢复、SQL 差分矩阵有可验证的骨架与测试。
 
-它**不是一个自洽、可用于生产的数据库引擎**。内部的事务、存储、并发三条主线存在可复现的系统性缺陷（详见 [已知限制](#已知限制) 与仓库内的 `DS.md` 评审报告）。下表把"已落地"和"仅骨架/未实现"分开陈述，避免把测试覆盖范围内的通过误读为通用正确性。
+它**不是一个自洽、可用于生产的数据库引擎**。`DS.md` 指出的 P0 数据正确性问题（事务回滚、脏读、死锁、竞态、多行 INSERT 原子性、WAL 尾部与 page 0 等）已修复并有回归测试；剩余风险集中在 P1 语义缺陷、全内存快照式存储模型和 API 占位实现。下表把"已落地"和"仅骨架/未实现"分开陈述，避免把测试覆盖范围内的通过误读为通用正确性。
 
 | 领域 | 状态 |
 |---|---|
 | py-nemo 测试集 | 已通过：90 passed / 0 failed / 0 skipped |
-| C++ ↔ Go 文件双向读取 | 已在极小 golden 矩阵内验证（2 行 × 2 列、单页） |
-| WAL / ARIES 恢复链 | 骨架真实存在，双向 crash/loser undo 测试通过；但存在崩溃窗口与恢复健壮性缺口 |
-| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT 可用；窗口、索引、约束为空壳或静默丢弃 |
+| C++ ↔ Go 文件双向读取 | 已在极小 golden 矩阵内验证（2 行 × 2 列、单页）；带 schema 的 Go 库也可被 C++ 打开 |
+| WAL / ARIES 恢复链 | 双向 crash/loser undo 测试通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；Commit 崩溃窗口仍需继续收紧 |
+| SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA 可用；窗口、索引、约束为空壳或静默丢弃 |
 | 类型系统 | 30 个 `TypeID` 数值与 C++ 对齐；NUMERIC、BIGINT 运算等存在已知缺陷 |
-| 事务与隔离 | **仅 INSERT 路径的回滚有效**；UPDATE/DELETE 回滚不生效，未提交删除对其他连接可见 |
-| 并发 | 实测存在数据竞争与锁序反转死锁；`go test -race` 只因缺少并发用例而"通过" |
+| 事务与隔离 | 事务私有 copy-on-write view；UPDATE/DELETE/savepoint 回滚、读已提交、原子提交均有回归测试 |
+| 并发 | `writeMu` 串行化写事务，`txMu` 独立分配事务 ID；并发读写/自增与 Flush 竞态用例通过 `-race` |
 | 持久化模型 | 全库常驻内存，每次提交全表重写；页面是快照导出格式，不是活存储结构 |
 
 ---
@@ -120,9 +120,31 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 
 - `CREATE TABLE` / `DROP TABLE` / `ALTER TABLE`
 - `CREATE VIEW` / `DROP VIEW`、`CREATE INDEX` / `DROP INDEX`、`CREATE SEQUENCE` / `DROP SEQUENCE`
+- `CREATE SCHEMA [IF NOT EXISTS] name` / `DROP SCHEMA [IF EXISTS] name`
 - 列约束：`PRIMARY KEY`、`AUTOINCREMENT`、`NOT NULL`、`DEFAULT`、`UNIQUE`、`REFERENCES`、`CHECK`、`GENERATED`
 
 注意：索引只是元数据、查询从不使用；列级 `UNIQUE`/`CHECK`/`FOREIGN KEY` 解析后直接丢弃；`ALTER COLUMN ... TYPE` 被接受但无动作。
+
+#### 多 SCHEMA 命名空间
+
+Go 引擎内部用 `schema.table` 作为表键；`main` 是默认 schema，因此 `main.t` 与 `t` 等价：
+
+```sql
+CREATE SCHEMA geo;
+CREATE TABLE geo.places (id INTEGER, name TEXT);
+INSERT INTO geo.places VALUES (1, 'Beijing');
+SELECT * FROM geo.places;
+DROP SCHEMA geo;  -- 非空 schema 会被拒绝
+```
+
+磁盘兼容策略：
+
+- NST1 中的表名仍写**裸表名**，catalog 中写真实 `schema_id` + 裸表名，保证 C++ `state_storage` 能用 catalog 表名找到 SQL state 表；
+- schema 注册表和 `table -> schema` 映射编码在 NST1 的保留 sequence 条目中（`__nemo_schema__`、`__nemo_table_schema__`），C++ 会把它们当作普通 sequence 忽略，Go 加载时恢复为内部限定名；
+- 因为 C++ 按裸表名索引 SQL state，**不同 schema 不允许出现同名裸表**；`CREATE TABLE geo.t` 在已有 `main.t` 时会被拒绝；
+- C++ SQL 解析器没有 schema 限定名语法：C++ 可以打开带 schema 的 Go 库，并按裸名读取 `SELECT * FROM places`，但不能解析 `SELECT * FROM geo.places`。
+
+详见 [docs/compatibility.md](docs/compatibility.md)。
 
 ### DML
 
@@ -132,7 +154,7 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 - `ON CONFLICT (...) DO NOTHING / DO UPDATE SET ...`，`EXCLUDED.*` 引用
 - 目标列写法：`INSERT INTO t (name, id) VALUES (?, ?)`
 
-注意：多值 INSERT 在后续行冲突时会**部分成功**（前面的行已入库）；UPDATE 不检查主键/唯一冲突，可造出重复主键。
+注意：多值 INSERT 已改为原子提交，后续行冲突不会留下前半部分已插入行；UPDATE 不检查主键/唯一冲突，仍可造出重复主键。
 
 ### 查询
 
@@ -150,7 +172,7 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 ### 窗口与事务控制
 
 - `OVER (...)` 子句可解析，但聚合窗口求值基本是死代码：`ROW_NUMBER()` 未注册，`SUM() OVER()` 被当普通聚合塌成 1 行，`PARTITION BY` 被忽略。
-- SQL 层有 `BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` / `ROLLBACK TO` / `RELEASE`，但语义仅对 INSERT 正确（详见 [已知限制](#已知限制)）。
+- SQL 层有 `BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` / `ROLLBACK TO` / `RELEASE`，INSERT/UPDATE/DELETE 的提交、回滚与 savepoint 语义均已由 P0 回归测试覆盖。
 - Go 侧通过 `database/sql` 的 `BeginTx` / `Commit` / `Rollback`；Python 侧通过 `Transaction` / `with` 上下文。
 
 ---
@@ -176,7 +198,7 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 | 序列 | `nextval` `currval` `nextval_range` |
 | 聚合 | `count` `sum` `avg` `min` `max` `total` |
 
-覆盖的是 py-nemo 测试集所用集合；`substr` 存在 nil 函数 panic 风险，日期时间模型自相矛盾。
+覆盖的是 py-nemo 测试集所用集合；`substr` 别名注册顺序导致的 panic 已修复，日期时间模型仍有自相矛盾之处。
 
 ---
 
@@ -194,17 +216,20 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 
 ---
 
-## 事务与并发（存在已知缺陷）
+## 事务与并发
 
-设计意图：
+当前实现采用**事务私有 copy-on-write table view**：
 
-- 隔离级别 Read-Committed；事务内写自见，提交可见，回滚不可见。
-- 行可见性用 1 字节标志（`committed` / `deleted`）。
-- `DB.mu` 保护表/序列/视图/索引映射，`Table.mu` 保护单表行与标志。
-- SAVEPOINT 以 `pending` 快照实现。
-- advisory lock 为 best-effort，与 C++ 一致。
+- 写事务（显式事务和 autocommit DML）从共享表克隆私有 `Rows/Flags/RecordIDs/RootPage`；INSERT/UPDATE/DELETE 只修改私有 view。
+- 提交时一次性原子替换共享表内容；回滚直接丢弃 view，因此 UPDATE/DELETE 和 savepoint 都能正确回滚。
+- 读路径看到的是最近一次提交：未提交修改只对持有私有 view 的事务自身可见，其他连接不会脏读。
+- `DB.writeMu` 串行化从 view 创建到提交的整个写事务，避免多个 COW 写者互相覆盖；`DB.txMu` 独立分配事务 ID，避免与 `DB.mu` 锁序反转。
+- 事务 ID 从 WAL 的 `maxTransactionID()` 恢复，不再把 LSN 当事务 ID。
+- advisory lock 仍是 best-effort，与 C++ 一致。
 
-**实际状态**（已实测）：事务 `pending` 只在 INSERT 时登记，UPDATE/DELETE 不登记 before image，因此 UPDATE/DELETE 的回滚与 savepoint 回滚不生效，未提交删除对其他连接可见；读路径共享存储层 row slice 而 UPDATE 原地改写，构成数据竞争；`insertX`（持 `t.mu` 后取 `d.mu`）与 `Flush`（持 `d.mu` 后取 `t.mu`）锁序反转，可死锁。请勿依赖事务隔离性。
+已通过 `p0_test.go` 覆盖 UPDATE/DELETE 回滚、read-committed、savepoint、多行 INSERT 原子性、并发自增与 Flush、并发读写等场景；`go test -race ./...` 通过。
+
+仍有边界：COW 粒度是整张表，不是行级 MVCC；持久化仍是全表快照导出；Commit 后 WAL commit 记录落盘前的极短窗口尚未完全消除。
 
 ---
 
@@ -219,7 +244,9 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 - **checkpoint**：写 `CheckpointBegin/End`、更新 `DatabaseHeader.CheckpointLSN`、发布 32 字节 `master.nm`（magic `NEMOMCP1` + CRC32C）、截断安全 WAL 段。
 - **损坏拒绝**：校验失败会在 `Open()` 时显式报错。
 
-**已知缺口**：事务 ID 把 LSN 当 ID、重启后不恢复 `maxTxnID`，导致未提交数据可能跨崩溃存活；Commit 存在"刷页完成、commit 记录未追加"的崩溃窗口；尾部残 WAL 记录或空段会让 `Open` 永久失败；page 0 绕过 WAL 原地写。
+**已修复**：事务 ID 单一分配并从 WAL `maxTxnID` 恢复；尾部残 WAL 记录被容忍并截断；page 0 的 before/after 镜像纳入 WAL；关闭前会清除 WAL hook，避免写已关闭 WAL。
+
+**剩余缺口**：Commit 仍存在"刷页完成、commit 记录未追加"的极短崩溃窗口；恢复后尚未自动 checkpoint；真实损坏页/中间损坏段仍按设计拒绝打开。
 
 ---
 
@@ -244,7 +271,7 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
 ```bash
 go test ./...
 go vet ./...
-go test -race ./...                                                # 仅因缺少并发用例而通过
+go test -race ./...                                                # 含并发读写与 P0 回归用例
 go build -buildmode=c-shared -o python/nemo/_nemo_native.so ./bindings/go
 python tools/run_python_tests.py                                   # 90 passed / 0 failed / 0 skipped
 python tools/run_diff_tests.py                                     # 需先构建 tools/cpp/nemo_golden.exe
@@ -255,7 +282,7 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 差分矩阵：`passed=32 failed=0 known=12 total=32`（12 个差异均为 C++ 已知宽松/错误行为）。
 
-**重要**：上述测试是"功能走查"而非"边界验证"。覆盖率约 44.5%，没有并发/UPDATE-DELETE 回滚/崩溃窗口测试，因此 `DS.md` 中的 P0 问题全部未被 CI 捕获。
+**重要**：上述测试是"功能走查 + P0 回归"而非完整边界验证。覆盖率约 44.5%；`DS.md` 中的 P0 问题已有针对性回归测试，但 Commit 崩溃窗口、完整索引/约束、窗口函数、类型精度等仍不在当前验证矩阵内。
 
 ---
 
@@ -276,20 +303,20 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 以下为实测确认的缺陷（详见 `DS.md` 完整清单）：
 
-**P0 — 数据正确性 / 可用性**
+**已修复的 P0 — 数据正确性 / 可用性**
 
-- UPDATE/DELETE 回滚与 savepoint 回滚不生效；未提交删除对其他连接可见（脏读）。
-- 事务 ID 撞号 + 不跨重启恢复 → 未提交行可能在恢复后存活；Commit 存在崩溃窗口。
-- 自增插入与 Flush 并发死锁（`t.mu` / `d.mu` 锁序反转）。
-- 两处数据竞争（map 无锁读、共享行 slice 被原地改写）。
-- 多行 INSERT 部分成功；`DELETE FROM t LIMIT 1` 静默删除全表。
-- 崩溃残尾 WAL 记录/空段让 `Open` 永久失败；page 0 绕过 WAL 原地写。
-- `substr(...)` 因别名注册顺序可 panic。
+- UPDATE/DELETE/savepoint 回滚：事务改为私有 copy-on-write view，提交时原子替换共享表。
+- 脏读：未提交修改不再对其他连接可见。
+- 事务 ID 撞号/重启丢失：`allocTxID()` 单一分配，从 WAL `maxTxnID` 恢复。
+- 自增插入与 Flush 死锁、并发数据竞争：`writeMu`/`txMu` 分离，`-race` 覆盖并发用例。
+- 多行 INSERT 部分成功：改为整语句原子提交；`DELETE ... LIMIT` 不再被静默吞掉。
+- WAL 残尾导致 `Open` 失败：尾部残记录容忍并截断；真实中间损坏仍拒绝。
+- page 0 绕过 WAL：header before/after 写入 WAL；关闭前清除 WAL hook。
+- `substr(...)` panic、`DELETE ... LIMIT`、SQL 尾随垃圾：均已修复并有回归测试。
 
 **P1 — 静默错误答案**
 
 - `SELECT 5-2` → `5`；`NOT IN`/`NOT LIKE`/`NOT BETWEEN` 被静默丢弃；`IS FALSE` 解析为 `= TRUE`。
-- 语法结束后不校验 EOF，尾随垃圾被忽略。
 - `ORDER BY` 非投影列导致完全不排序；窗口函数不可用。
 - 索引不生效、约束被丢弃、UPDATE 可造重复主键。
 - BIGINT 运算过 `float64` 丢精度；NUMERIC 基本不可用；`NULL = NULL` 为真。
@@ -299,15 +326,16 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 - 驱动与 Python facade 的占位 API（见上）；JSON 参数静默转换、大整数被 float64 截断。
 - 两代解析器/执行器并存，约 450 行死代码；错误分类靠字符串匹配；内存只增不减。
+- 持久化仍是全表快照导出：每次提交重写所有表页，长期运行内存只增不减。
 
 ### 若继续推进的优先级
 
-1. **重做事务核心**：利用 record header 的 32B MVCC 位存 txn id / undo next；`pending` 改为"touched 行 + before image"，覆盖 INSERT/UPDATE/DELETE；提交才置可见，回滚走 undo log。
-2. **事务 ID 单一来源**：用 `wal.maxTransactionID()` 初始化 `nextTx`，禁止拿 LSN 当 txn id。
-3. **锁纪律**：所有 map 访问走 RLock；`nextVal` 移出 `t.mu`；读路径用不可变行 + 版本化。
-4. **解析器急救**：修 `-` 词法、补 `NOT IN/LIKE/BETWEEN`、强制 EOF，引入 SQL 差分 fuzz。
-5. **WAL/恢复**：允许截断尾部残记录；page 0 纳入 WAL；恢复后自动 checkpoint。
-6. **对齐文档承诺**：窗口、索引、`EXPLAIN`、`statistics` 要么实现要么删除；修复前不宣称 Read-Committed 与 `-race` 全绿。
+1. **收紧 Commit 崩溃窗口**：保证 commit 记录与页刷盘的顺序可恢复，并在恢复后自动 checkpoint。
+2. **减小 COW 粒度**：利用记录头 32B MVCC 位承载事务信息与 undo 链，从整表 COW 过渡到行级版本。
+3. **解析器急救**：修 `-` 词法、补 `NOT IN/LIKE/BETWEEN`，引入 SQL 差分 fuzz。
+4. **类型精度**：修复 BIGINT 过 `float64` 与 NUMERIC 解析/比较，补齐类型回归。
+5. **索引/约束/窗口函数**：要么实现真实语义，要么在 API 层显式报错。
+6. **对齐文档承诺**：窗口、`EXPLAIN`、`statistics` 等占位能力不应表现为可用。
 
 ---
 

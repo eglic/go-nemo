@@ -398,10 +398,20 @@ func (pf *PagedFile) flushHeader() error {
 	if err != nil {
 		return err
 	}
+	before := append(Page(nil), page0...)
 	pf.header.Checksum = 0
 	pf.header.serialize(page0)
 	pf.header.Checksum = calculateChecksum(page0[:dbHeaderSize])
 	pf.header.serialize(page0)
+
+	// Page 0 is replayed in WAL order by the C++ reference implementation.
+	// Logging its before/after image closes the 8 KB in-place write window
+	// that otherwise left the database header torn after a crash.
+	if pf.walHook != nil {
+		if _, err := pf.walHook(0, before, page0); err != nil {
+			return err
+		}
+	}
 	if _, err := pf.file.WriteAt(page0, 0); err != nil {
 		return err
 	}
@@ -409,6 +419,9 @@ func (pf *PagedFile) flushHeader() error {
 }
 
 func (pf *PagedFile) close() error {
+	// The final header write must not append to a WAL that the owner may have
+	// already closed; checkpointLocked has already logged the header image.
+	pf.setWALHook(nil)
 	if err := pf.flushHeader(); err != nil {
 		_ = pf.file.Close()
 		return err

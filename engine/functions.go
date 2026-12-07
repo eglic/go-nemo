@@ -203,7 +203,6 @@ func init() {
 		}
 		return StringValue(string([]rune(s)[:minInt(n, len([]rune(s)))])), nil
 	})
-	registerBuiltin("substr", builtins["substring"])
 	registerBuiltin("substring", func(a []Value) (Value, error) {
 		s := []rune(asString(arg(a, 0)))
 		start := int(asInt(arg(a, 1))) - 1
@@ -222,6 +221,9 @@ func init() {
 		}
 		return StringValue(string(s[start:end])), nil
 	})
+	// Alias must be registered after the target exists; taking the map value
+	// earlier produced a nil builtin and panicked on every substr() call.
+	registerBuiltin("substr", builtins["substring"])
 	registerBuiltin("replace", func(a []Value) (Value, error) {
 		return StringValue(strings.ReplaceAll(asString(arg(a, 0)), asString(arg(a, 1)), asString(arg(a, 2)))), nil
 	})

@@ -68,6 +68,49 @@ func TestGoldenGoToCpp(t *testing.T) {
 	}
 }
 
+// TestGoldenSchemaGoToCpp verifies that the C++ reference can open a Go
+// database containing extra schemas. C++ has no schema-aware SQL parser, so
+// non-main tables are addressable by their bare names only.
+func TestGoldenSchemaGoToCpp(t *testing.T) {
+	helper := cppGoldenHelper(t)
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatalf("create Go schema database: %v", err)
+	}
+	for _, sql := range []string{
+		"CREATE TABLE public_t (id INTEGER)",
+		"INSERT INTO public_t VALUES (1)",
+		"CREATE SCHEMA geo",
+		"CREATE TABLE geo.places (id INTEGER)",
+		"INSERT INTO geo.places VALUES (2)",
+	} {
+		if _, err := db.Exec(context.Background(), sql, nil); err != nil {
+			t.Fatalf("exec %q: %v", sql, err)
+		}
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("checkpoint Go schema database: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close Go schema database: %v", err)
+	}
+
+	for _, tc := range []struct {
+		sql  string
+		want string
+	}{
+		{"SELECT id FROM public_t", "1"},
+		{"SELECT id FROM places", "2"},
+	} {
+		out := runGoldenHelper(t, helper, "sql", dir, tc.sql)
+		got := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
+		if got != tc.want {
+			t.Fatalf("C++ %q = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
+
 // TestCrashCppToGo verifies that Go ARIES recovery undoes a C++ loser
 // transaction and keeps the committed golden rows.
 func TestCrashCppToGo(t *testing.T) {

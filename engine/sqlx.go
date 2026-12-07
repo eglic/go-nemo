@@ -272,6 +272,25 @@ func (p *xparser) qualifiedName() (string, string, error) {
 	return "", first, nil
 }
 
+// schemaName folds a possibly-qualified identifier into the internal table
+// key. Unqualified names stay unchanged for backward compatibility.
+func schemaName(qualifier, name string) string {
+	q, n := strings.ToLower(qualifier), strings.ToLower(name)
+	// main is the default namespace; "main.t" and "t" are the same table.
+	if q == "" || q == "main" {
+		return n
+	}
+	return q + "." + n
+}
+
+func (p *xparser) qualifiedTableName() (string, error) {
+	qualifier, name, err := p.qualifiedName()
+	if err != nil {
+		return "", err
+	}
+	return schemaName(qualifier, name), nil
+}
+
 // tokenizeX extends the original tokenizer with multi-character operators.
 func tokenizeX(s string) ([]token, error) {
 	runes := []rune(s)
@@ -435,7 +454,18 @@ func parseX(sql string) (xstmt, error) {
 	default:
 		return nil, fmt.Errorf("unsupported SQL statement %q", p.cur().text)
 	}
-	return st, err
+	if err != nil {
+		return nil, err
+	}
+	// Reject trailing tokens. Without this, "DELETE FROM t LIMIT 1" silently
+	// became "DELETE FROM t" and destroyed whole tables. A single trailing
+	// semicolon is accepted because the Python facade passes statements with
+	// one (e.g. "SAVEPOINT sp1;").
+	p.acceptSym(";")
+	if p.cur().kind != tokEOF {
+		return nil, fmt.Errorf("unexpected trailing token %q", p.cur().text)
+	}
+	return st, nil
 }
 
 func (p *xparser) parseSelect() (*xselect, error) {
@@ -633,7 +663,7 @@ func (p *xparser) parseTableRef() (xtable, error) {
 		}
 		ref.Sub = sub
 	} else {
-		_, name, err := p.qualifiedName()
+		name, err := p.qualifiedTableName()
 		if err != nil {
 			return ref, err
 		}
@@ -711,7 +741,7 @@ func (p *xparser) parseInsert() (*xinsert, error) {
 	if err := p.expectKw("INTO"); err != nil {
 		return nil, err
 	}
-	_, name, err := p.qualifiedName()
+	name, err := p.qualifiedTableName()
 	if err != nil {
 		return nil, err
 	}
@@ -830,7 +860,7 @@ func (p *xparser) parseProjectionList() ([]xproj, error) {
 }
 
 func (p *xparser) parseUpdate() (*xupdate, error) {
-	_, name, err := p.qualifiedName()
+	name, err := p.qualifiedTableName()
 	if err != nil {
 		return nil, err
 	}
@@ -872,7 +902,7 @@ func (p *xparser) parseUpdate() (*xupdate, error) {
 
 func (p *xparser) parseDelete() (*xdelete, error) {
 	p.acceptKw("FROM")
-	_, name, err := p.qualifiedName()
+	name, err := p.qualifiedTableName()
 	if err != nil {
 		return nil, err
 	}
@@ -896,6 +926,20 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("OR") {
 		p.acceptKw("REPLACE")
 	}
+	if p.acceptKw("SCHEMA") {
+		s := &xddl{Kind: "CREATE_SCHEMA"}
+		if p.acceptKw("IF") {
+			p.acceptKw("NOT")
+			p.acceptKw("EXISTS")
+			s.IfNotExists = true
+		}
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		s.Name = strings.ToLower(name)
+		return s, nil
+	}
 	if p.acceptKw("TABLE") {
 		s := &xddl{Kind: "CREATE_TABLE"}
 		if p.acceptKw("IF") {
@@ -907,7 +951,7 @@ func (p *xparser) parseCreate() (xstmt, error) {
 			}
 			s.IfNotExists = true
 		}
-		_, name, err := p.qualifiedName()
+		name, err := p.qualifiedTableName()
 		if err != nil {
 			return nil, err
 		}
@@ -948,7 +992,7 @@ func (p *xparser) parseCreate() (xstmt, error) {
 			p.acceptKw("EXISTS")
 			s.IfNotExists = true
 		}
-		_, name, err := p.qualifiedName()
+		name, err := p.qualifiedTableName()
 		if err != nil {
 			return nil, err
 		}
@@ -998,7 +1042,7 @@ func (p *xparser) parseCreate() (xstmt, error) {
 			p.acceptKw("EXISTS")
 			s.IfNotExists = true
 		}
-		_, name, err := p.qualifiedName()
+		name, err := p.qualifiedTableName()
 		if err != nil {
 			return nil, err
 		}
@@ -1022,7 +1066,7 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		p.acceptKw("EXISTS")
 		s.IfNotExists = true
 	}
-	_, name, err := p.qualifiedName()
+	name, err := p.qualifiedTableName()
 	if err != nil {
 		return nil, err
 	}
@@ -1030,7 +1074,7 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if err := p.expectKw("ON"); err != nil {
 		return nil, err
 	}
-	_, table, err := p.qualifiedName()
+	table, err := p.qualifiedTableName()
 	if err != nil {
 		return nil, err
 	}
@@ -1151,6 +1195,19 @@ func (p *xparser) parseColumnDef() (Column, error) {
 
 func (p *xparser) parseDrop() (xstmt, error) {
 	s := &xddl{}
+	if p.acceptKw("SCHEMA") {
+		s.Kind = "DROP_SCHEMA"
+		if p.acceptKw("IF") {
+			p.acceptKw("EXISTS")
+			s.IfExists = true
+		}
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		s.Name = strings.ToLower(name)
+		return s, nil
+	}
 	if p.acceptKw("TABLE") {
 		s.Kind = "DROP_TABLE"
 	} else if p.acceptKw("VIEW") {
@@ -1166,7 +1223,7 @@ func (p *xparser) parseDrop() (xstmt, error) {
 		p.acceptKw("EXISTS")
 		s.IfExists = true
 	}
-	_, name, err := p.qualifiedName()
+	name, err := p.qualifiedTableName()
 	if err != nil {
 		return nil, err
 	}
@@ -1179,7 +1236,7 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		return nil, err
 	}
 	s := &xddl{Kind: "ALTER_TABLE"}
-	_, name, err := p.qualifiedName()
+	name, err := p.qualifiedTableName()
 	if err != nil {
 		return nil, err
 	}
@@ -1191,7 +1248,7 @@ func (p *xparser) parseAlter() (xstmt, error) {
 	switch {
 	case p.acceptKw("RENAME"):
 		if p.acceptKw("TO") {
-			_, newName, err := p.qualifiedName()
+			newName, err := p.qualifiedTableName()
 			if err != nil {
 				return nil, err
 			}
@@ -1204,7 +1261,7 @@ func (p *xparser) parseAlter() (xstmt, error) {
 			if err := p.expectKw("TO"); err != nil {
 				return nil, err
 			}
-			_, newName, err := p.qualifiedName()
+			newName, err := p.qualifiedTableName()
 			if err != nil {
 				return nil, err
 			}

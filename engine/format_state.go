@@ -6,7 +6,14 @@ package engine
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sort"
+	"strings"
+)
+
+const (
+	schemaSeqPrefix      = "__nemo_schema__"
+	tableSchemaSeqPrefix = "__nemo_table_schema__"
 )
 
 var (
@@ -169,14 +176,65 @@ type IndexMeta struct {
 	Unique bool
 }
 
+func bareTableName(name string) string {
+	if i := strings.IndexByte(name, '.'); i >= 0 {
+		return name[i+1:]
+	}
+	return name
+}
+
+func isReservedSequenceName(name string) bool {
+	return strings.HasPrefix(name, schemaSeqPrefix) || strings.HasPrefix(name, tableSchemaSeqPrefix)
+}
+
+func schemaNameForID(id uint32, schemas map[string]uint32) string {
+	names := sortedKeys(schemas)
+	sort.Slice(names, func(i, j int) bool { return schemas[names[i]] < schemas[names[j]] })
+	for _, name := range names {
+		if schemas[name] == id {
+			return name
+		}
+	}
+	return ""
+}
+
+func internalTableName(bare string, schemas map[string]uint32, tableSchemas map[string]uint32) string {
+	id, ok := tableSchemas[bare]
+	if !ok || id == 1 {
+		return bare
+	}
+	if schema := schemaNameForID(id, schemas); schema != "" {
+		return schema + "." + bare
+	}
+	return bare
+}
+
+func tableSchemaEntries(tables map[string]*Table, schemas map[string]uint32) map[string]uint32 {
+	entries := make(map[string]uint32, len(tables))
+	for name := range tables {
+		schemaID, _ := resolveCatalogName(name, schemas)
+		entries[bareTableName(name)] = schemaID
+	}
+	return entries
+}
+
 // serializeStatePayload writes the NST1 payload (FORMAT_VERSION = 2).
 func serializeStatePayload(d *DB) ([]byte, error) {
 	w := &binWriter{}
 	w.raw(stateMagic[:])
 	w.u32(stateFormatVersion)
 
-	seqNames := sortedKeys(d.sequences)
-	w.u32(uint32(len(seqNames)))
+	seqNames := make([]string, 0, len(d.sequences))
+	for name := range d.sequences {
+		if !isReservedSequenceName(name) {
+			seqNames = append(seqNames, name)
+		}
+	}
+	sort.Strings(seqNames)
+	schemaNames := sortedKeys(d.schemas)
+	tableSchemas := tableSchemaEntries(d.tables, d.schemas)
+	tableSchemaNames := sortedKeys(tableSchemas)
+	w.u32(uint32(len(seqNames) + len(schemaNames) + len(tableSchemaNames)))
 	for _, name := range seqNames {
 		s := d.sequences[name]
 		w.str(s.Name)
@@ -196,6 +254,30 @@ func serializeStatePayload(d *DB) ([]byte, error) {
 			w.u8(0)
 		}
 	}
+	// Schema registry and table->schema mapping are encoded as reserved
+	// sequence entries so the NST1 payload layout stays byte-identical to the
+	// C++ reader's expectation. C++ indexes SQL state tables by bare name, so
+	// table names are stored bare here and expanded by Go on load.
+	for _, name := range schemaNames {
+		w.str(schemaSeqPrefix + name)
+		w.i64(int64(d.schemas[name]))
+		w.i64(1)
+		w.i64(1)
+		w.i64(1)
+		w.i64(math.MaxInt64)
+		w.u8(0)
+		w.u8(0)
+	}
+	for _, name := range tableSchemaNames {
+		w.str(tableSchemaSeqPrefix + name)
+		w.i64(int64(tableSchemas[name]))
+		w.i64(1)
+		w.i64(1)
+		w.i64(1)
+		w.i64(math.MaxInt64)
+		w.u8(0)
+		w.u8(0)
+	}
 
 	viewNames := sortedKeys(d.views)
 	w.u32(uint32(len(viewNames)))
@@ -209,7 +291,7 @@ func serializeStatePayload(d *DB) ([]byte, error) {
 	for _, name := range tableNames {
 		t := d.tables[name]
 		t.mu.RLock()
-		w.str(t.Name)
+		w.str(bareTableName(name))
 		w.u64(t.AutoColIdx)
 		w.str(t.AutoSeqName)
 		w.u32(uint32(len(t.Cols)))
@@ -255,7 +337,7 @@ func serializeStatePayload(d *DB) ([]byte, error) {
 	for _, name := range indexNames {
 		idx := d.indexes[name]
 		w.str(idx.Name)
-		w.str(idx.Table)
+		w.str(bareTableName(idx.Table))
 		w.str(idx.Column)
 		if idx.Unique {
 			w.u8(1)
@@ -263,19 +345,20 @@ func serializeStatePayload(d *DB) ([]byte, error) {
 			w.u8(0)
 		}
 	}
+
 	return w.b, nil
 }
 
 // deserializeStatePayload loads the NST1 payload. Rows still need to be read
 // from their record identifiers by the caller.
-func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string, map[string]*Table, map[string]*IndexMeta, error) {
+func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string, map[string]*Table, map[string]*IndexMeta, map[string]uint32, error) {
 	if len(b) < len(stateMagic) || string(b[:8]) != string(stateMagic[:]) {
-		return nil, nil, nil, nil, fmt.Errorf("invalid NEMOSTA1 magic")
+		return nil, nil, nil, nil, nil, fmt.Errorf("invalid NEMOSTA1 magic")
 	}
 	r := &binReader{b: b[8:]}
 	version := r.u32()
 	if version != 1 && version != stateFormatVersion {
-		return nil, nil, nil, nil, fmt.Errorf("unsupported state version %d", version)
+		return nil, nil, nil, nil, nil, fmt.Errorf("unsupported state version %d", version)
 	}
 	sequences := make(map[string]*Sequence)
 	n := r.u32()
@@ -283,7 +366,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		s := &Sequence{}
 		var err error
 		if s.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		s.CurrentVal = r.i64()
 		s.StartWith = r.i64()
@@ -295,16 +378,35 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		sequences[s.Name] = s
 	}
 
+	schemas := map[string]uint32{"main": 1}
+	tableSchemas := make(map[string]uint32)
+	for name, seq := range sequences {
+		switch {
+		case strings.HasPrefix(name, schemaSeqPrefix):
+			schema := strings.TrimPrefix(name, schemaSeqPrefix)
+			if schema != "" && seq.CurrentVal > 0 {
+				schemas[schema] = uint32(seq.CurrentVal)
+			}
+			delete(sequences, name)
+		case strings.HasPrefix(name, tableSchemaSeqPrefix):
+			table := strings.TrimPrefix(name, tableSchemaSeqPrefix)
+			if table != "" && seq.CurrentVal > 0 {
+				tableSchemas[table] = uint32(seq.CurrentVal)
+			}
+			delete(sequences, name)
+		}
+	}
+
 	views := make(map[string]string)
 	n = r.u32()
 	for i := uint32(0); i < n; i++ {
 		name, err := r.str()
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		sql, err := r.str()
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		views[name] = sql
 	}
@@ -315,26 +417,26 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		t := &Table{}
 		var err error
 		if t.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		t.AutoColIdx = r.u64()
 		if t.AutoSeqName, err = r.str(); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		cols := r.u32()
 		for c := uint32(0); c < cols; c++ {
 			col := Column{}
 			if col.Name, err = r.str(); err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			col.Type = Type(r.u32())
 			col.Nullable = r.u8() != 0
 			if _, err = r.str(); err != nil { // column.table
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			col.AutoIncrement = r.u8() != 0
 			if col.SequenceName, err = r.str(); err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, err
 			}
 			t.Cols = append(t.Cols, col)
 		}
@@ -346,7 +448,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 				for k := uint32(0); k < cols; k++ {
 					v, err := r.value()
 					if err != nil {
-						return nil, nil, nil, nil, err
+						return nil, nil, nil, nil, nil, err
 					}
 					row = append(row, v)
 				}
@@ -359,12 +461,12 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 			for j := uint32(0); j < count; j++ {
 				id, err := r.recordID()
 				if err != nil {
-					return nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, err
 				}
 				t.RecordIDs = append(t.RecordIDs, id)
 			}
 			if (count == 0) != (t.RootPage == 0) {
-				return nil, nil, nil, nil, fmt.Errorf("inconsistent table page root")
+				return nil, nil, nil, nil, nil, fmt.Errorf("inconsistent table page root")
 			}
 		}
 		tables[t.Name] = t
@@ -376,26 +478,37 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		idx := &IndexMeta{}
 		var err error
 		if idx.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		if idx.Table, err = r.str(); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		if idx.Column, err = r.str(); err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		idx.Unique = r.u8() != 0
 		indexes[idx.Name] = idx
 	}
 	if !r.empty() {
-		return nil, nil, nil, nil, fmt.Errorf("trailing bytes in state payload")
+		return nil, nil, nil, nil, nil, fmt.Errorf("trailing bytes in state payload")
 	}
-	return sequences, views, tables, indexes, nil
+	// NST1 stores bare table names for C++ compatibility. Restore Go's
+	// internal schema-qualified keys from the reserved table/schema entries.
+	restoredTables := make(map[string]*Table, len(tables))
+	for bare, t := range tables {
+		internal := internalTableName(bare, schemas, tableSchemas)
+		t.Name = internal
+		restoredTables[internal] = t
+	}
+	for _, idx := range indexes {
+		idx.Table = internalTableName(idx.Table, schemas, tableSchemas)
+	}
+	return sequences, views, restoredTables, indexes, schemas, nil
 }
 
 // Catalog serialization. The payload matches CatalogSerializer::save: IDs are
 // allocated in sorted table/column order starting at 1.
-func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*IndexMeta) ([]byte, error) {
+func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*IndexMeta, schemas map[string]uint32) ([]byte, error) {
 	w := &binWriter{}
 	w.raw(catalogMagic[:])
 	w.u32(catalogVersion)
@@ -415,15 +528,26 @@ func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*Index
 	for range idxNames {
 		nextIndex++
 	}
-	w.u32(2) // next_schema: main
+	nextSchema := uint32(1)
+	for _, id := range schemas {
+		if id >= nextSchema {
+			nextSchema = id + 1
+		}
+	}
+	w.u32(nextSchema)
 	w.u32(nextTable)
 	w.u32(nextColumn)
 	w.u32(nextIndex)
 	w.u32(1) // next_constraint
 
-	w.u32(1)
-	w.u32(1)
-	w.str("main")
+	// Schemas must be ordered by id because catalog readers key by id.
+	schemaNames := sortedKeys(schemas)
+	sort.Slice(schemaNames, func(i, j int) bool { return schemas[schemaNames[i]] < schemas[schemaNames[j]] })
+	w.u32(uint32(len(schemaNames)))
+	for _, name := range schemaNames {
+		w.u32(schemas[name])
+		w.str(name)
+	}
 
 	w.u32(uint32(len(names)))
 	tableIDs := make(map[string]uint32, len(names))
@@ -432,8 +556,9 @@ func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*Index
 		t := tables[name]
 		id := uint32(len(tableIDs) + 1)
 		w.u64(uint64(id))
-		w.u32(1)
-		w.str(name)
+		schemaID, bareName := resolveCatalogName(name, schemas)
+		w.u32(schemaID)
+		w.str(bareName)
 		w.u32(0) // version
 		w.u64(t.RootPage)
 		w.u32(uint32(len(t.Cols)))
@@ -492,6 +617,18 @@ func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*Index
 		w.u32(0) // IndexType::BPlusTree
 	}
 	return w.b, nil
+}
+
+// resolveCatalogName splits an internal "schema.table" key into the catalog
+// schema id and the bare table name. Unqualified names belong to main.
+func resolveCatalogName(name string, schemas map[string]uint32) (uint32, string) {
+	if i := strings.IndexByte(name, '.'); i >= 0 {
+		schema := name[:i]
+		if id, ok := schemas[schema]; ok {
+			return id, name[i+1:]
+		}
+	}
+	return 1, name
 }
 
 func sortedKeys[V any](m map[string]V) []string {

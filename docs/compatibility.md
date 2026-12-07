@@ -14,6 +14,7 @@
 | 类型系统 | `TypeID` 数值与 C++ 一致，序列化小端，覆盖 0–29 的主要类型 |
 | SQL 状态 | `NEMOSTA1` 元数据页链，支持 schema/table/column/sequence/view/index 持久化 |
 | Catalog | `NEMOCAT1` / `NCAT` catalog 页链 |
+| SCHEMA | Go 内部 `schema.table`；NST1/catalog 使用裸表名 + 真实 `schema_id`；schema 与 table→schema 映射编码为保留 sequence |
 | WAL 布局 | `.nemo/<name>/wal/0000000000000001.wal` 起，24 字节段头，magic `0x4b4c5741`，41 字节记录头，CRC32/IEEE |
 | WAL 恢复 | analysis/redo/undo、PageWrite before/after image、CLR、loser transaction abort/end、损坏记录拒绝 |
 | Checkpoint | `master.nm` 32 字节记录，`NEMOMCP1` magic 与 CRC32C |
@@ -30,6 +31,7 @@
 - `python tools/run_python_tests.py`：90 passed / 0 failed / 0 skipped
 - C++ 生成的 golden `.nm` 由 Go `engine.Open` 读取，`SELECT id, name FROM golden ORDER BY id` 返回 `1|alpha`、`2|beta`
 - Go 生成的 `.nm` 由 `tools/cpp/nemo_golden.exe` 读取，返回相同的两行
+- Go 创建含 `geo.places` 的 schema 库后，Go 通过 `SELECT id FROM geo.places` 读到 2；C++ 可无错打开，并通过 `SELECT id FROM places` 读到 2
 - C++ crash + Go 恢复、Go crash + C++ 恢复均撤销 loser 行并保留 committed golden 行
 - `python tools/run_diff_tests.py`：32 个 SQL/错误类型用例通过，12 个 C++ 已知宽松/错误行为显式标记为 `KNOWN`
 - 本地性能基线由 `python tools/run_bench.py` 与 `python tools/run_readonly_bench.py` 生成，详见 `docs/performance.md`
@@ -44,6 +46,8 @@
 | 完整 WAL 回放 / ARIES | 已实现；C++/Go 双向 crash + loser undo 交叉验证通过 | 覆盖本测试矩阵内的恢复语义 |
 | SIMD 聚合 | 已评估，暂不启用 | Go 1.27 `simd` 无 ReduceSum，手工归约更慢；详见 `docs/performance.md` |
 | 多进程 advisory lock | best-effort，与上游一致，作为兼容性决策保留 | 不阻止跨进程误开同一目录；本工程不将其改为强约束 |
+| C++ schema-qualified SQL | C++ SQL 解析器不支持 `schema.table` | C++ 可以按裸表名访问非 main 表；不能解析限定名 |
+| 跨 schema 同名裸表 | Go 侧显式拒绝 | C++ SQL state 按裸表名索引表，无法无损表达 `a.t` 与 `b.t` |
 | 全部 70+ 内置函数 | 覆盖 py-nemo 测试集所用函数 | 未覆盖的函数需要按测试补齐 |
 | 性能基线 | 已建立：逐语句 INSERT 基线与 10,000 行只读扫描/聚合基线 | 本机可复现，不作为跨机器性能承诺 |
 
@@ -62,4 +66,4 @@
 1. C++ 生成的 `data.nm` 能被 Go 引擎无错打开，且查询结果一致；
 2. Go 生成的 `data.nm` 能被 C++ 引擎无错打开，且查询结果一致。
 
-当前兼容范围是**本测试矩阵覆盖的 SQL/类型/页布局 + py-nemo API/测试语义 + 双向 golden 文件读取 + 本矩阵内的双向崩溃恢复**。矩阵之外的函数与错误类型仍需逐项扩展。
+当前兼容范围是**本测试矩阵覆盖的 SQL/类型/页布局 + py-nemo API/测试语义 + 双向 golden 文件读取 + 本矩阵内的双向崩溃恢复 + 带 schema 库的 Go/C++ 双向打开**。SCHEMA 兼容有明确边界：C++ 只能按裸表名访问非 main 表，不能解析 `schema.table`。矩阵之外的函数与错误类型仍需逐项扩展。

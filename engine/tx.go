@@ -8,83 +8,127 @@ import (
 	"sync"
 )
 
-// txSavepoint records the pending-row set at the moment a savepoint was made.
+// txSavepoint snapshots the complete private write set. This covers INSERT,
+// UPDATE and DELETE, unlike the old implementation which only tracked inserts.
 type txSavepoint struct {
-	name    string
-	pending map[string][]int
+	name  string
+	views map[string]*Table
 }
 
-// Tx is a connection-scoped transaction with read-committed visibility.
+// Tx is a connection-scoped transaction.
+//
+// Writes are applied to private copy-on-write table views. Other readers keep
+// seeing the shared, committed tables until Commit publishes the views in one
+// critical section. This gives read-committed visibility, real rollback for
+// every DML kind, and avoids mutating rows that a concurrent scan may hold.
 type Tx struct {
 	db         *DB
 	id         uint64
 	mu         sync.Mutex
-	pending    map[string][]int
+	views      map[string]*Table
 	savepoints []txSavepoint
 	done       bool
+	implicit   bool
+	holdsWrite bool
 }
 
-// Begin starts a new transaction.
-func (d *DB) Begin() (*Tx, error) {
-	d.mu.Lock()
-	d.nextTx++
-	id := d.nextTx
-	d.mu.Unlock()
-	if _, err := d.wal.append(walTypeTxnBegin, id, nil); err != nil {
-		return nil, err
+func newTx(db *DB, id uint64, implicit bool) *Tx {
+	return &Tx{db: db, id: id, implicit: implicit, views: make(map[string]*Table)}
+}
+
+// acquireWrite serializes a write transaction from its first table view until
+// publish. Explicit transactions hold the lock for their whole lifetime.
+func (t *Tx) acquireWrite() {
+	if !t.holdsWrite {
+		t.db.writeMu.Lock()
+		t.holdsWrite = true
 	}
-	return &Tx{
-		db:         d,
-		id:         id,
-		pending:    make(map[string][]int),
-		savepoints: nil,
-	}, nil
 }
 
-func (t *Tx) owns(table string, idx int) bool {
+func (t *Tx) releaseWrite() {
+	if t.holdsWrite {
+		t.holdsWrite = false
+		t.db.writeMu.Unlock()
+	}
+}
+
+// viewFor returns the transaction-private view of a table, creating it from
+// the shared table on first use. The returned Table is never shared with other
+// transactions, so its rows may be modified without holding d.mu.
+func (t *Tx) viewFor(name string, shared *Table) *Table {
+	t.acquireWrite()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, i := range t.pending[table] {
-		if i == idx {
-			return true
-		}
+	if v := t.views[name]; v != nil {
+		return v
 	}
-	return false
+	shared.mu.RLock()
+	v := &Table{
+		Name:        shared.Name,
+		Cols:        append([]Column(nil), shared.Cols...),
+		Rows:        cloneRows(shared.Rows),
+		Flags:       append([]uint8(nil), shared.Flags...),
+		RecordIDs:   append([]RecordID(nil), shared.RecordIDs...),
+		RootPage:    shared.RootPage,
+		AutoColIdx:  shared.AutoColIdx,
+		AutoSeqName: shared.AutoSeqName,
+	}
+	shared.mu.RUnlock()
+	t.views[name] = v
+	return v
 }
 
-func (t *Tx) collectRefs() []rowRef {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var refs []rowRef
-	for table, indices := range t.pending {
-		for _, i := range indices {
-			refs = append(refs, rowRef{Table: table, Index: i})
-		}
-	}
-	return refs
-}
-
-func clonePending(m map[string][]int) map[string][]int {
-	out := make(map[string][]int, len(m))
-	for table, indices := range m {
-		out[table] = append([]int(nil), indices...)
+func cloneRows(rows []Row) []Row {
+	out := make([]Row, len(rows))
+	for i, r := range rows {
+		out[i] = cloneRow(r)
 	}
 	return out
 }
 
-// Savepoint records the current pending-row set under name.
+func cloneViews(views map[string]*Table) map[string]*Table {
+	out := make(map[string]*Table, len(views))
+	for name, v := range views {
+		v.mu.RLock()
+		out[name] = &Table{
+			Name:        v.Name,
+			Cols:        append([]Column(nil), v.Cols...),
+			Rows:        cloneRows(v.Rows),
+			Flags:       append([]uint8(nil), v.Flags...),
+			RecordIDs:   append([]RecordID(nil), v.RecordIDs...),
+			RootPage:    v.RootPage,
+			AutoColIdx:  v.AutoColIdx,
+			AutoSeqName: v.AutoSeqName,
+		}
+		v.mu.RUnlock()
+	}
+	return out
+}
+
+// Begin starts a new transaction with a globally unique id.
+func (d *DB) Begin() (*Tx, error) {
+	id := d.allocTxID()
+	if _, err := d.wal.append(walTypeTxnBegin, id, nil); err != nil {
+		return nil, err
+	}
+	return newTx(d, id, false), nil
+}
+
+// Savepoint records the complete write set under name.
 func (t *Tx) Savepoint(name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.done {
 		return errors.New("transaction already finished")
 	}
-	t.savepoints = append(t.savepoints, txSavepoint{name: name, pending: clonePending(t.pending)})
+	t.savepoints = append(t.savepoints, txSavepoint{
+		name:  name,
+		views: cloneViews(t.views),
+	})
 	return nil
 }
 
-// RollbackTo hides rows created after the named savepoint and drops savepoints
-// declared above it. The named savepoint remains active.
+// RollbackTo restores the write set captured at the named savepoint.
 func (t *Tx) RollbackTo(name string) error {
 	t.mu.Lock()
 	if t.done {
@@ -102,28 +146,13 @@ func (t *Tx) RollbackTo(name string) error {
 		t.mu.Unlock()
 		return fmt.Errorf("savepoint %q does not exist", name)
 	}
-	sp := t.savepoints[pos]
-	var refs []rowRef
-	for table, indices := range t.pending {
-		kept := sp.pending[table]
-		if len(indices) <= len(kept) {
-			continue
-		}
-		for _, idx := range indices[len(kept):] {
-			refs = append(refs, rowRef{Table: table, Index: idx})
-		}
-	}
-	t.pending = clonePending(sp.pending)
-	// ROLLBACK TO keeps the named savepoint; only savepoints above it vanish.
+	t.views = cloneViews(t.savepoints[pos].views)
 	t.savepoints = t.savepoints[:pos+1]
 	t.mu.Unlock()
-	if len(refs) > 0 {
-		t.db.mark(refs, flagDeleted)
-	}
-	return t.db.flushInTxn(t.id)
+	return nil
 }
 
-// Release forgets a savepoint without changing the pending-row set.
+// Release forgets a savepoint without changing the write set.
 func (t *Tx) Release(name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -154,7 +183,7 @@ func (t *Tx) Query(ctx context.Context, query string, args []any) (ResultSet, er
 	return t.db.query(ctx, query, args, t)
 }
 
-// Commit makes the transaction's rows visible and durable.
+// Commit publishes all private views, persists them and logs the commit.
 func (t *Tx) Commit() error {
 	t.mu.Lock()
 	if t.done {
@@ -162,20 +191,45 @@ func (t *Tx) Commit() error {
 		return errors.New("transaction already finished")
 	}
 	t.done = true
+	views := t.views
+	t.views = nil
 	t.mu.Unlock()
+	defer t.releaseWrite()
 
-	refs := t.collectRefs()
-	t.db.mark(refs, flagCommitted)
-	if err := t.db.flushInTxn(t.id); err != nil {
+	d := t.db
+	if err := d.applyViews(views); err != nil {
 		return err
 	}
-	if _, err := t.db.wal.append(walTypeTxnCommit, t.id, nil); err != nil {
+	if err := d.flushInTxn(t.id); err != nil {
+		return err
+	}
+	if _, err := d.wal.append(walTypeTxnCommit, t.id, nil); err != nil {
 		return err
 	}
 	return nil
 }
 
-// Rollback hides the transaction's rows permanently.
+// commitImplicit publishes the write set without a separate WAL transaction;
+// Flush creates the implicit autocommit transaction.
+func (t *Tx) commitImplicit() error {
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return errors.New("transaction already finished")
+	}
+	t.done = true
+	views := t.views
+	t.views = nil
+	t.mu.Unlock()
+	defer t.releaseWrite()
+	if err := t.db.applyViews(views); err != nil {
+		return err
+	}
+	return t.db.Flush()
+}
+
+// Rollback discards the private write set. Nothing was ever published, so no
+// data page needs to be restored.
 func (t *Tx) Rollback() error {
 	t.mu.Lock()
 	if t.done {
@@ -183,15 +237,45 @@ func (t *Tx) Rollback() error {
 		return errors.New("transaction already finished")
 	}
 	t.done = true
+	t.views = nil
 	t.mu.Unlock()
+	defer t.releaseWrite()
 
-	refs := t.collectRefs()
-	t.db.mark(refs, flagDeleted)
 	if _, err := t.db.wal.append(walTypeTxnAbort, t.id, nil); err != nil {
 		return err
 	}
 	if _, err := t.db.wal.append(walTypeTxnEnd, t.id, nil); err != nil {
 		return err
+	}
+	return nil
+}
+
+// applyViews replaces table contents in one critical section. Row slices are
+// swapped wholesale rather than mutated, so concurrent readers keep a stable
+// snapshot of the rows they captured.
+func (d *DB) applyViews(views map[string]*Table) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return fmt.Errorf("database is closed")
+	}
+	for name, v := range views {
+		shared := d.tables[name]
+		if shared == nil {
+			continue
+		}
+		// Take the table lock as well: scans hold t.mu.RLock while iterating
+		// rows. d.mu alone does not protect the row slice header.
+		shared.mu.Lock()
+		v.mu.RLock()
+		shared.Rows = v.Rows
+		shared.Flags = v.Flags
+		shared.RecordIDs = v.RecordIDs
+		shared.RootPage = v.RootPage
+		shared.AutoColIdx = v.AutoColIdx
+		shared.AutoSeqName = v.AutoSeqName
+		v.mu.RUnlock()
+		shared.mu.Unlock()
 	}
 	return nil
 }

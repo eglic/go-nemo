@@ -109,6 +109,18 @@ func walSegmentPath(dir string, id uint64) string {
 	return filepath.Join(dir, fmt.Sprintf("%016d.wal", id))
 }
 
+// hasValidWalRecordAfter reports whether a checksum-valid record starts at or
+// after start. It prevents a truncated crash tail from masking real mid-stream
+// corruption.
+func hasValidWalRecordAfter(b []byte, start int) bool {
+	for off := start; off+walRecHeaderSize <= len(b); off++ {
+		if _, _, err := parseWalRecord(b[off:]); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -155,6 +167,17 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 		for off := walSegHeaderSize; off < len(b); {
 			r, size, err := parseWalRecord(b[off:])
 			if err != nil {
+				// A crash can leave a partial record at the tail of the most
+				// recent segment. WAL records are appended before data pages
+				// are modified, so such a tail is always safe to discard.
+				// Corruption before later valid records is still fatal.
+				if !hasValidWalRecordAfter(b, off+1) {
+					b = b[:off]
+					if err := os.WriteFile(walSegmentPath(dir, id), b, 0o644); err != nil {
+						return nil, nil, 0, err
+					}
+					break
+				}
 				return nil, nil, 0, fmt.Errorf("WAL segment %d: %w", id, err)
 			}
 			if r.LSN == 0 || r.LSN <= last {

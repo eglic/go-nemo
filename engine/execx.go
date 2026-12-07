@@ -132,8 +132,79 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 
 // ---- DDL --------------------------------------------------------------------
 
+// ensureSchemaForTableLocked rejects tables in unknown schemas. d.mu must be held.
+func ensureSchemaForTableLocked(d *DB, name string) error {
+	i := strings.IndexByte(name, '.')
+	if i < 0 {
+		return nil
+	}
+	schema := name[:i]
+	if _, ok := d.schemas[schema]; !ok {
+		return fmt.Errorf("schema %q does not exist", schema)
+	}
+	return nil
+}
+
+// ensureTableBareNameLocked rejects duplicate bare table names across schemas.
+// The C++ SQL state format indexes tables by bare name, so two schemas cannot
+// both contain "t" without breaking binary compatibility. d.mu must be held.
+func ensureTableBareNameLocked(d *DB, name, except string) error {
+	bare := bareTableName(name)
+	for existing := range d.tables {
+		if existing == except {
+			continue
+		}
+		if bareTableName(existing) == bare {
+			return fmt.Errorf("table %q conflicts with %q: duplicate bare table name is not compatible with the C++ file format", name, existing)
+		}
+	}
+	return nil
+}
+
 func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 	switch s.Kind {
+	case "CREATE_SCHEMA":
+		d.mu.Lock()
+		_, exists := d.schemas[s.Name]
+		if exists {
+			d.mu.Unlock()
+			if s.IfNotExists {
+				return Result{}, nil
+			}
+			return Result{}, fmt.Errorf("schema %q already exists", s.Name)
+		}
+		next := uint32(1)
+		for _, id := range d.schemas {
+			if id >= next {
+				next = id + 1
+			}
+		}
+		d.schemas[s.Name] = next
+		d.mu.Unlock()
+		return Result{}, nil
+	case "DROP_SCHEMA":
+		d.mu.Lock()
+		if _, exists := d.schemas[s.Name]; !exists {
+			d.mu.Unlock()
+			if s.IfExists {
+				return Result{}, nil
+			}
+			return Result{}, fmt.Errorf("schema %q does not exist", s.Name)
+		}
+		if s.Name == "main" {
+			d.mu.Unlock()
+			return Result{}, fmt.Errorf("cannot drop schema %q", s.Name)
+		}
+		prefix := s.Name + "."
+		for name := range d.tables {
+			if strings.HasPrefix(name, prefix) {
+				d.mu.Unlock()
+				return Result{}, fmt.Errorf("schema %q is not empty", s.Name)
+			}
+		}
+		delete(d.schemas, s.Name)
+		d.mu.Unlock()
+		return Result{}, nil
 	case "CREATE_TABLE":
 		d.mu.Lock()
 		if _, ok := d.tables[s.Name]; ok {
@@ -142,6 +213,14 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 				return Result{}, nil
 			}
 			return Result{}, fmt.Errorf("table %q already exists", s.Name)
+		}
+		if err := ensureSchemaForTableLocked(d, s.Name); err != nil {
+			d.mu.Unlock()
+			return Result{}, err
+		}
+		if err := ensureTableBareNameLocked(d, s.Name, ""); err != nil {
+			d.mu.Unlock()
+			return Result{}, err
 		}
 		t := &Table{Name: s.Name}
 		for _, c := range s.Columns {
@@ -199,6 +278,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			return Result{}, err
 		}
 		t.mu.Lock()
+		var renameErr error
 		for _, a := range s.Actions {
 			switch a.Op {
 			case "ADD":
@@ -241,14 +321,27 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 					}
 				}
 			case "RENAME_TABLE":
-				t.Name = a.NewName
 				d.mu.Lock()
+				if err := ensureSchemaForTableLocked(d, a.NewName); err != nil {
+					d.mu.Unlock()
+					renameErr = err
+					continue
+				}
+				if err := ensureTableBareNameLocked(d, a.NewName, s.Name); err != nil {
+					d.mu.Unlock()
+					renameErr = err
+					continue
+				}
+				t.Name = a.NewName
 				delete(d.tables, s.Name)
 				d.tables[a.NewName] = t
 				d.mu.Unlock()
 			}
 		}
 		t.mu.Unlock()
+		if renameErr != nil {
+			return Result{}, renameErr
+		}
 		return Result{}, d.Flush()
 	case "CREATE_SEQUENCE":
 		d.mu.Lock()
@@ -316,7 +409,7 @@ func zeroForType(t Type) Value {
 // ---- INSERT / UPDATE / DELETE ----------------------------------------------
 
 func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
-	t, err := d.table(s.Table)
+	t, err := d.writableTable(s.Table, &tx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -325,116 +418,137 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		return Result{}, err
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
-	inserted := 0
-	var indices []int
-	t.mu.Lock()
+
+	// Phase 1: build every candidate row and resolve sequences before taking
+	// any table lock. This avoids the t.mu -> d.mu inversion in AUTOINCREMENT
+	// inserts and guarantees no sequence ids are consumed on later validation
+	// failures more than the autocommit contract requires.
+	candidates := make([]Row, 0, len(rows))
+	t.mu.RLock()
+	cols := append([]Column(nil), t.Cols...)
+	autoColIdx := t.AutoColIdx
+	autoSeqName := t.AutoSeqName
+	t.mu.RUnlock()
+	d.mu.RLock()
+	uniqueCols := map[int]bool{}
+	for _, idx := range d.indexes {
+		if idx.Table == s.Table && idx.Unique {
+			for j, c := range cols {
+				if strings.EqualFold(c.Name, idx.Column) {
+					uniqueCols[j] = true
+				}
+			}
+		}
+	}
+	d.mu.RUnlock()
+
 	for _, values := range rows {
-		row := make(Row, len(t.Cols))
+		row := make(Row, len(cols))
 		for i := range row {
-			row[i] = TypedNull(t.Cols[i].Type)
+			row[i] = TypedNull(cols[i].Type)
 		}
 		for i, col := range s.Cols {
 			idx := -1
-			for j, c := range t.Cols {
+			for j, c := range cols {
 				if c.Name == col {
 					idx = j
 				}
 			}
 			if idx < 0 {
-				t.mu.Unlock()
-				return Result{}, fmt.Errorf("unknown column %q", col)
+				return d.insertAbort(tx, fmt.Errorf("unknown column %q", col))
+			}
+			if i >= len(values) {
+				return d.insertAbort(tx, fmt.Errorf("missing value for column %q", col))
 			}
 			v, err := evalX(values[i], &rowCtx{}, env)
 			if err != nil {
-				t.mu.Unlock()
-				return Result{}, err
+				return d.insertAbort(tx, err)
 			}
-			row[idx], err = v.CastTo(t.Cols[idx].Type)
+			row[idx], err = v.CastTo(cols[idx].Type)
 			if err != nil {
-				t.mu.Unlock()
-				return Result{}, err
+				return d.insertAbort(tx, err)
 			}
 		}
 		if len(s.Cols) == 0 {
 			for i := range values {
 				v, err := evalX(values[i], &rowCtx{}, env)
 				if err != nil {
-					t.mu.Unlock()
-					return Result{}, err
+					return d.insertAbort(tx, err)
 				}
 				if i >= len(row) {
-					break
+					return d.insertAbort(tx, fmt.Errorf("too many values"))
 				}
-				row[i], err = v.CastTo(t.Cols[i].Type)
+				row[i], err = v.CastTo(cols[i].Type)
 				if err != nil {
-					t.mu.Unlock()
-					return Result{}, err
+					return d.insertAbort(tx, err)
 				}
 			}
 		}
-		// Fill defaults and autoincrement.
-		for i, c := range t.Cols {
-			if row[i].IsNull() {
-				if c.AutoIncrement {
-					v, err := d.nextVal(c.SequenceName)
-					if err != nil {
-						t.mu.Unlock()
-						return Result{}, err
-					}
-					row[i], _ = v.CastTo(c.Type)
-				} else if c.HasDefault {
-					row[i], _ = c.Default.CastTo(c.Type)
-				} else if c.PrimaryKey {
-					row[i], _ = zeroForType(c.Type).CastTo(c.Type)
+		for i, c := range cols {
+			if !row[i].IsNull() {
+				continue
+			}
+			if c.AutoIncrement {
+				v, err := d.nextVal(c.SequenceName)
+				if err != nil {
+					return d.insertAbort(tx, err)
 				}
+				row[i], _ = v.CastTo(c.Type)
+			} else if c.HasDefault {
+				row[i], _ = c.Default.CastTo(c.Type)
+			} else if c.PrimaryKey {
+				row[i], _ = zeroForType(c.Type).CastTo(c.Type)
 			}
 		}
-		// Explicit autoincrement values must advance the sequence.
-		if t.AutoSeqName != "" {
-			for i, c := range t.Cols {
+		if autoSeqName != "" {
+			for i, c := range cols {
 				if c.AutoIncrement && i < len(row) && !row[i].IsNull() {
-					d.advanceSeqAtLeast(t.AutoSeqName, row[i].I)
+					d.advanceSeqAtLeast(autoSeqName, row[i].I)
 				}
 			}
 		}
-		// Primary-key / unique-index conflict resolution.
-		conflictCols := map[int]bool{}
-		for _, name := range s.ConflictCols {
-			for j, c := range t.Cols {
-				if strings.EqualFold(c.Name, name) {
-					conflictCols[j] = true
-				}
+		_ = autoColIdx
+		candidates = append(candidates, row)
+	}
+
+	// Phase 2: validate all rows against a single view of the table, then
+	// append them together. A conflict in row N can no longer leave row 1..N-1
+	// behind.
+	t.mu.Lock()
+	conflictCols := map[int]bool{}
+	for _, name := range s.ConflictCols {
+		for j, c := range cols {
+			if strings.EqualFold(c.Name, name) {
+				conflictCols[j] = true
 			}
 		}
-		if len(conflictCols) == 0 {
-			for i, c := range t.Cols {
-				if c.PrimaryKey {
-					conflictCols[i] = true
-				}
-			}
-			for _, idx := range d.indexes {
-				if idx.Table != s.Table || !idx.Unique {
-					continue
-				}
-				for j, c := range t.Cols {
-					if strings.EqualFold(c.Name, idx.Column) {
-						conflictCols[j] = true
-					}
-				}
+	}
+	if len(conflictCols) == 0 {
+		for i, c := range cols {
+			if c.PrimaryKey {
+				conflictCols[i] = true
 			}
 		}
+		for i := range uniqueCols {
+			conflictCols[i] = true
+		}
+	}
+	updates := make(map[int]Row)
+	indices := make([]int, 0, len(candidates))
+	skipped := make(map[int]bool)
+	for rowNum, row := range candidates {
 		if len(conflictCols) > 0 {
-			cols := make([]int, 0, len(conflictCols))
+			colsIdx := make([]int, 0, len(conflictCols))
 			for i := range conflictCols {
-				cols = append(cols, i)
+				colsIdx = append(colsIdx, i)
 			}
 			found := -1
 			for k, existing := range t.Rows {
-				if !rowVisibleForTx(s.Table, t.Flags, k, tx) {
+				if skipped[k] || !isRowVisible(t.Flags, k) {
 					continue
 				}
 				match := true
-				for _, ci := range cols {
+				for _, ci := range colsIdx {
 					if ci >= len(existing) || !equalValues(existing[ci], row[ci]) {
 						match = false
 						break
@@ -447,19 +561,22 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			}
 			if found >= 0 {
 				if s.Conflict == "NOTHING" {
+					skipped[rowNum] = true
 					continue
 				}
 				if s.Conflict == "UPDATE" {
+					skipped[rowNum] = true
 					values := append(append([]Value(nil), t.Rows[found]...), row...)
-					names := append(append([]string(nil), columnNames(t.Cols)...), columnNames(t.Cols)...)
+					names := append(append([]string(nil), columnNames(cols)...), columnNames(cols)...)
 					c := &rowCtx{
 						values: values,
 						names:  names,
-						scopes: map[string]int{s.Table: 0, "excluded": len(t.Cols)},
+						scopes: map[string]int{s.Table: 0, "excluded": len(cols)},
 					}
+					merged := cloneRow(t.Rows[found])
 					for _, set := range s.ConflictSets {
 						idx := -1
-						for j, col := range t.Cols {
+						for j, col := range cols {
 							if strings.EqualFold(col.Name, set.Col) {
 								idx = j
 								break
@@ -467,45 +584,59 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 						}
 						if idx < 0 {
 							t.mu.Unlock()
-							return Result{}, fmt.Errorf("unknown column %q", set.Col)
+							return d.insertAbort(tx, fmt.Errorf("unknown column %q", set.Col))
 						}
 						v, err := evalX(set.E, c, env)
 						if err != nil {
 							t.mu.Unlock()
-							return Result{}, err
+							return d.insertAbort(tx, err)
 						}
-						t.Rows[found][idx], _ = v.CastTo(t.Cols[idx].Type)
+						merged[idx], _ = v.CastTo(cols[idx].Type)
 					}
-					inserted++
+					updates[found] = merged
 					indices = append(indices, found)
 					continue
 				}
 				t.mu.Unlock()
-				return Result{}, fmt.Errorf("UNIQUE constraint failed: %s.%s", s.Table, t.Cols[cols[0]].Name)
+				return d.insertAbort(tx, fmt.Errorf("UNIQUE constraint failed: %s.%s", s.Table, cols[firstConflictCol(conflictCols)].Name))
 			}
 		}
-		flag := uint8(flagCommitted)
-		if tx != nil {
-			flag = 0
+	}
+
+	// Commit phase: nothing above can fail, so all rows land atomically.
+	for idx, row := range updates {
+		t.Rows[idx] = row
+	}
+	for rowNum, row := range candidates {
+		if skipped[rowNum] {
+			continue
 		}
 		t.Rows = append(t.Rows, cloneRow(row))
-		t.Flags = append(t.Flags, flag)
-		index := len(t.Rows) - 1
-		indices = append(indices, index)
-		if tx != nil {
-			tx.mu.Lock()
-			tx.pending[t.Name] = append(tx.pending[t.Name], index)
-			tx.mu.Unlock()
-		}
-		inserted++
+		t.Flags = append(t.Flags, flagCommitted)
+		indices = append(indices, len(t.Rows)-1)
 	}
 	t.mu.Unlock()
-	if tx == nil {
-		if err := d.Flush(); err != nil {
+
+	if tx.implicit {
+		if err := tx.commitImplicit(); err != nil {
 			return Result{}, err
 		}
 	}
-	return Result{RowsAffected: int64(inserted), RowIndices: indices}, nil
+	return Result{RowsAffected: int64(len(indices)), RowIndices: indices}, nil
+}
+
+func firstConflictCol(m map[int]bool) int {
+	for i := range m {
+		return i
+	}
+	return 0
+}
+
+func (d *DB) insertAbort(tx *Tx, err error) (Result, error) {
+	if tx != nil && tx.implicit {
+		_ = tx.Rollback()
+	}
+	return Result{}, err
 }
 
 func (d *DB) valuesForInsert(s *xinsert, args []any, tx *Tx) ([][]xexpr, error) {
@@ -528,11 +659,11 @@ func (d *DB) valuesForInsert(s *xinsert, args []any, tx *Tx) ([][]xexpr, error) 
 }
 
 func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) {
-	t, err := d.table(s.Table)
+	res, err := d.insertX(s, args, tx)
 	if err != nil {
 		return ResultSet{}, err
 	}
-	res, err := d.insertX(s, args, tx)
+	t, err := d.table(s.Table)
 	if err != nil {
 		return ResultSet{}, err
 	}
@@ -555,23 +686,24 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
-	t, err := d.table(s.Table)
+	t, err := d.writableTable(s.Table, &tx)
 	if err != nil {
 		return Result{}, err
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	updated := 0
 	t.mu.Lock()
-	for i, row := range t.Rows {
-		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+	for i := range t.Rows {
+		if !isRowVisible(t.Flags, i) {
 			continue
 		}
-		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		next := cloneRow(t.Rows[i])
+		c := &rowCtx{values: next, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		if s.Where != nil {
 			v, err := evalX(s.Where, c, env)
 			if err != nil {
 				t.mu.Unlock()
-				return Result{}, err
+				return d.dmlAbort(tx, err)
 			}
 			if !truthy(v) {
 				continue
@@ -586,21 +718,22 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			}
 			if idx < 0 {
 				t.mu.Unlock()
-				return Result{}, fmt.Errorf("unknown column %q", set.Col)
+				return d.dmlAbort(tx, fmt.Errorf("unknown column %q", set.Col))
 			}
 			v, err := evalX(set.E, c, env)
 			if err != nil {
 				t.mu.Unlock()
-				return Result{}, err
+				return d.dmlAbort(tx, err)
 			}
-			t.Rows[i][idx], _ = v.CastTo(t.Cols[idx].Type)
-			c.values = t.Rows[i]
+			next[idx], _ = v.CastTo(t.Cols[idx].Type)
+			c.values = next
 		}
+		t.Rows[i] = next
 		updated++
 	}
 	t.mu.Unlock()
-	if updated > 0 && tx == nil {
-		if err := d.Flush(); err != nil {
+	if tx.implicit {
+		if err := tx.commitImplicit(); err != nil {
 			return Result{}, err
 		}
 	}
@@ -608,18 +741,19 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 }
 
 func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) {
-	t, err := d.table(s.Table)
+	// Force a private view so RETURNING observes the transaction's own writes.
+	t, err := d.writableTable(s.Table, &tx)
 	if err != nil {
 		return ResultSet{}, err
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	matched := []int{}
 	t.mu.RLock()
-	for i, row := range t.Rows {
-		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+	for i := range t.Rows {
+		if !isRowVisible(t.Flags, i) {
 			continue
 		}
-		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		if s.Where != nil {
 			v, err := evalX(s.Where, c, env)
 			if err != nil {
@@ -653,7 +787,7 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
-	t, err := d.table(s.Table)
+	t, err := d.writableTable(s.Table, &tx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -661,7 +795,7 @@ func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
 	deleted := 0
 	t.mu.Lock()
 	for i, row := range t.Rows {
-		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+		if !isRowVisible(t.Flags, i) {
 			continue
 		}
 		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
@@ -669,7 +803,7 @@ func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
 			v, err := evalX(s.Where, c, env)
 			if err != nil {
 				t.mu.Unlock()
-				return Result{}, err
+				return d.dmlAbort(tx, err)
 			}
 			if !truthy(v) {
 				continue
@@ -679,50 +813,58 @@ func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
 		deleted++
 	}
 	t.mu.Unlock()
-	if deleted > 0 && tx == nil {
-		if err := d.Flush(); err != nil {
+	if tx.implicit {
+		if err := tx.commitImplicit(); err != nil {
 			return Result{}, err
 		}
 	}
 	return Result{RowsAffected: int64(deleted)}, nil
 }
 
+func (d *DB) dmlAbort(tx *Tx, err error) (Result, error) {
+	if tx != nil && tx.implicit {
+		_ = tx.Rollback()
+	}
+	return Result{}, err
+}
+
 func (d *DB) deleteReturning(s *xdelete, args []any, tx *Tx) (ResultSet, error) {
-	t, err := d.table(s.Table)
+	// Snapshot returning rows before the delete, from the same private view
+	// the delete will mutate.
+	t, err := d.writableTable(s.Table, &tx)
 	if err != nil {
 		return ResultSet{}, err
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	matched := []int{}
+	returnRows := []Row{}
 	t.mu.RLock()
-	for i, row := range t.Rows {
-		if !rowVisibleForTx(s.Table, t.Flags, i, tx) {
+	for i := range t.Rows {
+		if !isRowVisible(t.Flags, i) {
 			continue
 		}
-		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		if s.Where != nil {
 			v, err := evalX(s.Where, c, env)
 			if err != nil {
 				t.mu.RUnlock()
 				return ResultSet{}, err
 			}
-			if truthy(v) {
-				matched = append(matched, i)
+			if !truthy(v) {
+				continue
 			}
-		} else {
-			matched = append(matched, i)
 		}
+		matched = append(matched, i)
+		returnRows = append(returnRows, cloneRow(t.Rows[i]))
 	}
 	t.mu.RUnlock()
 	if _, err := d.deleteX(s, args, tx); err != nil {
 		return ResultSet{}, err
 	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 	cols, names := expandProjection(s.Returning, t.Cols, t.Name)
 	rs := ResultSet{Columns: names}
-	for _, i := range matched {
-		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
+	for _, row := range returnRows {
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{t.Name: 0}}
 		vals, err := evalProjection(cols, c, &evalEnv{db: d, args: args, tx: tx})
 		if err != nil {
 			return ResultSet{}, err
@@ -732,14 +874,11 @@ func (d *DB) deleteReturning(s *xdelete, args []any, tx *Tx) (ResultSet, error) 
 	return rs, nil
 }
 
+// rowVisibleForTx reports visibility inside a table view. Transaction-private
+// views already reflect the transaction's own writes via Flags, so only the
+// committed flag matters here.
 func rowVisibleForTx(table string, flags []uint8, i int, tx *Tx) bool {
-	if isRowVisible(flags, i) {
-		return true
-	}
-	if tx != nil && i < len(flags) && flags[i]&flagDeleted == 0 && tx.owns(table, i) {
-		return true
-	}
-	return false
+	return isRowVisible(flags, i)
 }
 
 // ---- SELECT -----------------------------------------------------------------
@@ -869,8 +1008,8 @@ func (d *DB) projectionColumns(from []xtable, args []any, tx *Tx) []Column {
 			}
 			continue
 		}
-		t := d.tables[ref.Name]
-		if t == nil {
+		t, err := d.readTable(ref.Name, tx)
+		if err != nil {
 			continue
 		}
 		t.mu.RLock()
@@ -881,6 +1020,20 @@ func (d *DB) projectionColumns(from []xtable, args []any, tx *Tx) []Column {
 		t.mu.RUnlock()
 	}
 	return cols
+}
+
+// readTable returns the transaction-private view when one exists, otherwise
+// the shared table. DDL is autocommitted and never takes a private view.
+func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
+	if tx != nil {
+		tx.mu.Lock()
+		v := tx.views[name]
+		tx.mu.Unlock()
+		if v != nil {
+			return v, nil
+		}
+	}
+	return d.table(name)
 }
 
 func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
@@ -900,9 +1053,12 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, error) {
 			rows = append(rows, &rowCtx{values: r, names: names, scopes: scopes})
 		}
 	} else {
-		t := d.tables[first.Name]
-		if t == nil {
-			if view, ok := d.views[first.Name]; ok {
+		t, err := d.readTable(first.Name, tx)
+		if err != nil {
+			d.mu.RLock()
+			view, ok := d.views[first.Name]
+			d.mu.RUnlock()
+			if ok {
 				if st, err := parseX(view); err == nil {
 					if sel, ok := st.(*xselect); ok {
 						refs[0].Sub = sel
@@ -954,8 +1110,8 @@ func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) ([]*rowCtx, error)
 		}
 		return out, nil
 	}
-	t := d.tables[ref.Name]
-	if t == nil {
+	t, err := d.readTable(ref.Name, tx)
+	if err != nil {
 		return nil, fmt.Errorf("table %q does not exist", ref.Name)
 	}
 	out := []*rowCtx{}

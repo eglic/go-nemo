@@ -57,12 +57,15 @@ type DB struct {
 	dir       string
 	pf        *PagedFile
 	mu        sync.RWMutex
+	txMu      sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
+	writeMu   sync.Mutex // serializes autocommit DML; explicit txns hold it until done
 	wal       *walManager
 	walTxn    uint64 // transaction whose page writes are being persisted
 	tables    map[string]*Table
 	sequences map[string]*Sequence
 	views     map[string]string
 	indexes   map[string]*IndexMeta
+	schemas   map[string]uint32 // schema name -> catalog schema id
 	nextTx    uint64
 	closed    bool
 }
@@ -103,6 +106,7 @@ func Open(dir string) (*DB, error) {
 		sequences: make(map[string]*Sequence),
 		views:     make(map[string]string),
 		indexes:   make(map[string]*IndexMeta),
+		schemas:   map[string]uint32{"main": 1},
 	}
 	wm, err := newWALManager(filepath.Join(dir, "wal"))
 	if err != nil {
@@ -127,6 +131,11 @@ func Open(dir string) (*DB, error) {
 		return nil, err
 	}
 	pf.setWALHook(d.logPageWrite)
+	// Transaction ids must never be reused across restarts. The WAL already
+	// tracks the highest id it has seen; seed the allocator from it.
+	if max := wm.maxTransactionID(); max > d.nextTx {
+		d.nextTx = max
+	}
 	return d, nil
 }
 
@@ -138,6 +147,28 @@ func (d *DB) table(name string) (*Table, error) {
 		return nil, fmt.Errorf("table %q does not exist", name)
 	}
 	return t, nil
+}
+
+// writableTable returns the transaction-private view for DML, or the shared
+// table for autocommit. Callers must finish the implicit transaction on error.
+func (d *DB) writableTable(name string, tx **Tx) (*Table, error) {
+	shared, err := d.table(name)
+	if err != nil {
+		return nil, err
+	}
+	if *tx == nil {
+		*tx = newTx(d, d.allocTxID(), true)
+	}
+	return (*tx).viewFor(name, shared), nil
+}
+
+// allocTxID is the single source of transaction identifiers. LSNs are never
+// reused as transaction ids; the allocator is seeded from the WAL on Open.
+func (d *DB) allocTxID() uint64 {
+	d.txMu.Lock()
+	defer d.txMu.Unlock()
+	d.nextTx++
+	return d.nextTx
 }
 
 func isRowVisible(flags []uint8, i int) bool {
@@ -168,22 +199,6 @@ func (d *DB) flushInTxn(txID uint64) error {
 	return err
 }
 
-func (d *DB) mark(refs []rowRef, mask uint8) {
-	for _, ref := range refs {
-		d.mu.RLock()
-		t := d.tables[ref.Table]
-		d.mu.RUnlock()
-		if t == nil {
-			continue
-		}
-		t.mu.Lock()
-		if ref.Index >= 0 && ref.Index < len(t.Flags) {
-			t.Flags[ref.Index] |= mask
-		}
-		t.mu.Unlock()
-	}
-}
-
 // loadPages restores tables, sequences, views and indexes from data.nm.
 func (d *DB) loadPages() error {
 	pages, err := d.pf.chainPages(d.pf.header.MetadataRootPage, pageStateMagic)
@@ -197,9 +212,12 @@ func (d *DB) loadPages() error {
 	if err != nil {
 		return err
 	}
-	sequences, views, tables, indexes, err := deserializeStatePayload(payload)
+	sequences, views, tables, indexes, schemas, err := deserializeStatePayload(payload)
 	if err != nil {
 		return err
+	}
+	if len(schemas) > 0 {
+		d.schemas = schemas
 	}
 	for _, t := range tables {
 		layout := newTupleLayout(columnTypes(t.Cols))
@@ -385,7 +403,7 @@ func (d *DB) persistPages() error {
 	}
 
 	// 3. NCAT1 catalog chain.
-	catBytes, err := serializeCatalogPayload(d.tables, d.indexes)
+	catBytes, err := serializeCatalogPayload(d.tables, d.indexes, d.schemas)
 	if err != nil {
 		return err
 	}
@@ -425,12 +443,14 @@ func (d *DB) Flush() error {
 	if d.walTxn != 0 {
 		return d.persistPages()
 	}
-	id, err := d.wal.append(walTypeTxnBegin, 0, nil)
-	if err != nil {
+	// Use the shared transaction-id allocator. Using the WAL LSN here collided
+	// with explicit transactions and made a loser look committed after restart.
+	id := d.allocTxID()
+	if _, err := d.wal.append(walTypeTxnBegin, id, nil); err != nil {
 		return err
 	}
 	d.walTxn = id
-	err = d.persistPages()
+	err := d.persistPages()
 	d.walTxn = 0
 	if err != nil {
 		if _, abortErr := d.wal.append(walTypeTxnAbort, id, nil); abortErr != nil {
@@ -500,6 +520,8 @@ func (d *DB) Close() error {
 	}
 	err := d.checkpointLocked()
 	d.closed = true
+	// The final header flush in pf.close() must not append to a closed WAL.
+	d.pf.setWALHook(nil)
 	d.mu.Unlock()
 	if e := d.wal.close(); err == nil {
 		err = e

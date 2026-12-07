@@ -19,26 +19,38 @@
 | `sql::Lexer/Parser/AST` | `engine/sqlx.go` | 手写词法 + 递归下降，覆盖测试集 SQL |
 | `api::query_engine` | `engine/execx.go` | DDL/DML/SELECT/JOIN/聚合/集合运算/RETURNING |
 | `execution::FunctionRegistry` | `engine/functions.go` | 内置函数注册表 |
-| `transaction::*` | `engine/tx.go` | Read-Committed、pending 行集、SAVEPOINT 栈 |
+| `transaction::*` | `engine/tx.go` | Read-Committed、事务私有 copy-on-write view、SAVEPOINT 全量 view 快照 |
 | `wal::*` / checkpoint | `engine/wal.go`、`engine/engine.go` | 完整 WAL 记录、ARIES analysis/redo/undo、CLR、checkpoint、`master.nm` |
 | `python/module.cpp` | `bindings/go/main.go` + `python/nemo/_nemo.py` | c-shared C ABI + ctypes facade |
 | `api::api_internal` | `driver/driver.go` | `database/sql` 驱动 |
 
 ## 并发模型
 
-- `DB.mu` 保护表/序列/视图/索引映射；`Table.mu` 保护单表行、标志与记录 ID。
-- 读路径允许多连接并发；同一张表写互斥；不同表可并行写。
-- 事务 `pending` 表记录新增/变更行下标；读路径用 `rowVisibleForTx` 判断 committed 或本事务 pending。
-- SAVEPOINT 保存 `pending` 快照；`ROLLBACK TO` 隐藏其后的新增行并弹出其上层 savepoint。
+- `DB.mu` 保护表/序列/视图/索引映射；`Table.mu` 保护共享表行、标志与记录 ID。
+- `DB.txMu` 独立分配事务 ID，避免与 `DB.mu` 形成锁序反转；`DB.writeMu` 从事务私有 view 创建一直持有到提交，串行化所有写事务，避免 copy-on-write 丢失更新。
+- 每个事务持有 `views map[string]*Table`，写操作只修改私有 view；提交时由 `applyViews()` 同时持 `DB.mu` 与 `shared.mu` 原子替换共享表内容。
+- 读路径直接读最近提交的共享表；未提交的 INSERT/UPDATE/DELETE 只对持有私有 view 的事务自身可见。
+- SAVEPOINT 保存并恢复完整 view set，因此 UPDATE/DELETE 的 savepoint 回滚同样有效。
+- advisory lock 为 best-effort，与 C++ 一致；当前 COW 粒度是整表，不是行级 MVCC。
 
 ## 持久化路径
 
 1. 写页前先由 `PagedFile.walHook` 追加 `PageWrite`（before/after 全页镜像），保证 WAL 先于数据页落盘。
-2. `Flush()`：在隐式事务中将可见行写入表页链，重写 `NEMOSTA1` 状态链与 `NEMOCAT1` catalog 链，刷新 `DatabaseHeader`。
+2. `Flush()`：在隐式事务中将可见行写入表页链，重写 `NEMOSTA1` 状态链与 `NEMOCAT1` catalog 链，刷新 `DatabaseHeader`（page 0 也走 WAL hook）。
 3. `Checkpoint()`：刷新数据与 WAL，写 `CheckpointBegin/CheckpointEnd`，更新 `DatabaseHeader.CheckpointLSN` 与 `master.nm`，再截断安全 WAL 段。
 4. `Open()`：校验 `data.nm` 头与页，执行 `recoverWAL()` 的 analysis/redo/undo，再加载状态、catalog 与表页；损坏 WAL 记录会直接拒绝打开。
 5. `TablePage` 的 slot offset 与 upper bound 使用 C++ `sizeof(PageHeader)`（40）而非序列化头长（36）作为坐标原点；Go 保留这一 4 字节偏移以读取 C++ golden 文件。
 6. 行可见性由 1 字节标志表达：`committed` 与 `deleted`；回滚行不会进入持久化页链。
+7. SCHEMA：NST1 表名保持裸名，schema 注册表与 `table -> schema` 映射写入保留 sequence 条目；catalog 写真实 `schema_id` + 裸表名。Go 加载时把裸表名还原为内部 `schema.table` 键。
+
+## 多 SCHEMA 实现
+
+- Go 内部表名键为 `schema.table`，`main.t` 规范化为 `t`。
+- `DB.schemas` 保存 schema 名到 catalog schema id 的映射，`main` 固定为 1；新 schema id 从当前最大 id 递增，不受 DROP 后编号空洞影响。
+- `CREATE SCHEMA` / `DROP SCHEMA` 在 NST1 中以保留 sequence 名 `__nemo_schema__<name>` 持久化；`DROP SCHEMA` 对非空 schema 返回错误。
+- 表到 schema 的关系以 `__nemo_table_schema__<bare_table>` 持久化，Go 加载时恢复内部限定名。
+- 为了被 C++ `state_storage` 接受，NST1 与 catalog 中的表名都写裸名；catalog 保留真实 `schema_id`。
+- 因为 C++ 按裸表名索引 SQL state，Go 侧拒绝跨 schema 同名裸表；C++ SQL 层不能解析 `schema.table`，只能按裸名访问非 main 表。
 
 ## Python 绑定
 
@@ -55,4 +67,4 @@
 
 ## 验证与剩余工作
 
-当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）以及 10,000 行只读扫描/聚合基线。多值 `VALUES` 批量写入已验证，profiling 驱动的 `fromRows` 优化已完成；SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是按需扩展差分矩阵与显式 `BulkInsert` API，详见 `docs/performance.md`。
+当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。多值 `VALUES` 批量写入已验证，profiling 驱动的 `fromRows` 优化已完成；SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是收紧 Commit 崩溃窗口、把整表 COW 演进为行级 MVCC，并按需实现索引/约束/窗口函数，详见 `docs/performance.md`。
