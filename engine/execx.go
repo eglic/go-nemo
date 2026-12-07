@@ -2579,6 +2579,17 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 				return v, nil
 			}
 		}
+		if strings.HasPrefix(x.Name, "$.") {
+			base, ok := c.get(x.Table, "$")
+			if !ok || base.IsNull() {
+				return NullValue(), nil
+			}
+			v, err := jsonPathValue(base.S, strings.Split(strings.TrimPrefix(x.Name, "$."), "."))
+			if err != nil {
+				return NullValue(), err
+			}
+			return v, nil
+		}
 		v, ok := c.get(x.Table, x.Name)
 		if !ok {
 			return NullValue(), wrapError(ErrorNotFound, ErrNotFound, "unknown column %q", x.Name)

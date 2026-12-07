@@ -112,3 +112,37 @@ func jsonValue(v Value) any {
 		return v.String()
 	}
 }
+
+func jsonPathValue(doc string, path []string) (Value, error) {
+	var root any
+	if err := json.Unmarshal([]byte(doc), &root); err != nil {
+		return NullValue(), wrapError(ErrorConstraint, ErrConstraint, "invalid JSON document: %v", err)
+	}
+	cur := root
+	for _, part := range path {
+		obj, ok := cur.(map[string]any)
+		if !ok {
+			return NullValue(), nil
+		}
+		cur, ok = obj[part]
+		if !ok {
+			return NullValue(), nil
+		}
+	}
+	switch v := cur.(type) {
+	case nil:
+		return NullValue(), nil
+	case bool:
+		return BoolValue(v), nil
+	case float64:
+		if v == float64(int64(v)) {
+			return IntValue(int64(v)), nil
+		}
+		return FloatValue(v), nil
+	case string:
+		return StringValue(v), nil
+	default:
+		b, _ := json.Marshal(v)
+		return StringOf(TypeJSONB, string(b)), nil
+	}
+}

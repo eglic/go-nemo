@@ -2159,11 +2159,29 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 			return nil, err
 		}
 		if strings.EqualFold(name, "$") && p.acceptSym(".") {
-			path, err := p.ident()
-			if err != nil {
-				return nil, err
+			path := []string{}
+			for {
+				part, err := p.ident()
+				if err != nil {
+					return nil, err
+				}
+				path = append(path, strings.ToLower(part))
+				if !p.acceptSym(".") {
+					break
+				}
 			}
-			return &colExpr{Table: strings.ToLower(table), Name: strings.ToLower(path)}, nil
+			return &colExpr{Table: strings.ToLower(table), Name: "$." + strings.Join(path, ".")}, nil
+		}
+		if strings.EqualFold(table, "$") {
+			path := []string{strings.ToLower(name)}
+			for p.acceptSym(".") {
+				part, err := p.ident()
+				if err != nil {
+					return nil, err
+				}
+				path = append(path, strings.ToLower(part))
+			}
+			return &colExpr{Name: "$." + strings.Join(path, ".")}, nil
 		}
 		if p.acceptSym("(") {
 			fn := &funcExpr{Name: strings.ToLower(name)}
