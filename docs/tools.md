@@ -87,7 +87,21 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 ### info 与 checkpoint
 
 - `info <db>` 输出路径、引擎版本、content version、`data.nm` 大小、WAL 段数、schema/table/view/index/sequence 数量。
+- `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
 - `checkpoint <db>` 在独占锁下刷新数据与 WAL；存在活跃事务时会失败。
+
+### archive 与 extract
+
+```bash
+nss-nemo archive <db> [-o out.nmz]
+nss-nemo extract out.nmz -o <dir> [--force]
+```
+
+`archive` 以独占锁打开数据库、先 checkpoint，再把 `data.nm` 和全部 sidecar（`meta.json`、`constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json`，存在才打包）写入 zip（deflate level 5）。`wal/`、`master.nm` 和 `lock` 不打包。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
+
+manifest 记录格式版本、引擎版本、content version、database id、页大小、数据大小与 sha256，并为每个 entry 记录大小与 sha256。`extract` 在写目标目录前逐个校验，校验失败不落盘；目标目录非空需 `--force`。解包后重建空 `wal/`，按 manifest 版本和解包后的 `data.nm` 重写 `meta.json` 指纹，避免 mtime 变化误增版本。
+
+归档必须 extract 后才能由引擎打开；引擎不接受 `.nmz` 作为数据库目录。
 
 ### 事务
 
@@ -97,10 +111,10 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 
 | 命令 | 状态 |
 | --- | --- |
-| `archive` | 未实现；当前备份用 checkpoint 后复制数据库目录 |
-| `extract` | 未实现 |
-| `vacuum` | 未实现；等增量存储/空闲页回收 |
-| `web` | 下一步实现 |
+| `archive` | 可用；打包 data.nm 与全部 sidecar |
+| `extract` | 可用；逐 entry 校验 sha256，`--force` 覆盖非空目录 |
+| `vacuum` | 明确报未实现，退出码 3；等增量存储/空闲页回收 |
+| `web` | 未实现，下一步 |
 
 ## 开发进展
 
@@ -113,12 +127,13 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 | `dump --ddl` | 可用 | PK/AUTOINCREMENT 待主线修复 |
 | `dump --data` SQL/CSV | 可用 | 128 行批量、CSV header |
 | `load` CSV | 可用 | header、null、batch |
-| `info`、`checkpoint` | 可用 | 独占锁 checkpoint |
+| `info`、`checkpoint` | 可用 | `info` 支持 `.nmz` 不解压列目录 |
+| `archive`、`extract` | 可用 | zip + sidecar + manifest，逐 entry sha256 校验 |
+| `vacuum` | 占位 | 退出码 3，不静默别名 checkpoint |
 | readline、多行编辑 | 未实现 | 后续接入纯 Go readline |
-| `archive`、`extract` | 未实现 | 下一步 |
 | `web` | 未开始 | 按计划后置 |
 | `Tx.InsertRows` | 待主线 | 用于多 batch 原子导入 |
-| PK/AUTOINCREMENT 持久化 | 待主线 | 影响 DDL 回放 |
+| PK/AUTOINCREMENT 持久化 | 待主线 | 影响 DDL 回放；format v3 正在处理 |
 
 已知验证：`go test ./...` 与 `go vet` 通过；已冒烟验证 shell、dump SQL/CSV、SQL 回放、CSV 导入、事务回滚/提交、info 与 checkpoint。
 
@@ -128,7 +143,8 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 - `dump --ddl` 暂时不能恢复主键与自增。
 - `load` 多 batch 非原子；`--batch 0` 可整文件一次写入。
 - 复杂类型（ARRAY、DICT、JSON 等）在 CSV 中按文本处理，回读能力有限。
-- 没有 archive/extract/web；备份需要 `checkpoint` 后复制整个数据库目录。
+- 没有 web；单文件备份用 `archive`，整目录备份仍可 `checkpoint` 后复制。
+- `.nmz` 归档必须先 extract，不能直接作为数据库目录打开。
 - CLI 不是多进程锁服务，不能替代 engine 的并发约束。
 
 ## 回滚方式
@@ -153,4 +169,5 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；不�
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
+| 2026-12-07 | 0.2 | 新增 archive/extract/归档 info/vacuum 占位；archive 纳入全部 sidecar |
 | 2026-12-07 | 0.1 | 新增 CLI 工具文档与开发进展 |

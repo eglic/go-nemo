@@ -41,12 +41,21 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "load":
 		return runLoad(ctx, args[1:], stdout, stderr)
 	case "info":
+		if len(args) > 1 && isArchivePath(args[1]) {
+			return runArchiveInfo(args[1:], stdout, stderr)
+		}
 		return runInfo(ctx, args[1:], stdout, stderr)
 	case "checkpoint":
 		return runCheckpoint(ctx, args[1:], stdout, stderr)
-	case "archive", "extract", "vacuum", "web":
-		// TODO(cli): archive/extract need zip + manifest; vacuum waits for
-		// incremental storage; web is the next phase.
+	case "archive":
+		return runArchive(ctx, args[1:], stdout, stderr)
+	case "extract":
+		return runExtract(ctx, args[1:], stdout, stderr)
+	case "vacuum":
+		fmt.Fprintln(stderr, "vacuum is not implemented; use checkpoint or archive instead")
+		return exitNotImpl
+	case "web":
+		// TODO(cli): web is the next phase.
 		fmt.Fprintf(stderr, "%s: not implemented yet\n", args[0])
 		return exitNotImpl
 	default:
@@ -62,9 +71,12 @@ func usage(w io.Writer) {
   nss-nemo dump <db> --ddl -o schema.sql
   nss-nemo dump <db> --data --table T --format sql|csv [-o out]
   nss-nemo load <db> --table T --csv file [--header] [--null \N]
-  nss-nemo info <db>
+  nss-nemo info <db|file.nmz>
   nss-nemo checkpoint <db>
-  nss-nemo <archive|extract|vacuum|web> ...   (not implemented yet)
+  nss-nemo archive <db> [-o out.nmz]
+  nss-nemo extract file.nmz -o <dir> [--force]
+  nss-nemo vacuum <db>                 (not implemented)
+  nss-nemo web <db>                    (not implemented)
 `)
 }
 

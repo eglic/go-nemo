@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MIT
+
+package cli
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestArchiveRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbArg := filepath.Join(dir, "src")
+	archive := filepath.Join(dir, "out.nmz")
+
+	steps := []struct {
+		args []string
+		want int
+	}{
+		{[]string{"-c", "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT UNIQUE, score INTEGER CHECK (score > 0))", dbArg}, exitOK},
+		{[]string{"-c", "INSERT INTO t VALUES (1, 'alice', 7); INSERT INTO t VALUES (2, 'bob', 9)", dbArg}, exitOK},
+	}
+	for _, step := range steps {
+		if code := runCLI(ctx, step.args); code != step.want {
+			t.Fatalf("run %v = %d, want %d", step.args, code, step.want)
+		}
+	}
+	if code := runCLI(ctx, []string{"archive", dbArg, "-o", archive}); code != exitOK {
+		t.Fatalf("archive exit = %d", code)
+	}
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatal(err)
+	}
+
+	// info must list the archive without extracting it.
+	var infoOut bytes.Buffer
+	if code := runCLIWith(ctx, []string{"info", archive}, &infoOut); code != exitOK {
+		t.Fatalf("info archive exit = %d", code)
+	}
+	for _, want := range []string{"content_version:", "data_sha256:", "entries:"} {
+		if !strings.Contains(infoOut.String(), want) {
+			t.Fatalf("info missing %q: %s", want, infoOut.String())
+		}
+	}
+
+	target := filepath.Join(dir, "restored")
+	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitOK {
+		t.Fatalf("extract exit = %d", code)
+	}
+	for _, name := range []string{"data.nm", "meta.json", "constraints.json", "row_ids.json"} {
+		if _, err := os.Stat(filepath.Join(target, name)); err != nil {
+			t.Fatalf("extracted %s: %v", name, err)
+		}
+	}
+	if st, err := os.Stat(filepath.Join(target, "wal")); err != nil || !st.IsDir() {
+		t.Fatalf("wal directory missing: %v", err)
+	}
+
+	// Restored database must be queryable and carry the same constraints.
+	var queryOut bytes.Buffer
+	if code := runCLIWith(ctx, []string{"-c", "SELECT id, name FROM t ORDER BY id", target}, &queryOut); code != exitOK {
+		t.Fatalf("query restored exit = %d", code)
+	}
+	for _, want := range []string{"alice", "bob"} {
+		if !strings.Contains(queryOut.String(), want) {
+			t.Fatalf("restored query missing %q: %s", want, queryOut.String())
+		}
+	}
+	if code := runCLI(ctx, []string{"-c", "INSERT INTO t VALUES (3, 'carol', -1)", target}); code != exitOK {
+		t.Fatal("restored database lost the CHECK constraint")
+	}
+
+	// Extracting into a non-empty directory requires --force.
+	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitError {
+		t.Fatalf("extract into non-empty dir = %d, want %d", code, exitError)
+	}
+	if code := runCLI(ctx, []string{"extract", archive, "-o", target, "--force"}); code != exitOK {
+		t.Fatalf("extract --force = %d", code)
+	}
+}
+
+func TestArchiveRejectsTamperedMember(t *testing.T) {
+	dir := t.TempDir()
+	dbArg := filepath.Join(dir, "src")
+	archive := filepath.Join(dir, "out.nmz")
+	if code := runCLI(context.Background(), []string{"-c", "CREATE TABLE t (id INTEGER)", dbArg}); code != exitOK {
+		t.Fatalf("create exit = %d", code)
+	}
+	if code := runCLI(context.Background(), []string{"archive", dbArg, "-o", archive}); code != exitOK {
+		t.Fatalf("archive exit = %d", code)
+	}
+	b, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range zr.File {
+		data, err := readZipAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Name == "data.nm" {
+			data[0] ^= 0xff
+		}
+		h := &zip.FileHeader{Name: f.Name, Method: zip.Store}
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI(context.Background(), []string{"extract", archive, "-o", filepath.Join(dir, "dst")}); code != exitError {
+		t.Fatalf("tampered extract = %d, want %d", code, exitError)
+	}
+}
+
+func TestArchiveRejectsUnknownFormat(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "bad.nmz")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(archiveManifestName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb, _ := json.Marshal(archiveManifest{Format: "other", FormatVersion: 1})
+	if _, err := w.Write(mb); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI(context.Background(), []string{"extract", archive, "-o", filepath.Join(dir, "dst")}); code != exitError {
+		t.Fatalf("unknown format extract = %d, want %d", code, exitError)
+	}
+}
+
+func runCLI(ctx context.Context, args []string) int {
+	return runCLIWith(ctx, args, &bytes.Buffer{})
+}
+
+func runCLIWith(ctx context.Context, args []string, out *bytes.Buffer) int {
+	return Run(ctx, args, strings.NewReader(""), out, &bytes.Buffer{})
+}
+
+func readZipAll(f *zip.File) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	var b bytes.Buffer
+	_, err = b.ReadFrom(rc)
+	return b.Bytes(), err
+}
