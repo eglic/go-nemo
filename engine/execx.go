@@ -276,17 +276,28 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		return Result{}, d.Flush()
 	case "TRUNCATE_TABLE":
-		t, err := d.table(s.Name)
-		if err != nil {
-			return Result{}, err
+		d.mu.Lock()
+		if n := d.active.count(); n > 0 {
+			d.mu.Unlock()
+			return Result{}, fmt.Errorf("TRUNCATE blocked by %d active transaction(s)", n)
+		}
+		t := d.tables[s.Name]
+		if t == nil {
+			d.mu.Unlock()
+			return Result{}, fmt.Errorf("table %q does not exist", s.Name)
 		}
 		t.mu.Lock()
 		n := len(t.Rows)
 		t.Rows = nil
 		t.Flags = nil
+		t.RowIDs = nil
 		t.RecordIDs = nil
+		t.dirty = nil
+		t.indexCache = nil
 		t.RootPage = 0
+		t.versionStore().reset()
 		t.mu.Unlock()
+		d.mu.Unlock()
 		return Result{RowsAffected: int64(n)}, d.Flush()
 	case "ALTER_TABLE":
 		t, err := d.table(s.Name)

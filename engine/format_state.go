@@ -222,6 +222,13 @@ func tableSchemaEntries(tables map[string]*Table, schemas map[string]uint32) map
 
 // serializeStatePayload writes the NST1 payload (FORMAT_VERSION = 2).
 func serializeStatePayload(d *DB) ([]byte, error) {
+	return serializeStatePayloadWith(d, nil)
+}
+
+// serializeStatePayloadWith writes SQL state, optionally taking table rows
+// from a commit overlay instead of the shared tables. This keeps the NST1
+// record count aligned with the page images written by the same commit.
+func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, error) {
 	w := &binWriter{}
 	w.raw(stateMagic[:])
 	w.u32(stateFormatVersion)
@@ -292,6 +299,9 @@ func serializeStatePayload(d *DB) ([]byte, error) {
 	w.u32(uint32(len(tableNames)))
 	for _, name := range tableNames {
 		t := d.tables[name]
+		if overlay := overrides[name]; overlay != nil {
+			t = overlay
+		}
 		t.mu.RLock()
 		w.str(bareTableName(name))
 		w.u64(t.AutoColIdx)

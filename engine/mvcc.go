@@ -43,6 +43,15 @@ func (s *rowVersionStore) seed(id uint64, row Row) {
 	}
 }
 
+// reset drops every version. It is used by TRUNCATE, which requires that no
+// transaction snapshot can still observe the old rows.
+func (s *rowVersionStore) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chains = make(map[uint64][]*rowVersion)
+	s.nextID = 0
+}
+
 // allocID hands out a process-unique logical row id.
 func (s *rowVersionStore) allocID() uint64 {
 	s.mu.Lock()
@@ -319,6 +328,87 @@ func diffRows(shared, view *Table) []rowDelta {
 	return out
 }
 
+// applyRowDeltas mutates t according to an ordered row delta list. The table
+// must be a private copy or a shared table whose lock is already held.
+func applyRowDeltas(t *Table, deltas []rowDelta) {
+	for _, delta := range deltas {
+		switch delta.op {
+		case 'i':
+			t.Rows = append(t.Rows, cloneRow(delta.row))
+			t.Flags = append(t.Flags, flagCommitted)
+			t.RowIDs = append(t.RowIDs, delta.rowID)
+			t.RecordIDs = append(t.RecordIDs, RecordID{})
+		case 'u':
+			for i, id := range t.RowIDs {
+				if id == delta.rowID {
+					t.Rows[i] = cloneRow(delta.row)
+					break
+				}
+			}
+		case 'd':
+			for i, id := range t.RowIDs {
+				if id == delta.rowID {
+					t.Rows = append(t.Rows[:i], t.Rows[i+1:]...)
+					t.Flags = append(t.Flags[:i], t.Flags[i+1:]...)
+					t.RowIDs = append(t.RowIDs[:i], t.RowIDs[i+1:]...)
+					t.RecordIDs = append(t.RecordIDs[:i], t.RecordIDs[i+1:]...)
+					break
+				}
+			}
+		}
+	}
+}
+
+// applyDeltasToTable returns a detached copy of base with deltas applied. It
+// is used as the persistence overlay while a commit is still uncommitted, so
+// shared tables never contain rows that are not yet visible to readers.
+func applyDeltasToTable(base *Table, deltas []rowDelta) *Table {
+	base.mu.RLock()
+	out := &Table{
+		Name:        base.Name,
+		Cols:        append([]Column(nil), base.Cols...),
+		RootPage:    base.RootPage,
+		AutoColIdx:  base.AutoColIdx,
+		AutoSeqName: base.AutoSeqName,
+		mvcc:        base.mvcc,
+		Rows:        cloneRows(base.Rows),
+		Flags:       append([]uint8(nil), base.Flags...),
+		RowIDs:      append([]uint64(nil), base.RowIDs...),
+		RecordIDs:   append([]RecordID(nil), base.RecordIDs...),
+	}
+	base.mu.RUnlock()
+	applyRowDeltas(out, deltas)
+	return out
+}
+
+// installDeltasLocked applies already-committed deltas to shared tables and
+// their version chains. d.mu must be held, and the timestamp must already be
+// durable in the WAL.
+func (d *DB) installDeltasLocked(deltas map[string][]rowDelta, ts uint64) {
+	for name, ds := range deltas {
+		if len(ds) == 0 {
+			continue
+		}
+		shared := d.tables[name]
+		if shared == nil {
+			continue
+		}
+		store := shared.versionStore()
+		shared.mu.Lock()
+		applyRowDeltas(shared, ds)
+		for _, delta := range ds {
+			switch delta.op {
+			case 'i', 'u':
+				store.write(delta.rowID, delta.row, ts)
+			case 'd':
+				store.erase(delta.rowID, ts)
+			}
+		}
+		shared.indexCache = nil
+		shared.mu.Unlock()
+	}
+}
+
 // activeSnapshots tracks transaction snapshots for version garbage collection.
 type activeSnapshots struct {
 	mu    sync.Mutex
@@ -351,6 +441,12 @@ func (a *activeSnapshots) minimum(current uint64) uint64 {
 		}
 	}
 	return min
+}
+
+func (a *activeSnapshots) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.txns)
 }
 
 // commitTime is the monotonic publish clock. atomic ops keep it independent

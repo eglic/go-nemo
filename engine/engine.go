@@ -296,18 +296,29 @@ func (d *DB) loadPages() error {
 
 // persistPages writes all tables and both metadata chains to data.nm.
 func (d *DB) persistPages() error {
+	return d.persistPagesWith(nil)
+}
+
+// persistPagesWith writes all tables using optional private overlays. An
+// overlay lets a committing transaction serialize its own write set without
+// first installing uncommitted rows into shared tables.
+func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 	// 1. Table pages. Reuse the existing chain where possible.
 	tableState := make(map[string]*Table, len(d.tables))
 	for name, t := range d.tables {
-		t.mu.RLock()
+		src := t
+		if overlay := overrides[name]; overlay != nil {
+			src = overlay
+		}
+		src.mu.RLock()
 		visible := 0
-		for i := range t.Rows {
-			if isRowVisible(t.Flags, i) {
+		for i := range src.Rows {
+			if isRowVisible(src.Flags, i) {
 				visible++
 			}
 		}
-		tableState[name] = t
-		t.mu.RUnlock()
+		tableState[name] = src
+		src.mu.RUnlock()
 		_ = visible
 	}
 
@@ -420,7 +431,7 @@ func (d *DB) persistPages() error {
 	}
 
 	// 2. NST1 state chain.
-	stateBytes, err := serializeStatePayload(d)
+	stateBytes, err := serializeStatePayloadWith(d, overrides)
 	if err != nil {
 		return err
 	}
@@ -565,6 +576,9 @@ func (d *DB) Checkpoint() error {
 	if d.closed {
 		return fmt.Errorf("database is closed")
 	}
+	if n := d.active.count(); n > 0 {
+		return fmt.Errorf("checkpoint blocked by %d active transaction(s)", n)
+	}
 	return d.checkpointLocked()
 }
 
@@ -574,6 +588,10 @@ func (d *DB) Close() error {
 	if d.closed {
 		d.mu.Unlock()
 		return nil
+	}
+	if n := d.active.count(); n > 0 {
+		d.mu.Unlock()
+		return fmt.Errorf("close blocked by %d active transaction(s)", n)
 	}
 	err := d.checkpointLocked()
 	d.closed = true

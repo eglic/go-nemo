@@ -117,10 +117,7 @@ func TestLoserWriteRolledBackBeforeCheckpoint(t *testing.T) {
 	tx.views = nil
 	tx.done = true
 	tx.mu.Unlock()
-	if err := db.applyViews(views); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.flushInTxn(tx.id); err != nil {
+	if err := persistUncommittedForTest(db, views, tx.id); err != nil {
 		t.Fatal(err)
 	}
 	// Drop the transaction without commit/abort: emulate process death.

@@ -194,40 +194,19 @@ func (t *Tx) Query(ctx context.Context, query string, args []any) (ResultSet, er
 	return t.db.query(ctx, query, args, t)
 }
 
-// Commit merges the private write set, persists it, then makes the commit
-// visible. Visibility is advanced only after the WAL commit record is durable,
-// so a concurrent reader can never observe a half-published transaction.
+// Commit persists and publishes the private write set. Publish happens only
+// after the WAL commit record is durable, and the whole sequence holds d.mu
+// so no other transaction can flush or checkpoint an intermediate state.
 func (t *Tx) Commit() error {
-	t.mu.Lock()
-	if t.done {
-		t.mu.Unlock()
-		return errors.New("transaction already finished")
-	}
-	t.done = true
-	views := t.views
-	t.views = nil
-	t.mu.Unlock()
-	defer t.db.active.remove(t.id)
-
-	d := t.db
-	ts, err := d.publishViews(views, t.snapshotTS, true)
-	if err != nil {
-		return err
-	}
-	t.commitTS = ts
-	if err := d.flushInTxn(t.id); err != nil {
-		return err
-	}
-	if _, err := d.wal.append(walTypeTxnCommit, t.id, nil); err != nil {
-		return err
-	}
-	advanceCommitTS(d, ts)
-	return nil
+	return t.finish(false)
 }
 
-// commitImplicit publishes an autocommit write set. Flush supplies the WAL
-// transaction boundary; visibility advances when that flush commits.
+// commitImplicit commits an autocommit DML statement's private write set.
 func (t *Tx) commitImplicit() error {
+	return t.finish(true)
+}
+
+func (t *Tx) finish(implicit bool) error {
 	t.mu.Lock()
 	if t.done {
 		t.mu.Unlock()
@@ -239,11 +218,87 @@ func (t *Tx) commitImplicit() error {
 	t.mu.Unlock()
 	defer t.db.active.remove(t.id)
 
-	ts, err := t.db.publishViews(views, t.snapshotTS, true)
-	if err != nil {
-		return err
+	ts, err := t.db.commitViews(t.id, views, t.snapshotTS, implicit)
+	if err == nil {
+		t.commitTS = ts
 	}
-	return t.db.flushWithVisibility(ts)
+	return err
+}
+
+// abortTxnLocked emits the WAL records that close a failed transaction. d.mu
+// must be held; no in-memory versions were installed for this transaction.
+func (d *DB) abortTxnLocked(txID uint64) {
+	if _, err := d.wal.append(walTypeTxnAbort, txID, nil); err != nil {
+		return
+	}
+	_, _ = d.wal.append(walTypeTxnEnd, txID, nil)
+}
+
+// commitViews is the single commit critical section. The write set is first
+// persisted through a private overlay, then the WAL commit record is appended,
+// and only then are row versions installed and the visibility watermark moved.
+// d.mu remains held throughout, so a concurrent commit, checkpoint or Close
+// can never observe or persist rows from an uncommitted transaction.
+func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64, implicit bool) (uint64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return 0, fmt.Errorf("database is closed")
+	}
+	deltas, err := d.computeDeltasLocked(views, snapshotTS, true)
+	if err != nil {
+		return 0, err
+	}
+	ts := atomic.LoadUint64(&d.publishTS) + 1
+
+	overrides := make(map[string]*Table, len(deltas))
+	for name, ds := range deltas {
+		if len(ds) == 0 {
+			continue
+		}
+		if shared := d.tables[name]; shared != nil {
+			overrides[name] = applyDeltasToTable(shared, ds)
+		}
+	}
+	if implicit {
+		if _, err := d.wal.append(walTypeTxnBegin, txID, nil); err != nil {
+			return 0, err
+		}
+	}
+	old := d.walTxn
+	d.walTxn = txID
+	err = d.persistPagesWith(overrides)
+	d.walTxn = old
+	if err != nil {
+		d.abortTxnLocked(txID)
+		return 0, err
+	}
+	if _, err := d.wal.append(walTypeTxnCommit, txID, nil); err != nil {
+		d.abortTxnLocked(txID)
+		return 0, err
+	}
+
+	d.installDeltasLocked(deltas, ts)
+	// persistPagesWith resolved real page slots into the overlay. Installing
+	// deltas appends placeholder RecordIDs, so restore the persisted layout.
+	for name, overlay := range overrides {
+		shared := d.tables[name]
+		if shared == nil {
+			continue
+		}
+		shared.mu.Lock()
+		shared.RecordIDs = append([]RecordID(nil), overlay.RecordIDs...)
+		shared.RootPage = overlay.RootPage
+		shared.pageCacheCurrent = true
+		shared.mu.Unlock()
+	}
+	atomic.StoreUint64(&d.publishTS, ts)
+	advanceCommitTS(d, ts)
+	min := d.active.minimum(ts)
+	for name := range deltas {
+		d.tables[name].versionStore().gc(min)
+	}
+	return ts, nil
 }
 
 // Rollback discards the private write set. Nothing was ever published, so no
@@ -275,12 +330,9 @@ func (t *Tx) Rollback() error {
 //
 // checkConflicts is false for the crash-recovery test hook, which publishes a
 // view without a WAL commit record to simulate a process death.
-func (d *DB) publishViews(views map[string]*Table, snapshotTS uint64, checkConflicts bool) (uint64, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return 0, fmt.Errorf("database is closed")
-	}
+// computeDeltasLocked derives and validates every table's write set. d.mu
+// must be held by the caller.
+func (d *DB) computeDeltasLocked(views map[string]*Table, snapshotTS uint64, checkConflicts bool) (map[string][]rowDelta, error) {
 	deltas := make(map[string][]rowDelta, len(views))
 	for name, v := range views {
 		shared := d.tables[name]
@@ -294,48 +346,26 @@ func (d *DB) publishViews(views map[string]*Table, snapshotTS uint64, checkConfl
 			store := d.tables[name].versionStore()
 			for _, delta := range ds {
 				if store.changedAfter(delta.rowID, snapshotTS) {
-					return 0, fmt.Errorf("write conflict: row %d in table %q was modified by another transaction", delta.rowID, name)
+					return nil, fmt.Errorf("write conflict: row %d in table %q was modified by another transaction", delta.rowID, name)
 				}
 			}
 		}
+	}
+	return deltas, nil
+}
+
+func (d *DB) publishViews(views map[string]*Table, snapshotTS uint64, checkConflicts bool) (uint64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return 0, fmt.Errorf("database is closed")
+	}
+	deltas, err := d.computeDeltasLocked(views, snapshotTS, checkConflicts)
+	if err != nil {
+		return 0, err
 	}
 	ts := atomic.AddUint64(&d.publishTS, 1)
-	for name, ds := range deltas {
-		shared := d.tables[name]
-		store := shared.versionStore()
-		shared.mu.Lock()
-		for _, delta := range ds {
-			switch delta.op {
-			case 'i':
-				shared.Rows = append(shared.Rows, cloneRow(delta.row))
-				shared.Flags = append(shared.Flags, flagCommitted)
-				shared.RowIDs = append(shared.RowIDs, delta.rowID)
-				shared.RecordIDs = append(shared.RecordIDs, RecordID{})
-				store.write(delta.rowID, delta.row, ts)
-			case 'u':
-				for i, id := range shared.RowIDs {
-					if id == delta.rowID {
-						shared.Rows[i] = cloneRow(delta.row)
-						break
-					}
-				}
-				store.write(delta.rowID, delta.row, ts)
-			case 'd':
-				for i, id := range shared.RowIDs {
-					if id == delta.rowID {
-						shared.Rows = append(shared.Rows[:i], shared.Rows[i+1:]...)
-						shared.Flags = append(shared.Flags[:i], shared.Flags[i+1:]...)
-						shared.RowIDs = append(shared.RowIDs[:i], shared.RowIDs[i+1:]...)
-						shared.RecordIDs = append(shared.RecordIDs[:i], shared.RecordIDs[i+1:]...)
-						break
-					}
-				}
-				store.erase(delta.rowID, ts)
-			}
-		}
-		shared.indexCache = nil
-		shared.mu.Unlock()
-	}
+	d.installDeltasLocked(deltas, ts)
 	min := d.active.minimum(ts)
 	for name := range deltas {
 		d.tables[name].versionStore().gc(min)
