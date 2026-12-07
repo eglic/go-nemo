@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // txSavepoint snapshots the complete private write set. This covers INSERT,
@@ -15,67 +16,69 @@ type txSavepoint struct {
 	views map[string]*Table
 }
 
-// Tx is a connection-scoped transaction.
+// Tx is a connection-scoped transaction using snapshot isolation.
 //
-// Writes are applied to private copy-on-write table views. Other readers keep
-// seeing the shared, committed tables until Commit publishes the views in one
-// critical section. This gives read-committed visibility, real rollback for
-// every DML kind, and avoids mutating rows that a concurrent scan may hold.
+// A transaction captures a commit timestamp at Begin. Scans materialize rows
+// visible at that timestamp from per-row version chains, so a concurrent
+// commit is never observed halfway through. Writes go to private views keyed
+// by logical row id; commit detects write/write conflicts per row and merges
+// only the changed rows into shared state.
 type Tx struct {
 	db         *DB
 	id         uint64
 	mu         sync.Mutex
 	views      map[string]*Table
 	savepoints []txSavepoint
+	snapshotTS uint64
+	commitTS   uint64
 	done       bool
 	implicit   bool
-	holdsWrite bool
 }
 
-func newTx(db *DB, id uint64, implicit bool) *Tx {
-	return &Tx{db: db, id: id, implicit: implicit, views: make(map[string]*Table)}
-}
-
-// acquireWrite serializes a write transaction from its first table view until
-// publish. Explicit transactions hold the lock for their whole lifetime.
-func (t *Tx) acquireWrite() {
-	if !t.holdsWrite {
-		t.db.writeMu.Lock()
-		t.holdsWrite = true
+func newTx(db *DB, id uint64, implicit bool, snapshotTS uint64) *Tx {
+	return &Tx{
+		db:         db,
+		id:         id,
+		implicit:   implicit,
+		snapshotTS: snapshotTS,
+		views:      make(map[string]*Table),
 	}
 }
 
-func (t *Tx) releaseWrite() {
-	if t.holdsWrite {
-		t.holdsWrite = false
-		t.db.writeMu.Unlock()
-	}
-}
-
-// viewFor returns the transaction-private view of a table, creating it from
-// the shared table on first use. The returned Table is never shared with other
-// transactions, so its rows may be modified without holding d.mu.
+// viewFor returns the transaction-private view of a table, created from the
+// transaction's snapshot on first use. The returned Table is never shared
+// with other transactions, so its rows may be modified without holding d.mu.
 func (t *Tx) viewFor(name string, shared *Table) *Table {
-	t.acquireWrite()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if v := t.views[name]; v != nil {
 		return v
 	}
-	shared.mu.RLock()
+	base := snapshotTable(shared, t.snapshotTS)
 	v := &Table{
-		Name:        shared.Name,
-		Cols:        append([]Column(nil), shared.Cols...),
-		Rows:        cloneRows(shared.Rows),
-		Flags:       append([]uint8(nil), shared.Flags...),
-		RecordIDs:   append([]RecordID(nil), shared.RecordIDs...),
-		RootPage:    shared.RootPage,
-		AutoColIdx:  shared.AutoColIdx,
-		AutoSeqName: shared.AutoSeqName,
+		Name:        base.Name,
+		Cols:        base.Cols,
+		Rows:        base.Rows,
+		Flags:       base.Flags,
+		RowIDs:      base.RowIDs,
+		mvcc:        base.mvcc, // shared row-id allocator, private row values
+		RootPage:    base.RootPage,
+		AutoColIdx:  base.AutoColIdx,
+		AutoSeqName: base.AutoSeqName,
 	}
-	shared.mu.RUnlock()
 	t.views[name] = v
 	return v
+}
+
+func copyDirty(d map[uint64]bool) map[uint64]bool {
+	if d == nil {
+		return nil
+	}
+	out := make(map[uint64]bool, len(d))
+	for id := range d {
+		out[id] = true
+	}
+	return out
 }
 
 func cloneRows(rows []Row) []Row {
@@ -86,6 +89,7 @@ func cloneRows(rows []Row) []Row {
 	return out
 }
 
+// cloneViews copies private views for savepoints, preserving row identities.
 func cloneViews(views map[string]*Table) map[string]*Table {
 	out := make(map[string]*Table, len(views))
 	for name, v := range views {
@@ -95,7 +99,9 @@ func cloneViews(views map[string]*Table) map[string]*Table {
 			Cols:        append([]Column(nil), v.Cols...),
 			Rows:        cloneRows(v.Rows),
 			Flags:       append([]uint8(nil), v.Flags...),
-			RecordIDs:   append([]RecordID(nil), v.RecordIDs...),
+			RowIDs:      append([]uint64(nil), v.RowIDs...),
+			dirty:       copyDirty(v.dirty),
+			mvcc:        v.mvcc,
 			RootPage:    v.RootPage,
 			AutoColIdx:  v.AutoColIdx,
 			AutoSeqName: v.AutoSeqName,
@@ -105,13 +111,16 @@ func cloneViews(views map[string]*Table) map[string]*Table {
 	return out
 }
 
-// Begin starts a new transaction with a globally unique id.
+// Begin starts a new transaction with a globally unique id and a stable
+// snapshot of all committed rows.
 func (d *DB) Begin() (*Tx, error) {
 	id := d.allocTxID()
+	ts := loadCommitTS(d)
 	if _, err := d.wal.append(walTypeTxnBegin, id, nil); err != nil {
 		return nil, err
 	}
-	return newTx(d, id, false), nil
+	d.active.add(id, ts)
+	return newTx(d, id, false, ts), nil
 }
 
 // Savepoint records the complete write set under name.
@@ -183,7 +192,9 @@ func (t *Tx) Query(ctx context.Context, query string, args []any) (ResultSet, er
 	return t.db.query(ctx, query, args, t)
 }
 
-// Commit publishes all private views, persists them and logs the commit.
+// Commit merges the private write set, persists it, then makes the commit
+// visible. Visibility is advanced only after the WAL commit record is durable,
+// so a concurrent reader can never observe a half-published transaction.
 func (t *Tx) Commit() error {
 	t.mu.Lock()
 	if t.done {
@@ -194,23 +205,26 @@ func (t *Tx) Commit() error {
 	views := t.views
 	t.views = nil
 	t.mu.Unlock()
-	defer t.releaseWrite()
+	defer t.db.active.remove(t.id)
 
 	d := t.db
-	if err := d.applyViews(views); err != nil {
+	ts, err := d.publishViews(views, t.snapshotTS, true)
+	if err != nil {
 		return err
 	}
+	t.commitTS = ts
 	if err := d.flushInTxn(t.id); err != nil {
 		return err
 	}
 	if _, err := d.wal.append(walTypeTxnCommit, t.id, nil); err != nil {
 		return err
 	}
+	advanceCommitTS(d, ts)
 	return nil
 }
 
-// commitImplicit publishes the write set without a separate WAL transaction;
-// Flush creates the implicit autocommit transaction.
+// commitImplicit publishes an autocommit write set. Flush supplies the WAL
+// transaction boundary; visibility advances when that flush commits.
 func (t *Tx) commitImplicit() error {
 	t.mu.Lock()
 	if t.done {
@@ -221,11 +235,13 @@ func (t *Tx) commitImplicit() error {
 	views := t.views
 	t.views = nil
 	t.mu.Unlock()
-	defer t.releaseWrite()
-	if err := t.db.applyViews(views); err != nil {
+	defer t.db.active.remove(t.id)
+
+	ts, err := t.db.publishViews(views, t.snapshotTS, true)
+	if err != nil {
 		return err
 	}
-	return t.db.Flush()
+	return t.db.flushWithVisibility(ts)
 }
 
 // Rollback discards the private write set. Nothing was ever published, so no
@@ -239,7 +255,7 @@ func (t *Tx) Rollback() error {
 	t.done = true
 	t.views = nil
 	t.mu.Unlock()
-	defer t.releaseWrite()
+	defer t.db.active.remove(t.id)
 
 	if _, err := t.db.wal.append(walTypeTxnAbort, t.id, nil); err != nil {
 		return err
@@ -250,33 +266,101 @@ func (t *Tx) Rollback() error {
 	return nil
 }
 
-// applyViews replaces table contents in one critical section. Row slices are
-// swapped wholesale rather than mutated, so concurrent readers keep a stable
-// snapshot of the rows they captured.
-func (d *DB) applyViews(views map[string]*Table) error {
+// publishViews installs a transaction's row deltas under DB.mu. Conflict
+// checking and publication share one critical section, so two transactions
+// writing different rows may commit in either order while two writers of the
+// same row are serialized by the version chain.
+//
+// checkConflicts is false for the crash-recovery test hook, which publishes a
+// view without a WAL commit record to simulate a process death.
+func (d *DB) publishViews(views map[string]*Table, snapshotTS uint64, checkConflicts bool) (uint64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
-		return fmt.Errorf("database is closed")
+		return 0, fmt.Errorf("database is closed")
 	}
+	deltas := make(map[string][]rowDelta, len(views))
 	for name, v := range views {
 		shared := d.tables[name]
 		if shared == nil {
 			continue
 		}
-		// Take the table lock as well: scans hold t.mu.RLock while iterating
-		// rows. d.mu alone does not protect the row slice header.
+		deltas[name] = diffRows(shared, v)
+	}
+	if checkConflicts && snapshotTS > 0 {
+		for name, ds := range deltas {
+			store := d.tables[name].versionStore()
+			for _, delta := range ds {
+				if store.changedAfter(delta.rowID, snapshotTS) {
+					return 0, fmt.Errorf("write conflict: row %d in table %q was modified by another transaction", delta.rowID, name)
+				}
+			}
+		}
+	}
+	ts := atomic.AddUint64(&d.publishTS, 1)
+	for name, ds := range deltas {
+		shared := d.tables[name]
+		store := shared.versionStore()
 		shared.mu.Lock()
-		v.mu.RLock()
-		shared.Rows = v.Rows
-		shared.Flags = v.Flags
-		shared.RecordIDs = v.RecordIDs
-		shared.RootPage = v.RootPage
-		shared.AutoColIdx = v.AutoColIdx
-		shared.AutoSeqName = v.AutoSeqName
+		for _, delta := range ds {
+			switch delta.op {
+			case 'i':
+				shared.Rows = append(shared.Rows, cloneRow(delta.row))
+				shared.Flags = append(shared.Flags, flagCommitted)
+				shared.RowIDs = append(shared.RowIDs, delta.rowID)
+				shared.RecordIDs = append(shared.RecordIDs, RecordID{})
+				store.write(delta.rowID, delta.row, ts)
+			case 'u':
+				for i, id := range shared.RowIDs {
+					if id == delta.rowID {
+						shared.Rows[i] = cloneRow(delta.row)
+						break
+					}
+				}
+				store.write(delta.rowID, delta.row, ts)
+			case 'd':
+				for i, id := range shared.RowIDs {
+					if id == delta.rowID {
+						shared.Rows = append(shared.Rows[:i], shared.Rows[i+1:]...)
+						shared.Flags = append(shared.Flags[:i], shared.Flags[i+1:]...)
+						shared.RowIDs = append(shared.RowIDs[:i], shared.RowIDs[i+1:]...)
+						shared.RecordIDs = append(shared.RecordIDs[:i], shared.RecordIDs[i+1:]...)
+						break
+					}
+				}
+				store.erase(delta.rowID, ts)
+			}
+		}
 		shared.indexCache = nil
-		v.mu.RUnlock()
 		shared.mu.Unlock()
 	}
-	return nil
+	min := d.active.minimum(ts)
+	for name := range deltas {
+		d.tables[name].versionStore().gc(min)
+	}
+	return ts, nil
+}
+
+// applyViews is retained as the internal hook used by crash-recovery tests:
+// it publishes a view without a transaction commit record.
+func (d *DB) applyViews(views map[string]*Table) error {
+	_, err := d.publishViews(views, 0, false)
+	return err
+}
+
+// advanceCommitTS marks a timestamp committed and moves the visibility
+// watermark across the contiguous committed prefix. Commits that finish out
+// of order cannot expose a still-open transaction's row versions.
+func advanceCommitTS(d *DB, ts uint64) {
+	d.visMu.Lock()
+	d.completed[ts] = true
+	for {
+		next := atomic.LoadUint64(&d.commitTS) + 1
+		if !d.completed[next] {
+			break
+		}
+		delete(d.completed, next)
+		atomic.StoreUint64(&d.commitTS, next)
+	}
+	d.visMu.Unlock()
 }

@@ -22,7 +22,8 @@ SCHEMA 是唯一有意保留的能力差异：Go 支持 `CREATE SCHEMA` 与 `sch
 | Checkpoint | `master.nm` 32 字节记录，`NEMOMCP1` magic 与 CRC32C |
 | Python API | `nemo.connect()`、`Database`、`SyncConnection`、`Transaction`、pool、`_nemo` facade |
 | 绑定方式 | Go `-buildmode=c-shared` + `ctypes`，替代 PyBind11 |
-| 事务语义 | Read-Committed；事务内写自见；提交可见；回滚不可见；SAVEPOINT 嵌套 |
+| 事务语义 | 快照隔离（行级 MVCC）；事务内写自见；按行写写冲突检测；提交后按连续已提交前缀可见；回滚不可见；SAVEPOINT 嵌套 |
+| MVCC 存储 | 行版本链仅在进程内存中，记录头的 32 字节 MVCC 位保持全零以维持 C++ 文件兼容；重启即新 MVCC 纪元 |
 | SQL 覆盖 | JOIN、聚合、窗口函数（排名/取值/帧内聚合）、集合运算、RETURNING、UPSERT、DDL、内置函数与复合类型 |
 | 索引与约束 | 元数据与 C++ NST1/NCAT1 布局兼容；运行时为内存索引（数值键精确比较），支持单列等值/范围（`>`/`>=`/`<`/`<=`/`BETWEEN`）探测、UNIQUE/PRIMARY KEY 检查；不是 B+ 树，不做多列/ORDER BY 利用 |
 

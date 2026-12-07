@@ -18,7 +18,7 @@
 - WAL/ARIES、崩溃恢复、SQL 差分矩阵有可验证测试；
 - `DS.md` 指出的 P0 数据正确性问题已修复并有回归测试。
 
-已完成三批 P1 修复：减法/NOT 谓词/IS 布尔/NULL 比较/ORDER BY 非投影列、BIGINT 精确整数运算、NUMERIC 定点运算；窗口函数真实语义、运行时索引与唯一约束；派生表/视图 `nextval()` 单次求值、日期时间语义一致、索引范围谓词、恢复后自动 checkpoint。仍需完成的是：行级 MVCC 与存储模型、真实 B+ 树页结构、多列索引、API 完整度，以及性能/稳定性工程化。
+已完成三批 P1 修复：减法/NOT 谓词/IS 布尔/NULL 比较/ORDER BY 非投影列、BIGINT 精确整数运算、NUMERIC 定点运算；窗口函数真实语义、运行时索引与唯一约束；派生表/视图 `nextval()` 单次求值、日期时间语义一致、索引范围谓词、恢复后自动 checkpoint。行级 MVCC 也已完成：快照隔离、按行写冲突检测、不同行并发写入、读不阻塞写，并消除了提交期间的提前可见窗口。仍需完成的是：存储模型升级、真实 B+ 树页结构、多列索引、API 完整度，以及性能/稳定性工程化。
 
 | 领域 | 状态 |
 |---|---|
@@ -27,9 +27,9 @@
 | WAL / ARIES 恢复链 | 双向 crash/loser undo 通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；恢复后自动 checkpoint，WAL 不再跨重启无限累积 |
 | SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA、窗口函数、等值+范围索引扫描、UNIQUE/PRIMARY KEY 约束可用 |
 | 类型系统 | 30 个 `TypeID` 数值与 C++ 对齐；BIGINT 走 int64 精确运算，NUMERIC 走定点小数运算 |
-| 事务与隔离 | 事务私有 copy-on-write view；UPDATE/DELETE/savepoint 回滚、读已提交、原子提交均有回归测试 |
-| 并发 | `writeMu` 串行化写事务，`txMu` 独立分配事务 ID；并发读写/自增与 Flush 竞态用例通过 `-race` |
-| 持久化模型 | 当前为全库常驻内存 + 快照导出页链；目标是活页缓存、行级 MVCC 与增量刷盘 |
+| 事务与隔离 | 行级 MVCC 快照隔离；事务私有写视图，UPDATE/DELETE/savepoint 回滚、读自己的写、按行写冲突检测、原子提交均有回归测试 |
+| 并发 | 写事务不再全局串行，提交时按行检测写写冲突；可见性水位按提交顺序连续推进；并发读写/自增、并发插入与 Flush 竞态用例通过 `-race` |
+| 持久化模型 | 全库常驻内存 + 快照导出页链；行版本链在内存中维护，磁盘格式与 C++ 一致；目标是活页缓存与增量刷盘 |
 
 **有意保留的差异**：SCHEMA 是 Go 相对 C++ 的唯一新增能力差异。C++ 不支持 `schema.table`，但能打开带 schema 的 Go 库并按裸表名访问非 main 表。差分矩阵里其余 `KNOWN` 项是 C++ 宽松/错误行为，Go 保持标准 SQL 语义。
 
@@ -38,7 +38,7 @@
 - **v0.1（主线目标）**：达成 py-nemo 对外宣称的能力口径——22+ 类型、70+ 内置函数、序列/自增、WAL/ARIES、Read-Committed、B+ 树索引、JOIN、窗口函数、集合运算、UPSERT/RETURNING，以及同步/异步 Python SDK。
 - **tiny 分支**：从 v0.1 派生，去掉 `JSON`、`JSONB`、`DICT`、`ARRAY` 数据类型支持，聚焦最小关系型核心，降低体积、依赖和复杂度。
 - **plus 分支**：从 v0.1 派生，新增 `POINT` 空间类型、`DISTANCE` 函数与 `NEARBY <POINT> RANGE 1000.0` 围栏/近邻查询。
-- **主线后续**：扩展函数库，增加 KV 表、向量表、存储过程与触发器，同时继续推进行级 MVCC 与增量持久化。
+- **主线后续**：扩展函数库，增加 KV 表、向量表、存储过程与触发器，同时继续推进增量持久化。
 
 ---
 
@@ -232,18 +232,18 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 
 ## 事务与并发
 
-当前实现采用**事务私有 copy-on-write table view**：
+当前实现采用**行级 MVCC + 事务私有写视图**：
 
-- 写事务（显式事务和 autocommit DML）从共享表克隆私有 `Rows/Flags/RecordIDs/RootPage`；INSERT/UPDATE/DELETE 只修改私有 view。
-- 提交时一次性原子替换共享表内容；回滚直接丢弃 view，因此 UPDATE/DELETE 和 savepoint 都能正确回滚。
-- 读路径看到的是最近一次提交：未提交修改只对持有私有 view 的事务自身可见，其他连接不会脏读。
-- `DB.writeMu` 串行化从 view 创建到提交的整个写事务，避免多个 COW 写者互相覆盖；`DB.txMu` 独立分配事务 ID，避免与 `DB.mu` 锁序反转。
-- 事务 ID 从 WAL 的 `maxTransactionID()` 恢复，不再把 LSN 当事务 ID。
-- advisory lock 仍是 best-effort，与 C++ 一致。
+- `Begin()` 记录一个提交时间戳作为快照。每行维护内存版本链（创建/失效时间戳），快照读按时间戳物化可见版本；快照能看见之后被删除的旧行，也看不见之后插入的新行。
+- 写事务从自身快照建立私有 view。DML 显式记录被修改的逻辑行（`dirty`），提交时只按这些行生成变更；因此两个事务并发修改不同行时不会互相覆盖。
+- 提交在 `DB.mu` 临界区内完成按行的写写冲突检测与合并：若某行在事务快照之后被其他事务改过，后提交者报 `write conflict` 并回滚。
+- 版本发布与可见性分离：先在内存中安装新版本，写好 WAL commit 记录后才推进可见性水位；水位只能沿已提交时间戳的连续前缀前进，乱序完成的提交不会提前暴露其他未提交事务的写入。读路径在水位落后时自动回退到版本链，消除了提交期间的提前可见窗口。
+- 回滚直接丢弃 view；SAVEPOINT 保存完整 view set 与脏行集合，因此 UPDATE/DELETE 的 savepoint 回滚同样有效。
+- 事务 ID 从 WAL 的 `maxTransactionID()` 恢复，不再把 LSN 当事务 ID；advisory lock 仍是 best-effort，与 C++ 一致。
 
-已通过 `p0_test.go` 覆盖 UPDATE/DELETE 回滚、read-committed、savepoint、多行 INSERT 原子性、并发自增与 Flush、并发读写等场景；`go test -race ./...` 通过。
+版本链仅存在于内存：磁盘记录头保持 C++ 兼容的 40 字节布局，重启后没有活跃快照，所有存活行以单一初始版本开始新的 MVCC 纪元。`engine/mvcc_test.go` 覆盖快照隔离、读自己的写、不同行并发写、同行写冲突、删除/插入对快照的影响、长读不阻塞写、并发插入；`p0_test.go` 覆盖回滚、savepoint、多行 INSERT 原子性；`go test -race ./...` 通过。
 
-仍有边界：COW 粒度是整张表，不是行级 MVCC；持久化仍是全表快照导出；Commit 后 WAL commit 记录落盘前的极短窗口尚未完全消除。
+仍有边界：版本链不跨进程重启（重启即新纪元）；持久化仍是全表快照导出；版本回收只按最老活跃快照清理，长期高冲突负载下快照物化成本会上升。
 
 ---
 
@@ -262,7 +262,7 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 
 **恢复后自动 checkpoint**：`Open()` 在完成 WAL 恢复后自动发布 checkpoint、更新 `master.nm` 并截断安全 WAL 段，因此重复开库不会让 WAL 无限增长，干净重开无需 redo。已用崩溃注入测试验证：loser 事务即使页已落盘但 commit 记录缺失，恢复后仍被正确回滚，自动 checkpoint 不会复活它。
 
-**剩余缺口**：提交执行期间（共享表已 apply、commit 记录尚未追加的极短窗口）并发读可能提前看到新值——彻底消除需要把持久化改为从事务 view 直接序列化，属于行级 MVCC 改造范围；真实损坏页/中间损坏段仍按设计拒绝打开。
+**行级 MVCC 后的可见性**：行版本先安装、WAL commit 后再推进可见性水位；水位按已提交时间戳的连续前缀前进，因此并发读不会观察到未提交事务或半提交的写入。真实损坏页/中间损坏段仍按设计拒绝打开。
 
 ---
 
@@ -356,7 +356,7 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 **P1 — 仍未完成**
 
 - 多列索引、ORDER BY 利用索引尚未实现；索引结构是内存哈希/范围键扫描而非 B+ 树页结构。
-- 提交执行期间并发读可能提前看到新值（需行级 MVCC 改造）。
+- 版本链不跨重启；快照读需要按版本链物化，长事务会抬高旧版本保留成本。
 
 **P2 — API / 风格**
 
@@ -366,7 +366,7 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 ### 若继续推进的优先级
 
-1. **减小 COW 粒度**：利用记录头 32B MVCC 位承载事务信息与 undo 链，从整表 COW 过渡到行级版本，同时消除提交期间提前可见。
+1. **持久化与版本链落盘**：利用记录头预留的 32B MVCC 位承载事务时间戳，使版本链跨重启保留，并把全表快照导出改为增量刷盘。
 2. **索引结构升级**：从内存哈希/范围键演进为 B+ 树页结构，支持多列索引与 ORDER BY 利用索引。
 3. **类型边界**：补齐复合类型运行时处理与驱动层大整数/`time.Time` 映射。
 4. **对齐文档承诺**：`EXPLAIN`、`statistics` 等占位能力不应表现为可用。

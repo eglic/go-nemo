@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 type rowCtx struct {
@@ -626,9 +627,10 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 						}
 						merged[idx], _ = v.CastTo(cols[idx].Type)
 					}
-					updates[found] = merged
-					indices = append(indices, found)
-					continue
+				updates[found] = merged
+				t.markDirty(t.RowIDs[found])
+				indices = append(indices, found)
+				continue
 				}
 				t.mu.Unlock()
 				return d.insertAbort(tx, fmt.Errorf("UNIQUE constraint failed: %s.%s", s.Table, cols[conflictCol].Name))
@@ -646,6 +648,11 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		}
 		t.Rows = append(t.Rows, cloneRow(row))
 		t.Flags = append(t.Flags, flagCommitted)
+		// The view's mvcc pointer is the shared per-table allocator; row ids
+		// stay unique even when several transactions insert concurrently.
+		id := t.versionStore().allocID()
+		t.RowIDs = append(t.RowIDs, id)
+		t.markDirty(id)
 		indices = append(indices, len(t.Rows)-1)
 	}
 	t.mu.Unlock()
@@ -697,7 +704,7 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 	if err != nil {
 		return ResultSet{}, err
 	}
-	t, err := d.table(s.Table)
+	t, err := d.readTable(s.Table, tx)
 	if err != nil {
 		return ResultSet{}, err
 	}
@@ -764,6 +771,7 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			c.values = next
 		}
 		t.Rows[i] = next
+		t.markDirty(t.RowIDs[i])
 		changed[i] = true
 		updated++
 	}
@@ -850,6 +858,7 @@ func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
 			}
 		}
 		t.Flags[i] |= flagDeleted
+		t.markDirty(t.RowIDs[i])
 		deleted++
 	}
 	t.mu.Unlock()
@@ -1050,8 +1059,11 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	return rs, nil
 }
 
-// readTable returns the transaction-private view when one exists, otherwise
-// the shared table. DDL is autocommitted and never takes a private view.
+// readTable returns the transaction-private view when one exists. Otherwise
+// it returns either the shared table (when all installed versions are visible
+// to the snapshot) or a materialized snapshot built from the version chains.
+// The latter closes the gap between in-memory publication and the WAL commit
+// record that advances the visibility watermark.
 func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	if tx != nil {
 		tx.mu.Lock()
@@ -1061,7 +1073,18 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 			return v, nil
 		}
 	}
-	return d.table(name)
+	shared, err := d.table(name)
+	if err != nil {
+		return nil, err
+	}
+	ts := loadCommitTS(d)
+	if tx != nil {
+		ts = tx.snapshotTS
+	}
+	if ts >= atomic.LoadUint64(&d.publishTS) {
+		return shared, nil
+	}
+	return snapshotTable(shared, ts), nil
 }
 
 // fromRows materializes the FROM clause once and returns, alongside the row

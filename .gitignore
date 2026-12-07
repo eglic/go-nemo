@@ -9,4 +9,5 @@ __pycache__/
 *.py[cod]
 /python/nemo/_nemo_native.h
 /python/nemo/_nemo_native.so
+/python/nemo/_nemo_native.dll
 /tests/python/.run/

@@ -30,11 +30,13 @@
 - `DB.mu` 保护表/序列/视图/索引映射；`Table.mu` 保护共享表行、标志与记录 ID。
 - 索引分两层：`IndexMeta` 持久化到 NST1/NCAT1；`Table.indexCache` 是当前视图的运行时索引（按规范化键映射到行，数值键用 `big.Rat` 保证精确比较）。DML 使缓存失效，下次查询按当前行重建；事务私有 view 持有独立缓存，互不污染。锁序固定为 `d.mu` → `t.mu`，避免与提交路径反转。
 - 索引探测覆盖单列 `=`/`>`/`>=`/`<`/`<=`/`BETWEEN`（含操作符翻转写法）；候选集只是 WHERE 的超集，最终语义仍由 WHERE 完整求值保证。多列索引与 ORDER BY 利用索引尚未实现。
-- `DB.txMu` 独立分配事务 ID，避免与 `DB.mu` 形成锁序反转；`DB.writeMu` 从事务私有 view 创建一直持有到提交，串行化所有写事务，避免 copy-on-write 丢失更新。
-- 每个事务持有 `views map[string]*Table`，写操作只修改私有 view；提交时由 `applyViews()` 同时持 `DB.mu` 与 `shared.mu` 原子替换共享表内容。
-- 读路径直接读最近提交的共享表；未提交的 INSERT/UPDATE/DELETE 只对持有私有 view 的事务自身可见。
-- SAVEPOINT 保存并恢复完整 view set，因此 UPDATE/DELETE 的 savepoint 回滚同样有效。
-- advisory lock 为 best-effort，与 C++ 一致；当前 COW 粒度是整表，不是行级 MVCC。
+- `DB.txMu` 独立分配事务 ID，避免与 `DB.mu` 形成锁序反转；写事务不再全局串行。
+- `Begin()` 捕获 `DB.commitTS` 作为快照。每行有内存版本链（`rowVersionStore`），`visibleRows(ts)` 按 rowID 重建快照，包含已删除但快照仍可见的旧行。
+- 每个事务持有 `views map[string]*Table` 与每表的 `dirty` 逻辑行集合；写操作只修改私有 view，`diffRows()` 只按 `dirty` 生成变更，避免把别人已提交的修改当成自己的写入回退。
+- `publishViews()` 在 `DB.mu` 内完成按行写写冲突检测与合并：行的 `begin/end` 晚于事务快照即报冲突；只更新改动行及其版本链，并按最老活跃快照回收旧版本。
+- 可见性由 `DB.commitTS` 控制，只在 WAL commit 记录写完后按连续已提交前缀推进；`DB.publishTS` 表示已安装版本的 newest 时间戳。读路径发现 `snapshotTS < publishTS` 时从版本链物化，消除提交期间的提前可见窗口。
+- SAVEPOINT 保存并恢复完整 view set 与 `dirty` 集合，因此 UPDATE/DELETE 的 savepoint 回滚同样有效。
+- advisory lock 为 best-effort，与 C++ 一致；版本链不跨进程重启，磁盘记录头布局保持不变。
 
 ## 持久化路径
 
@@ -70,4 +72,4 @@
 
 ## 验证与剩余工作
 
-当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、P1 谓词/NULL/BIGINT/NUMERIC/窗口/索引/范围索引/日期时间/派生表副作用回归、崩溃恢复后自动 checkpoint、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。`fromRows` 现在在物化 FROM 时一次性返回列元数据，避免派生表/视图被二次执行（修复 `nextval()` 多调）。多值 `VALUES` 批量写入已验证；SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是把整表 COW 演进为行级 MVCC（同时消除提交期间提前可见），并把内存索引升级为 B+ 树页结构以支持多列索引与 ORDER BY 利用索引，详见 `docs/performance.md`。
+当前验证覆盖 `go test`、`go vet`、`go test -race`、py-nemo 全量 Python 测试、C++ ↔ Go golden `.nm` 双向读取、双向 crash/loser undo、32 用例 SQL/错误类型差分矩阵（12 个 C++ 已知差异标记）、P0 事务/并发回归、P1 谓词/NULL/BIGINT/NUMERIC/窗口/索引/范围索引/日期时间/派生表副作用回归、崩溃恢复后自动 checkpoint、SCHEMA 跨引擎读取以及 10,000 行只读扫描/聚合基线。`fromRows` 现在在物化 FROM 时一次性返回列元数据，避免派生表/视图被二次执行（修复 `nextval()` 多调）。多值 `VALUES` 批量写入已验证；行级 MVCC 回归覆盖快照隔离、读自己的写、不同行并发写、同行写冲突、删除/插入对快照的影响、长读不阻塞写与并发插入。SIMD 仍暂不启用，advisory lock 保持与 C++ 一致的 best-effort 语义。剩余重点是把内存版本链落盘并升级为增量持久化，把内存索引升级为 B+ 树页结构以支持多列索引与 ORDER BY 利用索引，详见 `docs/performance.md`。

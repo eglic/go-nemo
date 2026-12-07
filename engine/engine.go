@@ -27,6 +27,15 @@ type Table struct {
 	Rows             []Row
 	Flags            []uint8
 	RecordIDs        []RecordID
+	// RowIDs gives every logical row a stable identity across DML. Rows that
+	// are DELETEd keep their id so a snapshot taken before the delete can
+	// still recover the old version from the version chain.
+	RowIDs           []uint64
+	mvcc             *rowVersionStore
+	// dirty records the logical rows this private view actually changed. A
+	// snapshot view can differ from shared state because of other commits;
+	// only explicitly changed rows may be published by this transaction.
+	dirty            map[uint64]bool
 	RootPage         uint64
 	AutoColIdx       uint64
 	AutoSeqName      string
@@ -59,7 +68,19 @@ type DB struct {
 	pf        *PagedFile
 	mu        sync.RWMutex
 	txMu      sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
-	writeMu   sync.Mutex // serializes autocommit DML; explicit txns hold it until done
+	writeMu   sync.Mutex // serializes publish critical sections only
+	// commitTS is the newest timestamp visible to new snapshots. publishTS is
+	// the newest timestamp whose row versions have been installed in memory.
+	// A reader whose snapshot is older than publishTS uses the version chain
+	// instead of the shared row slices, closing the pre-commit visibility gap.
+	commitTS  uint64
+	publishTS uint64
+	// visMu/completed let the visibility watermark advance only across a
+	// contiguous prefix of committed timestamps. A transaction that publishes
+	// ts=2 cannot expose another transaction's still-open ts=1.
+	visMu     sync.Mutex
+	completed map[uint64]bool
+	active    *activeSnapshots
 	wal       *walManager
 	walTxn    uint64 // transaction whose page writes are being persisted
 	tables    map[string]*Table
@@ -108,6 +129,8 @@ func Open(dir string) (*DB, error) {
 		views:     make(map[string]string),
 		indexes:   make(map[string]*IndexMeta),
 		schemas:   map[string]uint32{"main": 1},
+		active:    newActiveSnapshots(),
+		completed: make(map[uint64]bool),
 	}
 	wm, err := newWALManager(filepath.Join(dir, "wal"))
 	if err != nil {
@@ -172,7 +195,10 @@ func (d *DB) writableTable(name string, tx **Tx) (*Table, error) {
 		return nil, err
 	}
 	if *tx == nil {
-		*tx = newTx(d, d.allocTxID(), true)
+		id := d.allocTxID()
+		ts := loadCommitTS(d)
+		d.active.add(id, ts)
+		*tx = newTx(d, id, true, ts)
 	}
 	return (*tx).viewFor(name, shared), nil
 }
@@ -255,6 +281,9 @@ func (d *DB) loadPages() error {
 			t.Rows = append(t.Rows, row)
 			t.Flags = append(t.Flags, flagCommitted)
 		}
+		// Restart begins a new MVCC epoch: every surviving row gets one
+		// initial version. No transaction snapshot can outlive the process.
+		t.ensureRowIDs()
 	}
 	d.sequences = sequences
 	d.views = views
@@ -448,8 +477,16 @@ func (d *DB) persistPages() error {
 }
 
 // Flush persists all in-memory state to data.nm inside an implicit WAL
-// transaction, matching the C++ autocommit path.
+// transaction, matching the C++ autocommit path. DDL and manual flushes do
+// not own row versions, so they never advance the visibility watermark.
 func (d *DB) Flush() error {
+	return d.flushWithVisibility(0)
+}
+
+// flushWithVisibility advances the snapshot watermark to visibleTS only after
+// its WAL commit record is durable. A zero visibleTS leaves the watermark on
+// the timestamps owned by their respective transactions.
+func (d *DB) flushWithVisibility(visibleTS uint64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
@@ -478,6 +515,9 @@ func (d *DB) Flush() error {
 	}
 	if _, err := d.wal.append(walTypeTxnCommit, id, nil); err != nil {
 		return err
+	}
+	if visibleTS > 0 {
+		advanceCommitTS(d, visibleTS)
 	}
 	return nil
 }
