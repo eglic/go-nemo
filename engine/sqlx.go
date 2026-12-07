@@ -1377,18 +1377,23 @@ func (p *xparser) parseJSONField() (JSONFieldDef, error) {
 	if p.cur().kind == tokIdent && strings.EqualFold(p.cur().text, "OBJECT") {
 		p.next()
 		p.acceptKw("ARRAY")
-		if p.acceptSym("{") {
-			depth := 1
-			for depth > 0 && p.cur().kind != tokEOF {
-				t := p.next()
-				if t.kind == tokSymbol && t.text == "{" {
-					depth++
-				} else if t.kind == tokSymbol && t.text == "}" {
-					depth--
+		f.ObjectArray = true
+		f.Type = TypeJSONB
+		if p.expectSym("{") == nil {
+			for !p.sym("}") && p.cur().kind != tokEOF {
+				child, err := p.parseJSONField()
+				if err != nil {
+					return f, err
+				}
+				f.Children = append(f.Children, child)
+				if !p.acceptSym(",") {
+					break
 				}
 			}
+			if err := p.expectSym("}"); err != nil {
+				return f, err
+			}
 		}
-		f.Type = TypeJSONB
 	} else if p.acceptSym("{") {
 		depth := 1
 		for depth > 0 && p.cur().kind != tokEOF {

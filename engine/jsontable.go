@@ -18,13 +18,16 @@ type JSONTableDef struct {
 }
 
 type JSONFieldDef struct {
-	Name       string `json:"name"`
-	Type       Type   `json:"type"`
-	Required   bool   `json:"required"`
-	HasDefault bool   `json:"has_default"`
-	Default    Value  `json:"default"`
-	EnumName   string `json:"enum_name,omitempty"`
-	Key        bool   `json:"key,omitempty"`
+	Name        string         `json:"name"`
+	Type        Type           `json:"type"`
+	Required    bool           `json:"required"`
+	HasDefault  bool           `json:"has_default"`
+	Default     Value          `json:"default"`
+	EnumName    string         `json:"enum_name,omitempty"`
+	Key         bool           `json:"key,omitempty"`
+	ObjectArray bool           `json:"object_array,omitempty"`
+	Children    []JSONFieldDef `json:"children,omitempty"`
+	ChildTable  string         `json:"child_table,omitempty"`
 }
 
 func (t *Table) jsonDef() *JSONTableDef {
@@ -96,7 +99,7 @@ func (d *DB) ensureJSONDoc(table string, cols []Column, row Row) error {
 		return err
 	}
 	row[docIdx] = StringOf(TypeJSONB, string(b))
-	return nil
+	return d.syncJSONArrays(t, cols, row, obj)
 }
 
 func jsonValue(v Value) any {
@@ -165,4 +168,72 @@ func jsonPathValue(doc string, path []string) (Value, error) {
 		b, _ := json.Marshal(v)
 		return StringOf(TypeJSONB, string(b)), nil
 	}
+}
+
+// syncJSONArrays materializes object arrays into hidden child tables. This is
+// intentionally a simple append for the first slice; parent-row updates that
+// replace an array are handled by the next child-table pass.
+func (d *DB) syncJSONArrays(t *Table, cols []Column, row Row, obj map[string]any) error {
+	if t == nil || t.JSON == nil {
+		return nil
+	}
+	keyIdx := -1
+	for i, c := range cols {
+		if c.Name == t.JSON.Key {
+			keyIdx = i
+			break
+		}
+	}
+	if keyIdx < 0 {
+		return nil
+	}
+	for _, f := range t.JSON.Fields {
+		if !f.ObjectArray || f.ChildTable == "" {
+			continue
+		}
+		raw, ok := obj[f.Name]
+		if !ok {
+			continue
+		}
+		arr, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		child := d.tables[f.ChildTable]
+		if child == nil {
+			continue
+		}
+		child.mu.Lock()
+		for ordinal, item := range arr {
+			objItem, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			values := make(Row, len(child.Cols))
+			for i, c := range child.Cols {
+				switch c.Name {
+				case "__parent":
+					values[i] = row[keyIdx]
+				case "__ordinal":
+					values[i] = IntValue(int64(ordinal))
+				default:
+					if v, ok := objItem[c.Name]; ok {
+						val, err := ValueFromAny(v)
+						if err == nil {
+							values[i] = val
+						}
+					}
+				}
+				if values[i].Kind == TypeNull && !c.Nullable {
+					values[i] = zeroForType(c.Type)
+				}
+			}
+			child.Rows = append(child.Rows, values)
+			child.Flags = append(child.Flags, flagCommitted)
+			child.RowIDs = append(child.RowIDs, child.versionStore().allocID())
+			child.RecordIDs = append(child.RecordIDs, RecordID{})
+		}
+		child.mu.Unlock()
+	}
+	return nil
 }

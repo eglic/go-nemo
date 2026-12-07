@@ -422,6 +422,31 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			t.Cols = append(t.Cols, c)
 		}
 		t.Cols = append(t.Cols, Column{Name: "$", Type: TypeJSONB, Nullable: true})
+		for i := range t.JSON.Fields {
+			f := &t.JSON.Fields[i]
+			if !f.ObjectArray {
+				continue
+			}
+			childName := s.Name + "__" + f.Name
+			ft := t.JSON.Fields
+			_ = ft
+			var keyType Type = TypeText
+			for _, pf := range t.JSON.Fields {
+				if pf.Name == t.JSON.Key {
+					keyType = pf.Type
+				}
+			}
+			child := &Table{Name: childName, Cols: []Column{
+				{Name: "__parent", Type: keyType, Nullable: false},
+				{Name: "__ordinal", Type: TypeInteger, Nullable: false},
+			}}
+			for _, cf := range f.Children {
+				child.Cols = append(child.Cols, Column{Name: cf.Name, Type: cf.Type, Nullable: !cf.Required})
+			}
+			f.ChildTable = childName
+			d.tables[childName] = child
+			d.bindTableLoader(child)
+		}
 		d.tables[s.Name] = t
 		d.bindTableLoader(t)
 		d.mu.Unlock()

@@ -99,3 +99,28 @@ func TestAlterJSONPrototypeAdd(t *testing.T) {
 		t.Fatalf("altered prototype = %+v", rs.Rows)
 	}
 }
+
+func TestJSONObjectArrayChildTable(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE JSON TABLE t PROTOTYPE {
+		id: BIGINT REQUIRED PRIMARY KEY,
+		items: OBJECT ARRAY { sku: TEXT, qty: INT }
+	} ALLOW EXTRA`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO t(id, $) VALUES (1, '{"id":1,"items":[{"sku":"A","qty":2},{"sku":"B","qty":3}]}')`, nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT sku, qty FROM t__items ORDER BY __ordinal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 2 || rs.Rows[1][0].String() != "B" {
+		t.Fatalf("child rows = %+v", rs.Rows)
+	}
+}
