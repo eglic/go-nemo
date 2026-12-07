@@ -334,6 +334,11 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 			overlay, appendErr = d.fastMutateLocked(d.tables[name], deltas[name])
 		}
 		if appendErr != nil {
+			if errors.Is(appendErr, errFastPathUnavailable) {
+				overrides[name] = applyDeltasToTable(d.tables[name], deltas[name])
+				delete(fast, name)
+				continue
+			}
 			d.walTxn = old
 			d.abortTxnLocked(txID)
 			return 0, appendErr

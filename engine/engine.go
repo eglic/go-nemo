@@ -388,6 +388,11 @@ func (d *DB) loadPages() error {
 		// cached in the bounded window, so opening a large table loads no
 		// rows into memory.
 		t.db = d
+		if len(t.RecordIDs) == 0 && t.RootPage != 0 {
+			if err := d.loadTableHandles(t); err != nil {
+				return err
+			}
+		}
 		t.Rows = make([]Row, len(t.RecordIDs))
 		for range t.RecordIDs {
 			t.Flags = append(t.Flags, flagCommitted)
@@ -488,7 +493,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 				}
 				normalized[j] = cv
 			}
-			b, err := serializeRecord(normalized, layout)
+			b, err := serializeRecordWithID(normalized, layout, t.RowIDs[i])
 			if err != nil {
 				t.mu.Unlock()
 				return err

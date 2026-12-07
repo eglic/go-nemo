@@ -26,7 +26,7 @@ var (
 )
 
 const (
-	stateFormatVersion = 4
+	stateFormatVersion = 5
 	catalogVersion     = 1
 )
 
@@ -346,24 +346,9 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 			}
 		}
 		w.u64(t.RootPage)
-		visible := 0
-		for i := range t.Rows {
-			if isRowVisible(t.Flags, i) {
-				visible++
-			}
-		}
-		w.u32(uint32(visible))
-		for i := range t.Rows {
-			if !isRowVisible(t.Flags, i) || i >= len(t.RecordIDs) {
-				continue
-			}
-			if !t.RecordIDs[i].valid() {
-				t.mu.RUnlock()
-				return nil, fmt.Errorf("invalid record id in table %s", t.Name)
-			}
-			w.recordID(t.RecordIDs[i])
-			w.u64(t.RowIDs[i])
-		}
+		// Records carry their logical row id in the record header. Open scans
+		// the page chain to rebuild handles, so state stays O(schema), not O(rows).
+		w.u32(0)
 		t.mu.RUnlock()
 	}
 
@@ -535,7 +520,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 					t.RowIDs = append(t.RowIDs, r.u64())
 				}
 			}
-			if (count == 0) != (t.RootPage == 0) {
+			if version < 5 && (count == 0) != (t.RootPage == 0) {
 				return nil, nil, nil, nil, nil, nil, fmt.Errorf("inconsistent table page root")
 			}
 		}

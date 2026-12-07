@@ -2,7 +2,10 @@
 
 package engine
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Incremental append path. It is the first half of the write-path work: an
 // insert-only commit appends rows to the existing table page chain instead of
@@ -32,6 +35,16 @@ func (d *DB) canFastAppendLocked(name string, ds []rowDelta) bool {
 // held by the caller; shared.mu is taken here. It returns a sparse overlay
 // carrying the new row handles and page root for state serialization. The
 // shared table is updated only after the WAL commit by installDeltasLocked.
+var errFastPathUnavailable = errors.New("fast path unavailable")
+
+func liveRecordCount(chain []Page) int {
+	n := 0
+	for _, p := range chain {
+		n += int(asTablePage(p).live())
+	}
+	return n
+}
+
 func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
@@ -40,6 +53,9 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	chain, err := d.loadTableChainLocked(shared.RootPage)
 	if err != nil {
 		return nil, err
+	}
+	if liveRecordCount(chain) != len(shared.RecordIDs) {
+		return nil, errFastPathUnavailable
 	}
 	modified := make(map[uint64]Page)
 	recordIDs := append([]RecordID(nil), shared.RecordIDs...)
@@ -59,7 +75,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 			}
 			normalized[i] = cv
 		}
-		b, err := serializeRecord(normalized, layout)
+		b, err := serializeRecordWithID(normalized, layout, delta.rowID)
 		if err != nil {
 			return nil, err
 		}
@@ -292,6 +308,9 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	if err != nil {
 		return nil, err
 	}
+	if liveRecordCount(chain) != len(shared.RecordIDs) {
+		return nil, errFastPathUnavailable
+	}
 	recordIDs := append([]RecordID(nil), shared.RecordIDs...)
 	flags := append([]uint8(nil), shared.Flags...)
 	rowIDs := append([]uint64(nil), shared.RowIDs...)
@@ -307,7 +326,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		last = chain[len(chain)-1]
 	}
 
-	appendRow := func(row Row) (RecordID, error) {
+	appendRow := func(row Row, rowID uint64) (RecordID, error) {
 		normalized := make([]Value, len(row))
 		for i, v := range row {
 			cv, err := v.CastTo(shared.Cols[i].Type)
@@ -316,7 +335,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 			}
 			normalized[i] = cv
 		}
-		b, err := serializeRecord(normalized, layout)
+		b, err := serializeRecordWithID(normalized, layout, rowID)
 		if err != nil {
 			return RecordID{}, err
 		}
@@ -375,7 +394,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	for _, delta := range ds {
 		switch delta.op {
 		case 'i':
-			rid, err := appendRow(delta.row)
+			rid, err := appendRow(delta.row, delta.rowID)
 			if err != nil {
 				return nil, err
 			}
@@ -388,7 +407,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 			if !ok {
 				return nil, fmt.Errorf("update row %d not found in table", delta.rowID)
 			}
-			rid, err := appendRow(delta.row)
+			rid, err := appendRow(delta.row, delta.rowID)
 			if err != nil {
 				return nil, err
 			}
@@ -454,4 +473,43 @@ func (d *DB) sparseMutationViewFor(table string, tx **Tx) (*Table, error) {
 	d.active.add(id, ts)
 	*tx = newTx(d, id, true, ts)
 	return d.sparseMutableView(*tx, shared), nil
+}
+
+// loadTableHandles scans a table page chain and rebuilds RecordID/RowID in
+// slot order. Records are the source of truth for logical row identity; state
+// only carries the root page.
+func (d *DB) loadTableHandles(t *Table) error {
+	if t.RootPage == 0 {
+		return nil
+	}
+	var ids []RecordID
+	var rowIDs []uint64
+	for pageID := t.RootPage; validPageID(pageID); {
+		p, err := d.pf.readPage(pageID)
+		if err != nil {
+			return err
+		}
+		tp := asTablePage(p)
+		for slot := uint32(0); slot < tp.slotCount(); slot++ {
+			base := tp.slotBase(slot)
+			if getU16(tp, base+8)&slotFlagLive == 0 {
+				continue
+			}
+			rid := RecordID{Page: pageID, Slot: slot}
+			b, err := tp.get(rid)
+			if err != nil {
+				return err
+			}
+			rowID := getU64(b, 8)
+			if rowID == 0 {
+				return fmt.Errorf("record %d:%d has no logical row id", pageID, slot)
+			}
+			ids = append(ids, rid)
+			rowIDs = append(rowIDs, rowID)
+		}
+		pageID = tp.next()
+	}
+	t.RecordIDs = ids
+	t.RowIDs = rowIDs
+	return nil
 }

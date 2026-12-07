@@ -102,6 +102,14 @@ func newTupleLayout(types []Type) TupleLayout {
 
 // RecordSerializer mirrors nemo::storage::RecordSerializer.
 func serializeRecord(values []Value, layout TupleLayout) ([]byte, error) {
+	return serializeRecordWithID(values, layout, 0)
+}
+
+// serializeRecordWithID stores the stable logical row id in the record header
+// (bytes 8..15, unused by the tuple payload). Open scans records to rebuild
+// the per-table RecordID/RowID handles, so the state payload no longer needs
+// to serialize them row by row.
+func serializeRecordWithID(values []Value, layout TupleLayout, rowID uint64) ([]byte, error) {
 	if len(values) != len(layout.Columns) {
 		return nil, fmt.Errorf("record field count does not match layout")
 	}
@@ -158,6 +166,7 @@ func serializeRecord(values []Value, layout TupleLayout) ([]byte, error) {
 		}
 	}
 	putU32(buf, 0, uint32(len(buf)))
+	putU64(buf, 8, rowID)
 	var flags uint16
 	if hasNulls {
 		flags |= recordFlagHasNulls
