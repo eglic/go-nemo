@@ -208,7 +208,7 @@ func (*xddl) xstmtNode()     {}
 func (*xcontrol) xstmtNode() {}
 func (*xexplain) xstmtNode() {}
 
-type xcontrol struct{ Kind, Name string }
+type xcontrol struct{ Kind, Name, Value string }
 
 // xexplain wraps a statement so the executor can report a plan instead of
 // executing it. EXPLAIN used to be a control statement with no operand, which
@@ -554,6 +554,20 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		st = &xddl{Kind: "TRUNCATE_TABLE", Name: name}
 	case p.acceptKw("VACUUM"):
 		st = &xcontrol{Kind: "VACUUM"}
+	case p.acceptKw("SET"):
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(strings.ToLower(name), "@@") {
+			return nil, fmt.Errorf("SET only supports @@system variables")
+		}
+		p.acceptSym("=")
+		t := p.next()
+		if t.kind != tokIdent && t.kind != tokNumber && t.kind != tokString {
+			return nil, fmt.Errorf("SET @@%s expects ON/OFF/1/0", strings.TrimPrefix(name, "@@"))
+		}
+		st = &xcontrol{Kind: "SET_VAR", Name: strings.ToLower(strings.TrimPrefix(name, "@@")), Value: t.text}
 	default:
 		return nil, fmt.Errorf("unsupported SQL statement %q", p.cur().text)
 	}

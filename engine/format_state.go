@@ -244,7 +244,13 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 	}
 	sort.Strings(seqNames)
 	schemaNames := sortedKeys(d.schemas)
+	schemaNames = filterStrings(schemaNames, func(name string) bool { return !d.externalSchemas[name] })
 	tableSchemas := tableSchemaEntries(d.tables, d.schemas)
+	for name := range tableSchemas {
+		if d.externalSchemas[name] {
+			delete(tableSchemas, name)
+		}
+	}
 	tableSchemaNames := sortedKeys(tableSchemas)
 	w.u32(uint32(len(seqNames) + len(schemaNames) + len(tableSchemaNames)))
 	for _, name := range seqNames {
@@ -299,6 +305,7 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 	}
 
 	tableNames := sortedKeys(d.tables)
+	tableNames = filterStrings(tableNames, func(name string) bool { return !d.tables[name].External })
 	w.u32(uint32(len(tableNames)))
 	for _, name := range tableNames {
 		t := d.tables[name]
@@ -731,4 +738,14 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func filterStrings(in []string, keep func(string) bool) []string {
+	out := in[:0]
+	for _, s := range in {
+		if keep(s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }

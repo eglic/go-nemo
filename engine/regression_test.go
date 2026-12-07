@@ -175,7 +175,7 @@ func TestCorruptWALRejectedOnOpen(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	seg := filepath.Join(dir, "wal", "0000000000000001.wal")
+	seg := filepath.Join(dir, "wal", "00000001.wal")
 	if err := os.WriteFile(seg, make([]byte, 64), 0o644); err != nil {
 		t.Fatalf("corrupt WAL: %v", err)
 	}

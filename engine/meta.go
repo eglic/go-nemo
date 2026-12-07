@@ -27,6 +27,11 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 	switch strings.ToLower(name) {
 	case "@@content_version":
 		return IntValue(int64(d.contentVersion)), true
+	case "@@error_log":
+		if d.errorLogOn.Load() {
+			return IntValue(1), true
+		}
+		return IntValue(0), true
 	case "@@engine_version":
 		return StringValue(engineVersionString), true
 	case "@@database":

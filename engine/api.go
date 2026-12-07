@@ -23,8 +23,9 @@ type ColumnInfo struct {
 
 // TableInfo is a catalog snapshot of one table.
 type TableInfo struct {
-	Name    string
-	Columns []ColumnInfo
+	Name     string
+	Columns  []ColumnInfo
+	External bool
 }
 
 // IndexInfo describes a declared index.
@@ -94,7 +95,7 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	for _, name := range names {
 		t := d.tables[name]
 		t.mu.RLock()
-		info := TableInfo{Name: name, Columns: make([]ColumnInfo, 0, len(t.Cols))}
+		info := TableInfo{Name: name, External: t.External, Columns: make([]ColumnInfo, 0, len(t.Cols))}
 		for _, col := range t.Cols {
 			info.Columns = append(info.Columns, ColumnInfo{
 				Name: col.Name, Type: col.Type.String(), Nullable: col.Nullable,

@@ -54,6 +54,10 @@ type Table struct {
 	AutoSeqName      string
 	indexCache       map[string]map[string][]int
 	pageCacheCurrent bool
+	// External marks a read-only table backed by an attached SQLite file.
+	External       bool
+	external       *sqliteTable
+	externalLoaded bool
 }
 
 // Result mirrors the minimal part of sql.Result.
@@ -127,15 +131,19 @@ type DB struct {
 	// the state payload and commit with the table metadata.
 	constraints    map[string][]columnConstraint
 	contentVersion uint64
+	errorLogOn     atomic.Bool
+	errLog         *errorLogger
 	// rows is the bounded LRU window of decoded rows. Shared tables resolve
 	// rowAt() through it so resident row values stay O(buffer pool).
-	rows      *rowWindow
-	rowWindow int
-	readOnly  bool
-	lock      *dbLock
-	schemas   map[string]uint32 // schema name -> catalog schema id
-	nextTx    uint64
-	closed    bool
+	rows            *rowWindow
+	rowWindow       int
+	readOnly        bool
+	lock            *dbLock
+	schemas         map[string]uint32 // schema name -> catalog schema id
+	externalSchemas map[string]bool
+	externalSources []*sqliteSource
+	nextTx          uint64
+	closed          bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
 	// nil in production and lets a test inject a commit between a statement's
 	// FROM scan and a later index probe to verify snapshot consistency.
@@ -178,6 +186,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
+
 	var lock *dbLock
 	if !opts.NoLock {
 		var err error
@@ -224,6 +233,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		indexes:           make(map[string]*IndexMeta),
 		pendingIndexRoots: make(map[string]uint64),
 		schemas:           map[string]uint32{"main": 1},
+		externalSchemas:   make(map[string]bool),
 		active:            newActiveSnapshots(),
 		completed:         make(map[uint64]bool),
 		constraints:       make(map[string][]columnConstraint),
@@ -232,10 +242,16 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		persistVersions:   opts.PersistVersions,
 		versionLogRoot:    pf.header.VersionLogRoot,
 		contentVersion:    pf.header.ContentVersion,
+		errLog:            newErrorLogger(dir),
 		rowWindow:         opts.RowWindowCapacity,
 		rows:              newRowWindow(opts.RowWindowCapacity),
 	}
+	d.errorLogOn.Store(pf.header.Flags&headerFlagErrorLogDisabled == 0)
 	cleanup := func(err error) (*DB, error) {
+		d.closeExternal()
+		if d.errLog != nil {
+			_ = d.errLog.close()
+		}
 		if d.wal != nil {
 			_ = d.wal.close()
 		}
@@ -303,6 +319,9 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 			return cleanup(fmt.Errorf("checkpoint after recovery: %w", ckptErr))
 		}
 	}
+	if err := d.attachSQLiteSchemas(); err != nil {
+		return cleanup(err)
+	}
 	return d, nil
 }
 
@@ -313,6 +332,11 @@ func (d *DB) table(name string) (*Table, error) {
 	if !ok {
 		return nil, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", name)
 	}
+	if t.External {
+		if err := d.ensureExternalTable(t); err != nil {
+			return nil, err
+		}
+	}
 	return t, nil
 }
 
@@ -322,6 +346,9 @@ func (d *DB) writableTable(name string, tx **Tx) (*Table, error) {
 	shared, err := d.table(name)
 	if err != nil {
 		return nil, err
+	}
+	if shared.External {
+		return nil, wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", name)
 	}
 	if *tx == nil {
 		id := d.allocTxID()
@@ -434,6 +461,9 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	// 1. Table pages. Reuse the existing chain where possible.
 	tableState := make(map[string]*Table, len(d.tables))
 	for name, t := range d.tables {
+		if t.External {
+			continue
+		}
 		src := t
 		if overlay := overrides[name]; overlay != nil {
 			src = overlay
@@ -625,7 +655,19 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	}
 
 	// 3. NCAT1 catalog chain.
-	catBytes, err := serializeCatalogPayload(d.tables, d.indexes, d.schemas)
+	catalogTables := make(map[string]*Table, len(d.tables))
+	for name, t := range d.tables {
+		if !t.External {
+			catalogTables[name] = t
+		}
+	}
+	catalogSchemas := make(map[string]uint32, len(d.schemas))
+	for name, id := range d.schemas {
+		if !d.externalSchemas[name] {
+			catalogSchemas[name] = id
+		}
+	}
+	catBytes, err := serializeCatalogPayload(catalogTables, d.indexes, catalogSchemas)
 	if err != nil {
 		return err
 	}
@@ -817,7 +859,11 @@ func (d *DB) Close() error {
 	var err error
 	if !d.readOnly {
 		err = d.checkpointLocked(false)
+		if err != nil {
+			d.logError("close", err)
+		}
 	}
+	_ = d.errLog.close()
 	d.closed = true
 	// The final header flush in pf.close() must not append to a closed WAL.
 	d.pf.setWALHook(nil)
@@ -834,6 +880,7 @@ func (d *DB) Close() error {
 	if e := d.pf.close(); err == nil {
 		err = e
 	}
+	d.closeExternal()
 	return err
 }
 

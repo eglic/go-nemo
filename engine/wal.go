@@ -108,7 +108,16 @@ func parseWalRecord(b []byte) (walRecord, int, error) {
 }
 
 func walSegmentPath(dir string, id uint64) string {
-	return filepath.Join(dir, fmt.Sprintf("%016d.wal", id))
+	short := filepath.Join(dir, fmt.Sprintf("%08d.wal", id))
+	if _, err := os.Stat(short); err == nil {
+		return short
+	}
+	// Databases created before the 8-digit scheme still use 16 digits.
+	legacy := filepath.Join(dir, fmt.Sprintf("%016d.wal", id))
+	if _, err := os.Stat(legacy); err == nil {
+		return legacy
+	}
+	return short
 }
 
 // hasValidWalRecordAfter reports whether a checksum-valid record starts at or

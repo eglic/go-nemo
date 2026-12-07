@@ -98,6 +98,8 @@ type DatabaseHeader struct {
 	ContentVersion uint64
 }
 
+const headerFlagErrorLogDisabled uint64 = 1 << 0
+
 func newDatabaseHeader() DatabaseHeader {
 	h := DatabaseHeader{
 		Magic:             magicBytes,

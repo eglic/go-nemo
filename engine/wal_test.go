@@ -46,7 +46,7 @@ func TestWALSegmentStartsAtOne(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, err := os.Stat(filepath.Join(dir, "wal", "0000000000000001.wal")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "wal", "00000001.wal")); err != nil {
 		t.Fatalf("legacy-style WAL segment missing: %v", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestCorruptWALRecordRejectedOnOpen(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	seg := filepath.Join(dir, "wal", "0000000000000001.wal")
+	seg := filepath.Join(dir, "wal", "00000001.wal")
 	b, err := os.ReadFile(seg)
 	if err != nil {
 		t.Fatalf("read WAL: %v", err)
@@ -187,5 +187,34 @@ func TestCorruptWALRecordRejectedOnOpen(t *testing.T) {
 	}
 	if _, err := Open(dir); err == nil {
 		t.Fatal("corrupt WAL record was accepted")
+	}
+}
+
+func TestLegacyWALSegmentNameReadable(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE legacy (id INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO legacy VALUES (7)", nil); err != nil {
+		t.Fatal(err)
+	}
+	rawClose(t, db)
+	short := filepath.Join(dir, "wal", "00000001.wal")
+	legacy := filepath.Join(dir, "wal", "0000000000000001.wal")
+	if err := os.Rename(short, legacy); err != nil {
+		t.Fatal(err)
+	}
+	re, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re.Close()
+	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM legacy"); got != "1" {
+		t.Fatalf("legacy WAL count = %q", got)
 	}
 }

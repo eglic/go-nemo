@@ -6,12 +6,20 @@ import "context"
 
 // Exec executes a non-query statement.
 func (d *DB) Exec(ctx context.Context, query string, args []any) (Result, error) {
-	return d.exec(ctx, query, args, nil)
+	res, err := d.exec(ctx, query, args, nil)
+	if err != nil {
+		d.logError("exec", err)
+	}
+	return res, err
 }
 
 // Query executes a SELECT statement.
 func (d *DB) Query(ctx context.Context, query string, args []any) (ResultSet, error) {
-	return d.query(ctx, query, args, nil)
+	rs, err := d.query(ctx, query, args, nil)
+	if err != nil {
+		d.logError("query", err)
+	}
+	return rs, err
 }
 
 func (d *DB) exec(ctx context.Context, query string, args []any, tx *Tx) (Result, error) {

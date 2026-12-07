@@ -205,6 +205,15 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 		return Result{}, nil
 	case "ANALYZE":
 		return Result{}, d.Flush()
+	case "SET_VAR":
+		on, err := parseSwitch(s.Value)
+		if err != nil {
+			return Result{}, err
+		}
+		if s.Name != "error_log" {
+			return Result{}, fmt.Errorf("system variable @@%s is not writable", s.Name)
+		}
+		return Result{}, d.setErrorLog(on)
 	case "VACUUM":
 		// persistPages repacks every table from the front and releases trailing
 		// empty pages into the free chain. Checkpoint also truncates the WAL,
@@ -247,6 +256,16 @@ func ensureTableBareNameLocked(d *DB, name, except string) error {
 }
 
 func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
+	switch s.Kind {
+	case "CREATE_SCHEMA", "DROP_SCHEMA":
+		if d.externalSchema(s.Name) {
+			return Result{}, wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite schema %q is read-only", s.Name)
+		}
+	case "CREATE_TABLE", "DROP_TABLE", "TRUNCATE_TABLE", "ALTER_TABLE", "CREATE_VIEW", "DROP_VIEW":
+		if err := d.rejectExternalDDL(s.Name); err != nil {
+			return Result{}, err
+		}
+	}
 	switch s.Kind {
 	case "CREATE_SCHEMA":
 		d.mu.Lock()
@@ -546,6 +565,10 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		if !ok {
 			d.mu.Unlock()
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", s.Extra)
+		}
+		if t.External {
+			d.mu.Unlock()
+			return Result{}, wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", s.Extra)
 		}
 		if err := validateIndexColumn(t, s.NewName, s.Unique); err != nil {
 			d.mu.Unlock()
@@ -1420,6 +1443,9 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	shared, err := d.table(name)
 	if err != nil {
 		return nil, err
+	}
+	if shared.External {
+		return shared, nil
 	}
 	ts := loadCommitTS(d)
 	if tx != nil {
