@@ -271,6 +271,16 @@ func ensureTableBareNameLocked(d *DB, name, except string) error {
 	return nil
 }
 
+func tableColumnTypeError(t Type) error {
+	switch t {
+	case TypeJSON, TypeJSONB:
+		return fmt.Errorf("%s is only available inside JSON tables", t)
+	case TypeInterval:
+		return fmt.Errorf("INTERVAL is expression-only and cannot be a table column")
+	}
+	return nil
+}
+
 func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 	switch s.Kind {
 	case "CREATE_SCHEMA", "DROP_SCHEMA":
@@ -344,6 +354,10 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		t := &Table{Name: s.Name}
 		for i, c := range s.Columns {
+			if err := tableColumnTypeError(c.Type); err != nil {
+				d.mu.Unlock()
+				return Result{}, err
+			}
 			c.Table = s.Name
 			if c.AutoIncrement || c.PrimaryKey {
 				c.PrimaryKey = true
@@ -424,6 +438,13 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		t, err := d.table(s.Name)
 		if err != nil {
 			return Result{}, err
+		}
+		for _, a := range s.Actions {
+			if a.Op == "ADD" || a.Op == "ALTER_COL" {
+				if err := tableColumnTypeError(a.Column.Type); err != nil {
+					return Result{}, err
+				}
+			}
 		}
 		// Constraint metadata lives on DB, so update it before taking t.mu
 		// (the established lock order is d.mu -> t.mu).
