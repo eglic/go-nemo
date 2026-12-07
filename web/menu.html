@@ -1,0 +1,6 @@
+{{define "menu"}}<nav>
+<a href="{{.Prefix}}/" class="{{if eq .Active "home"}}active{{end}}">首页</a>
+<a href="{{.Prefix}}/query" class="{{if eq .Active "query"}}active{{end}}">查询</a>
+<a href="{{.Prefix}}/events" class="{{if eq .Active "events"}}active{{end}}">日志</a>
+<a href="{{.Prefix}}/folder" class="{{if eq .Active "folder"}}active{{end}}">文件</a>
+</nav>{{end}}

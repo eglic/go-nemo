@@ -1,0 +1,12 @@
+{{define "head"}}<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - nss-nemo</title>
+<link rel="stylesheet" href="{{.Prefix}}/assets/app.css">
+</head>
+<body>
+<header><strong>nss-nemo</strong><span class="meta">{{.DBPath}}</span></header>
+{{template "menu" .}}
+<main>{{end}}

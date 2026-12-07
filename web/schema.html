@@ -1,0 +1,15 @@
+{{define "schema"}}{{template "head" .}}
+<h1>模式 {{.Schema.Name}} {{if .Schema.External}}<span class="tag ext">SQLite 只读</span>{{end}}</h1>
+<p class="muted">路径：{{.DBPath}}</p>
+<div class="panel">
+<h2>表</h2>
+{{if .Schema.Tables}}<table>
+<tr><th>表</th><th>列数</th><th>类型</th></tr>
+{{range .Schema.Tables}}<tr>
+<td><a href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}">{{.Name}}</a></td>
+<td>{{len .Columns}}</td>
+<td>{{if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag">本地</span>{{end}}</td>
+</tr>{{end}}
+</table>{{else}}<p class="muted">没有表。</p>{{end}}
+</div>
+{{template "foot" .}}{{end}}

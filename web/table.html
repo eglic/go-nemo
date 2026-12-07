@@ -1,0 +1,18 @@
+{{define "table"}}{{template "head" .}}
+<h1>{{.Table.Name}} {{if .Table.External}}<span class="tag ext">SQLite 只读</span>{{end}}</h1>
+<div class="panel">
+<h2>字段</h2>
+<table><tr><th>名称</th><th>类型</th><th>NULL</th><th>主键</th></tr>
+{{range .Table.Columns}}<tr><td>{{.Name}}</td><td>{{.Type}}</td><td>{{if .Nullable}}是{{else}}否{{end}}</td><td>{{if .PrimaryKey}}是{{else}}否{{end}}</td></tr>{{end}}
+</table>
+</div>
+<div class="panel">
+<div class="row"><h2 style="margin:0">数据</h2><span class="muted">第 {{.Table.Offset}} 行起，共 {{.Table.Total}} 行</span></div>
+<table>
+<tr>{{range .Table.Columns}}<th>{{.Name}}</th>{{end}}</tr>
+{{range .Table.Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}
+</table>
+{{if .Table.HasPrev}}<a class="row" href="{{.Prefix}}/db/{{.Schema.Name}}/{{.Table.Name}}?offset={{.Table.Prev}}">上一页</a>{{end}}
+{{if .Table.HasNext}}<a class="row" href="{{.Prefix}}/db/{{.Schema.Name}}/{{.Table.Name}}?offset={{.Table.Next}}">下一页</a>{{end}}
+</div>
+{{template "foot" .}}{{end}}

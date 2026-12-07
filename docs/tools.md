@@ -131,7 +131,11 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 
 | 命令 | 状态 |
 | --- | --- |
-| `web` | 未实现，下一步 |
+| `web` | 可用；入口见 [Web 控制台](web.md) |
+
+### web
+
+`nss-nemo web <db>` 启动本地 Web 控制台，参数与页面见 [Web 控制台](web.md)。
 
 ## 开发进展
 
@@ -150,7 +154,7 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 | 外部 SQLite schema | 可用 | `*.db` 只读挂载，名称受限，不支持热插拔 |
 | `@@ERROR_LOG` / error.log | 可用 | 数据库级持久开关，只记失败 |
 | readline、多行编辑 | 未实现 | 后续接入纯 Go readline |
-| `web` | 未开始 | 按计划后置 |
+| `web` | 可用 | 页面、查询历史与只读控制 |
 | `Tx.InsertRows` | 待主线 | 用于多 batch 原子导入 |
 
 已知验证：`go test ./internal/cli`、`go test ./...` 通过；已冒烟验证 shell、dump SQL/CSV、SQL 回放、CSV 导入、事务回滚/提交、archive/extract、info 与 vacuum。

@@ -1,0 +1,5 @@
+{{define "error"}}{{template "head" .}}
+<h1>{{.Title}}</h1>
+<div class="error">{{.Message}}</div>
+<p><a href="{{.Prefix}}/">返回首页</a></p>
+{{template "foot" .}}{{end}}

@@ -1,0 +1,39 @@
+{{define "query"}}{{template "head" .}}
+<h1>查询</h1>
+<form method="post" action="{{.Prefix}}/query" class="panel">
+<div class="row" style="margin-bottom:8px">
+<label>模式
+<select name="schema">{{range .Schemas}}<option value="{{.Name}}" {{if eq .Name $.QuerySchema}}selected{{end}}>{{.Name}}</option>{{end}}</select>
+</label>
+<button type="submit">执行</button>
+<span class="muted small">只读模式：{{if .ReadOnly}}是{{else}}否{{end}}</span>
+</div>
+<textarea name="sql" placeholder="SELECT * FROM main.t LIMIT 20">{{.QuerySQL}}</textarea>
+</form>
+{{if .QueryError}}<div class="error">{{.QueryError}}</div>{{end}}
+{{if .Result}}<div class="panel">
+<h2>结果</h2>
+<table><tr>{{range .Result.Columns}}<th>{{.}}</th>{{end}}</tr>
+{{range .Result.Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}</table>
+<p class="muted small">{{.Result.Affected}} rows affected</p>
+</div>{{end}}
+<div class="panel">
+<h2>笔记本</h2>
+<table><tr><th>ID</th><th>时间</th><th>模式</th><th>N</th><th>SQL</th><th>操作</th></tr>
+{{range .History}}<tr>
+<td>{{.ID}}</td><td class="small">{{.TM}}</td><td>{{.Schema}}</td><td>{{.N}}</td>
+<td class="small"><a href="{{$.Prefix}}/query?sql={{.QueryEscape}}">{{.ShortSQL}}</a></td>
+<td class="row">
+<form method="post" action="{{$.Prefix}}/api/history/pin" class="row">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="top" value="{{if .Top}}0{{else}}1{{end}}">
+<button class="secondary small" type="submit">{{if .Top}}取消置顶{{else}}置顶{{end}}</button>
+</form>
+{{if not .Top}}<form method="post" action="{{$.Prefix}}/api/history/delete" onsubmit="return confirm('删除该记录？')">
+<input type="hidden" name="id" value="{{.ID}}"><button class="secondary small" type="submit">删除</button>
+</form>{{end}}
+</td>
+</tr>{{end}}
+</table>
+</div>
+{{template "foot" .}}{{end}}

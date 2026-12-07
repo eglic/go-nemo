@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+
+	"git.ziima.cn/eglic/nss-nemo/engine"
+	"git.ziima.cn/eglic/nss-nemo/internal/web"
+)
+
+func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("web", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bind := fs.String("bind", "127.0.0.1", "listen address")
+	port := fs.Int("port", 8888, "listen port")
+	readonly := fs.Bool("readonly", false, "open the database read-only")
+	prefix := fs.String("prefix", "", "URL prefix, for example /nss")
+	dev := fs.String("dev", "", "serve templates/assets from this web directory")
+	if err := parseFlags(fs, args); err != nil {
+		return exitUsage
+	}
+	dbArg := fs.Arg(0)
+	if dbArg == "" {
+		fmt.Fprintln(stderr, "web: database argument is required")
+		return exitUsage
+	}
+	dir, err := resolvePath(dbArg)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	db, err := engine.OpenWithOptions(dir, engine.OpenOptions{ReadOnly: *readonly})
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	defer db.Close()
+
+	if *bind != "127.0.0.1" && *bind != "::1" && *bind != "localhost" && !*readonly {
+		fmt.Fprintln(stderr, "WARNING: web is listening on a non-loopback address without authentication")
+	}
+
+	srv, err := web.New(web.Config{
+		DB: db, Dir: dir, Bind: *bind, Port: *port,
+		Prefix: *prefix, ReadOnly: *readonly, Dev: *dev,
+	})
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	fmt.Fprintf(stdout, "web: %s\n", srv.URL())
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	if err := srv.Serve(ctx); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	return exitOK
+}

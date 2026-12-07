@@ -1,0 +1,7 @@
+{{define "folder"}}{{template "head" .}}
+<h1>数据库目录</h1>
+<p class="muted">{{.DBPath}}</p>
+<div class="panel"><table><tr><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th></tr>
+{{range .Folder}}<tr><td>{{.Name}}</td><td>{{if .Dir}}目录{{else}}{{.Ext}}{{end}}</td><td>{{.Size}}</td><td>{{.ModTime}}</td></tr>{{end}}
+</table></div>
+{{template "foot" .}}{{end}}

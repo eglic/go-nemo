@@ -54,9 +54,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "vacuum":
 		return runVacuum(ctx, args[1:], stdout, stderr)
 	case "web":
-		// TODO(cli): web is the next phase.
-		fmt.Fprintf(stderr, "%s: not implemented yet\n", args[0])
-		return exitNotImpl
+		return runWeb(ctx, args[1:], stdout, stderr)
 	default:
 		return runShell(ctx, args, stdin, stdout, stderr)
 	}
@@ -75,7 +73,7 @@ func usage(w io.Writer) {
   nss-nemo archive <db> [-o out.nmz]
   nss-nemo extract file.nmz -o <dir> [--force]
   nss-nemo vacuum <db>                 compact table pages and state
-  nss-nemo web <db>                    (not implemented)
+  nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix /nss] [--dev ./web]
 `)
 }
 

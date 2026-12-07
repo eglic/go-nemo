@@ -1,0 +1,20 @@
+{{define "index"}}{{template "head" .}}
+<h1>数据库概览</h1>
+<div class="grid">
+<div class="stat"><span class="muted">引擎</span><b>{{.Version}}</b></div>
+<div class="stat"><span class="muted">content version</span><b>{{.ContentVersion}}</b></div>
+<div class="stat"><span class="muted">模式</span><b>{{len .Schemas}}</b></div>
+<div class="stat"><span class="muted">表</span><b>{{.TableCount}}</b></div>
+</div>
+<div class="panel">
+<h2>模式</h2>
+<table>
+<tr><th>名称</th><th>类型</th><th>表数量</th></tr>
+{{range .Schemas}}<tr>
+<td><a href="{{$.Prefix}}/db/{{.Name}}">{{.Name}}</a></td>
+<td>{{if .External}}<span class="tag ext">SQLite 只读</span>{{else}}<span class="tag">本地</span>{{end}}</td>
+<td>{{len .Tables}}</td>
+</tr>{{end}}
+</table>
+</div>
+{{template "foot" .}}{{end}}
