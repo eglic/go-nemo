@@ -11,7 +11,7 @@
 <table>
 <tr><th>名称</th><th>类型</th><th>表数量</th></tr>
 {{range .Schemas}}<tr>
-<td><a href="{{$.Prefix}}/db/{{.Name}}">{{.Name}}</a></td>
+<td><a href="{{$.Prefix}}/db/{{.Name}}"><i class="fa-solid {{if .External}}fa-file-code{{else}}fa-database{{end}}"></i> {{.Name}}</a></td>
 <td>{{if .External}}<span class="tag ext">SQLite 只读</span>{{else}}<span class="tag">本地</span>{{end}}</td>
 <td>{{len .Tables}}</td>
 </tr>{{end}}

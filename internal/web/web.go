@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,8 +74,8 @@ type queryResult struct {
 }
 
 type folderView struct {
-	Name, Ext, Size, ModTime string
-	Dir                      bool
+	Name, Path, Ext, Size, ModTime, Icon string
+	Dir                                  bool
 }
 
 type pageData struct {
@@ -92,6 +93,7 @@ type pageData struct {
 	Events                                 []string
 	ErrorLogPath                           string
 	Folder                                 []folderView
+	FolderPath, ParentPath                 string
 	ReadOnly                               bool
 	Message                                string
 }
@@ -157,6 +159,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/query", s.handleAPIQuery)
 	mux.HandleFunc("/api/history/pin", s.handleHistoryPin)
 	mux.HandleFunc("/api/history/delete", s.handleHistoryDelete)
+	mux.HandleFunc("/api/ping", s.handlePing)
 	mux.HandleFunc("/api/shutdown", s.handleShutdown)
 	assets, err := fs.Sub(s.webFS, "assets")
 	if err != nil {
@@ -383,27 +386,87 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFolder(w http.ResponseWriter, r *http.Request) {
-	entries, err := os.ReadDir(s.cfg.Dir)
+	rel, err := cleanFolderPath(r.URL.Query().Get("path"))
+	if err != nil {
+		s.renderError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	full := filepath.Join(s.cfg.Dir, filepath.FromSlash(rel))
+	if st, err := os.Stat(full); err != nil || !st.IsDir() {
+		s.renderError(w, r, http.StatusNotFound, "目录不存在")
+		return
+	}
+	entries, err := os.ReadDir(full)
 	if err != nil {
 		s.renderError(w, r, http.StatusInternalServerError, err.Error())
 		return
 	}
 	data := s.pageData("文件", "folder")
+	data.FolderPath = rel
+	if rel != "" {
+		parent := path.Dir(rel)
+		if parent == "." {
+			parent = ""
+		}
+		data.ParentPath = parent
+	}
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		item := folderView{Name: e.Name(), Dir: e.IsDir(), ModTime: info.ModTime().Format("2006-01-02 15:04")}
-		if !e.IsDir() {
-			item.Ext = filepath.Ext(e.Name())
-			item.Size = humanSize(info.Size())
-		} else {
+		entryPath := e.Name()
+		if rel != "" {
+			entryPath = rel + "/" + e.Name()
+		}
+		item := folderView{Name: e.Name(), Path: entryPath, Dir: e.IsDir(), ModTime: info.ModTime().Format("2006-01-02 15:04")}
+		if e.IsDir() {
+			item.Icon = "fa-folder"
 			item.Size = "-"
+		} else {
+			item.Ext = filepath.Ext(e.Name())
+			item.Icon = fileIcon(e.Name())
+			item.Size = humanSize(info.Size())
 		}
 		data.Folder = append(data.Folder, item)
 	}
 	s.render(w, r, "folder", data)
+}
+
+func cleanFolderPath(raw string) (string, error) {
+	raw = strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if raw == "" || raw == "." || raw == "/" {
+		return "", nil
+	}
+	for _, part := range strings.Split(strings.Trim(raw, "/"), "/") {
+		if part == ".." {
+			return "", errors.New("非法目录路径")
+		}
+	}
+	rel := strings.TrimPrefix(path.Clean("/"+raw), "/")
+	if rel == "." {
+		return "", nil
+	}
+	return rel, nil
+}
+
+func fileIcon(name string) string {
+	switch {
+	case name == "data.nm", name == "master.nm":
+		return "fa-hard-drive"
+	case name == "lock":
+		return "fa-lock"
+	case name == "error.log":
+		return "fa-triangle-exclamation"
+	case name == "history.xml":
+		return "fa-clock-rotate-left"
+	case strings.HasSuffix(name, ".db"):
+		return "fa-database"
+	case strings.HasSuffix(name, ".wal"):
+		return "fa-file-lines"
+	default:
+		return "fa-file"
+	}
 }
 
 func (s *Server) handleAPIQuery(w http.ResponseWriter, r *http.Request) {
@@ -460,6 +523,14 @@ func (s *Server) handleHistoryDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, s.cfg.Prefix+"/query", http.StatusSeeOther)
+}
+
+func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET required"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "time": time.Now().Format(time.RFC3339)})
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {

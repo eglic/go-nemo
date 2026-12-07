@@ -1,7 +1,15 @@
 {{define "folder"}}{{template "head" .}}
-<h1>数据库目录</h1>
+<h1><i class="fa-solid fa-folder-tree"></i> 数据库目录</h1>
 <p class="muted">{{.DBPath}}</p>
+<div class="panel folder-crumbs">
+<a href="{{.Prefix}}/folder"><i class="fa-solid fa-database"></i> 根目录</a>
+{{if .FolderPath}} <span class="muted">/</span> <span>{{.FolderPath}}</span>{{end}}
+{{if .FolderPath}}<a class="up-link" href="{{.Prefix}}/folder{{if .ParentPath}}?path={{.ParentPath}}{{end}}"><i class="fa-solid fa-arrow-up"></i> 上一级</a>{{end}}
+</div>
 <div class="panel"><table><tr><th>名称</th><th>类型</th><th>大小</th><th>修改时间</th></tr>
-{{range .Folder}}<tr><td>{{.Name}}</td><td>{{if .Dir}}目录{{else}}{{.Ext}}{{end}}</td><td>{{.Size}}</td><td>{{.ModTime}}</td></tr>{{end}}
+{{range .Folder}}<tr>
+<td>{{if .Dir}}<i class="fa-solid fa-folder"></i> <a href="{{$.Prefix}}/folder?path={{.Path}}">{{.Name}}/</a>{{else}}<i class="fa-solid {{.Icon}}"></i> {{.Name}}{{end}}</td>
+<td>{{if .Dir}}目录{{else}}{{.Ext}}{{end}}</td><td>{{.Size}}</td><td>{{.ModTime}}</td>
+</tr>{{end}}
 </table></div>
 {{template "foot" .}}{{end}}

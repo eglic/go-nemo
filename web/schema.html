@@ -6,7 +6,7 @@
 {{if .Schema.Tables}}<table>
 <tr><th>表</th><th>列数</th><th>类型</th></tr>
 {{range .Schema.Tables}}<tr>
-<td><a href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}">{{.Name}}</a></td>
+<td><a href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table"></i> {{.Name}}</a></td>
 <td>{{len .Columns}}</td>
 <td>{{if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag">本地</span>{{end}}</td>
 </tr>{{end}}

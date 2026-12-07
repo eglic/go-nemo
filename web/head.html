@@ -3,11 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}} - nss-nemo</title>
+<title>{{.Title}} - Nemo</title>
 <link rel="icon" type="image/png" href="{{.Prefix}}/assets/img/favicon.png">
+<link rel="stylesheet" href="{{.Prefix}}/assets/awesome.min.css">
 <link rel="stylesheet" href="{{.Prefix}}/assets/app.css">
+<script src="{{.Prefix}}/assets/app.js" defer></script>
 </head>
-<body>
-<header><strong>nss-nemo</strong><span class="meta">{{.DBPath}}</span></header>
+<body data-prefix="{{.Prefix}}">
+<header class="topbar">
+<div class="brand">
+<img src="{{.Prefix}}/assets/img/favicon.png" alt="" class="brand-icon">
+<span class="brand-name">Nemo</span>
+<span class="db-path" title="{{.DBPath}}">{{.DBPath}}</span>
+</div>
+<form method="post" action="{{.Prefix}}/api/shutdown" id="close-form">
+<button type="submit" class="close-btn" title="关闭服务"><i class="fa-solid fa-xmark"></i> 关闭</button>
+</form>
+</header>
 {{template "menu" .}}
+<div id="server-offline" class="offline" hidden>
+<div class="offline-card">
+<i class="fa-solid fa-plug-circle-xmark"></i>
+<h2>服务器已下线</h2>
+<p>nss-nemo web 已停止响应，请重新启动服务。</p>
+</div>
+</div>
 <main>{{end}}

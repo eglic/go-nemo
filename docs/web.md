@@ -27,9 +27,11 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI、Web
 | `/db/<schema>/<table>` | 表页：字段、数据分页 |
 | `/query` | 查询页：SQL、结果表格、笔记本 |
 | `/events` | error.log 最近 20/50/100/200 条 |
-| `/folder` | 数据库目录文件列表 |
+| `/folder` | 数据库目录文件列表；`?path=wal` 可进入子目录 |
 
 默认 schema 为 `main`。外部 SQLite 文件 `region.db` 对应 `/db/region`，表 URL 为 `/db/region/region_a`。
+
+页面顶部左侧显示图标、`Nemo` 和当前数据库路径，右侧 `关闭` 按钮会 POST `/api/shutdown`。前端每 5 秒请求 `/api/ping`；请求中断时覆盖显示“服务器已下线”。
 
 ## 查询历史
 
@@ -52,6 +54,7 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI、Web
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| `GET` | `/api/ping` | 前端每 5 秒探活，失败显示“服务器已下线” |
 | `POST` | `/api/query` | JSON `{"sql":"...","schema":"main"}`，返回列、行、affected |
 | `POST` | `/api/history/pin` | 表单 `id`、`top=1/0` |
 | `POST` | `/api/history/delete` | 表单 `id`，仅非置顶 |
@@ -61,6 +64,6 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI、Web
 
 ## 目录与只读
 
-Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。`/folder` 只列数据库目录，不接受路径参数。
+Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。`/folder` 只允许浏览数据库目录及其子目录，`..` 和目录外路径会被拒绝。模式列表、文件列表使用 Font Awesome 图标；Font Awesome 资源从 nss-ui 复制，许可证随资源放在 `web/assets/font/awesome/LICENSE.txt`。
 
 默认使用 `go:embed` 打进二进制的 `web/`，部署时不需要额外目录。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。当前没有复制 nss-ui 的 GPL 资源，使用项目自带的轻量 CSS。

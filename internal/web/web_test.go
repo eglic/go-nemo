@@ -41,7 +41,7 @@ func TestPagesAndAPIQuery(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
 	h := srv.routes()
-	for _, path := range []string{"/", "/db/main", "/db/main/t", "/query", "/events", "/folder"} {
+	for _, path := range []string{"/", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -128,6 +128,24 @@ func TestPrefixNormalization(t *testing.T) {
 	p, err := normalizePrefix("nss/")
 	if err != nil || p != "/nss" {
 		t.Fatalf("prefix = %q, %v", p, err)
+	}
+}
+
+func TestPingAndFolderTraversal(t *testing.T) {
+	srv, done := testServer(t)
+	defer done()
+	h := srv.routes()
+	req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("ping = %d: %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/folder?path=..", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("folder traversal = %d, want 400", rec.Code)
 	}
 }
 
