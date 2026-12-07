@@ -72,13 +72,13 @@ flowchart LR
 
 ### 恢复与检查点
 
-`Open` 校验 `data.nm` 头与页，执行 WAL 的 analysis/redo/undo，再加载 state。state 包含表、行 ID、约束、索引根；version-log 根与 content version 在数据库 header。
+`Open` 校验 `data.nm` 头与页，执行 WAL 的 analysis/redo/undo，再加载 state。state 包含表、约束、索引根；逻辑 RowID 写在记录头，Open 扫描表页重建 `RecordID`/`RowID`。version-log 根与 content version 在数据库 header。
 
 `Checkpoint` 刷新数据与 WAL，写 `CheckpointBegin/CheckpointEnd` 与 `master.nm`，更新 `DatabaseHeader.CheckpointLSN`，再截断安全 WAL 段。
 
 ## 数据与存储
 
-`data.nm` 页 0 是 128 字节 `DatabaseHeader`，页大小 8192 字节。表页是 slotted page；记录由记录头、null bitmap、定长区与变长 offset 数组组成。表数据由 state 中的 `RecordID`/`RowID` 定位。
+`data.nm` 页 0 是 128 字节 `DatabaseHeader`，页大小 8192 字节。表页是 slotted page；记录由记录头、null bitmap、定长区与变长 offset 数组组成。表数据由表页 slot 定位，记录头保存逻辑 RowID；state 只保存根页与 schema。
 
 数据库目录只有 `data.nm`、`wal/` 和 checkpoint 后的 `master.nm`。约束、逻辑行 ID、B+ 树根、version-log 根和 content version 都在 `data.nm` 内；不再生成 JSON sidecar。
 
@@ -88,7 +88,7 @@ WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存
 
 | 风险 | 现状 | 取舍 |
 | --- | --- | --- |
-| state 写放大 | 每次提交按行序列化 RecordID/RowID | 大表提交仍有 O(N) 元数据成本，下一步做增量 state |
+| Open 成本 | 从表页扫描重建 RecordID/RowID | 大库启动是 O(rows)，后续做增量句柄加载/校验 |
 | checkpoint/Close | 仍重写表页与 state | 和 VACUUM/压缩一起做增量维护 |
 | UPDATE/DELETE | 无索引时扫描全表定位目标 | 写只改目标 slot，但读放大仍是 O(N) |
 | 索引表 | B+ 树每次提交重建 | 先保证根与 WAL 一致，后续做增量索引 |

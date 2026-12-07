@@ -28,7 +28,7 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 
 ## 已验证
 
-- `data.nm` 重开后恢复表、行 ID、主键/UNIQUE/DEFAULT、CHECK/FK、索引根和 content version。
+- `data.nm` 重开后从记录头恢复行 ID，并恢复主键/UNIQUE/DEFAULT、CHECK/FK、索引根和 content version。
 - WAL 回放、checkpoint、崩溃恢复和 free page 复用有测试。
 - 数据库目录关闭后不产生 JSON sidecar。
 - 并发读写与 `-race` 通过现有测试。
