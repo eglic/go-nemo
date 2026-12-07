@@ -58,6 +58,10 @@ SELECT user_setting.$.user_id FROM user_setting;
 
 当前基础能力：原始 `$` JSONB 文档、原型标量字段、顶层默认值、顶层/嵌套 `$.field` 路径、数组下标路径 `$.items[1].sku`、`ALTER JSON TABLE ... MODIFY PROTOTYPE ADD`、原型元数据持久化。对象数组会生成隐藏子表 `<table>__<field>`，保存 `__parent`、`__ordinal` 和子字段；INSERT/UPDATE 会重新同步该父行的子表行，完整路径 JOIN 仍待实现。
 
+### 条件语句
+
+nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内的过程式 `IF`。目前只有 `CASE` 表达式和 DDL 的 `IF [NOT] EXISTS` 子句。
+
 ### ENUM 类型
 
 ENUM 是全局类型，普通表可以直接使用：
@@ -115,13 +119,14 @@ SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
 列级约束说明：
 
 - 列级 `PRIMARY KEY`/`UNIQUE` 走单列唯一索引；表级复合 `PRIMARY KEY`/`UNIQUE` 通过全行校验实现 CHECK 语义，不建复合 B+ 树索引。
+- 列级 `CHECK` 会执行；表级 `CHECK` 目前只解析、不执行。
 - `UNIQUE` 的 NULL 语义按当前实现处理：含 NULL 的复合键不参与冲突。
 - `VARCHAR(n)`/`CHAR(n)` 的 `n` 会持久化并在 INSERT/UPDATE 时按字符数校验。
 - 当前 state 版本为 v6；旧库按重建处理。
 - 列注释可内联 `COMMENT '...'`，表/列也支持 `COMMENT ON` 和 `ALTER TABLE ... COMMENT='...'`。
 - `NOT NULL` 可解析，但当前 INSERT/UPDATE 不强制执行。
 - `CHECK`、`REFERENCES` 可出现在列定义中，但解析后不建立约束；表级 `PRIMARY KEY`、`UNIQUE`、`FOREIGN KEY`、`CHECK` 不支持，可能直接解析失败。
-- `DEFAULT` 只接受字面量；表达式默认值会被忽略。
+- `DEFAULT` 支持字面量；`DEFAULT nextval('seq')` 会映射为自增列，插入省略或 NULL 时取下一个序列值。其它表达式默认值仍忽略。
 - `ALTER TABLE ... ALTER COLUMN ... TYPE` 可解析，但当前不改变列类型。
 - `VARCHAR(64)` 校验长度；`NUMERIC(10,2)` 的精度修饰符仍未作为约束执行，NUMERIC 使用 scaled int64。
 

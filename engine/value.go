@@ -800,6 +800,9 @@ func equalValues(a, b Value) bool {
 		}
 		return numericFloat(a) == numericFloat(b)
 	}
+	if isTextKind(a.Kind) && isTextKind(b.Kind) {
+		return a.S == b.S
+	}
 	if a.Kind != b.Kind {
 		return false
 	}
@@ -821,6 +824,14 @@ func equalValues(a, b Value) bool {
 	default:
 		return a.String() == b.String()
 	}
+}
+
+func isTextKind(t Type) bool {
+	switch t {
+	case TypeChar, TypeVarChar, TypeText, TypeJSON, TypeJSONB:
+		return true
+	}
+	return false
 }
 
 func isNumericKind(t Type) bool {

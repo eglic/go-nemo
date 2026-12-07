@@ -1566,7 +1566,12 @@ func (p *xparser) parseColumnDef() (Column, error) {
 			if err != nil {
 				return col, err
 			}
-			if lit, ok := e.(*litExpr); ok {
+			if fn, ok := e.(*funcExpr); ok && strings.EqualFold(fn.Name, "nextval") && len(fn.Args) == 1 {
+				if lit, ok := fn.Args[0].(*litExpr); ok && lit.V.Kind == TypeText {
+					col.AutoIncrement = true
+					col.SequenceName = strings.TrimPrefix(strings.ToLower(lit.V.S), "main.")
+				}
+			} else if lit, ok := e.(*litExpr); ok {
 				col.Default = lit.V
 				col.HasDefault = true
 			}

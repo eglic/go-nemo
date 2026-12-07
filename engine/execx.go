@@ -555,7 +555,11 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			}
 			if c.AutoIncrement {
 				t.AutoColIdx = uint64(i)
-				c.SequenceName = s.Name + "_" + c.Name + "_seq"
+				if c.SequenceName == "" {
+					c.SequenceName = s.Name + "_" + c.Name + "_seq"
+				} else {
+					c.SequenceName = strings.TrimPrefix(strings.ToLower(c.SequenceName), "main.")
+				}
 				t.AutoSeqName = c.SequenceName
 				if _, ok := d.sequences[c.SequenceName]; !ok {
 					d.sequences[c.SequenceName] = &Sequence{Name: c.SequenceName,
@@ -1023,12 +1027,18 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 	// UNIQUE columns into one composite key would miss conflicts where only
 	// one of them matches.
 	constraintGroups := [][]int{}
-	for _, name := range s.ConflictCols {
-		for j, c := range cols {
-			if strings.EqualFold(c.Name, name) {
-				constraintGroups = append(constraintGroups, []int{j})
-				break
+	if len(s.ConflictCols) > 0 {
+		group := make([]int, 0, len(s.ConflictCols))
+		for _, name := range s.ConflictCols {
+			for j, c := range cols {
+				if strings.EqualFold(c.Name, name) {
+					group = append(group, j)
+					break
+				}
 			}
+		}
+		if len(group) == len(s.ConflictCols) {
+			constraintGroups = append(constraintGroups, group)
 		}
 	}
 	if len(constraintGroups) == 0 {
