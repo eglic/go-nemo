@@ -60,6 +60,7 @@ go test -race ./engine ./driver
 | --- | --- | --- |
 | [架构](docs/architecture.md) | 分层、存储、事务与 WAL 设计 | 开发者 |
 | [SQL 参考](docs/sql.md) | 类型、语句、表达式、窗口与限制 | 使用与迁移 |
+| [CLI 工具](docs/tools.md) | 命令、导入导出与开发进展 | 使用者与维护者 |
 | [函数参考](docs/functions.md) | 聚合、窗口、标量函数与边界 | 使用与迁移 |
 | [兼容性](docs/compatibility.md) | 格式版本、API 边界与升级规则 | 迁移与集成 |
 | [性能](docs/performance.md) | 本机读写基线与测量方法 | 评估者 |
