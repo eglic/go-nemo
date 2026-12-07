@@ -154,48 +154,6 @@ func (s *rowVersionStore) visibleIDs(ts uint64) []uint64 {
 	return ids
 }
 
-// visibleRows returns every logical row visible at ts, sorted by row id.
-// It includes rows that have since been deleted from the shared table, which
-// a snapshot taken before the delete must still observe.
-func (s *rowVersionStore) visibleRows(ts uint64) []struct {
-	ID  uint64
-	Row Row
-} {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	ids := make([]uint64, 0, len(s.chains))
-	for id := range s.chains {
-		ids = append(ids, id)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	out := make([]struct {
-		ID  uint64
-		Row Row
-	}, 0, len(ids))
-	for _, id := range ids {
-		chain := s.chains[id]
-		for i := len(chain) - 1; i >= 0; i-- {
-			v := chain[i]
-			if v.begin > ts {
-				continue
-			}
-			if v.end != 0 && v.end <= ts {
-				break
-			}
-			row, ok := s.resolveRow(v, id)
-			if !ok {
-				break
-			}
-			out = append(out, struct {
-				ID  uint64
-				Row Row
-			}{ID: id, Row: row})
-			break
-		}
-	}
-	return out
-}
-
 // latest returns the current (uncommitted-snapshot-independent) value.
 func (s *rowVersionStore) latest(id uint64) (Row, bool) {
 	s.mu.RLock()
@@ -396,32 +354,6 @@ func lazySnapshotView(shared *Table, ts uint64) *Table {
 	}
 	shared.mu.RUnlock()
 	return v
-}
-
-// snapshotTable materializes the rows of t visible at commit timestamp ts.
-// The returned table is detached from shared state; its index cache is built
-// on demand against exactly these rows.
-func snapshotTable(t *Table, ts uint64) *Table {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	// Initialize the store before copying the pointer: a freshly created
-	// table has no versions yet, and both the snapshot and its private views
-	// must share the same row-id allocator.
-	store := t.versionStore()
-	out := &Table{
-		Name:        t.Name,
-		Cols:        append([]Column(nil), t.Cols...),
-		RootPage:    t.RootPage,
-		AutoColIdx:  t.AutoColIdx,
-		AutoSeqName: t.AutoSeqName,
-		mvcc:        store,
-	}
-	for _, item := range store.visibleRows(ts) {
-		out.Rows = append(out.Rows, item.Row)
-		out.Flags = append(out.Flags, flagCommitted)
-		out.RowIDs = append(out.RowIDs, item.ID)
-	}
-	return out
 }
 
 // rowEqual compares two row values using SQL value equality.

@@ -1428,7 +1428,7 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	if ts >= atomic.LoadUint64(&d.publishTS) {
 		return shared, nil
 	}
-	return snapshotTable(shared, ts), nil
+	return lazySnapshotView(shared, ts), nil
 }
 
 // fromRows materializes the FROM clause once and returns, alongside the row
