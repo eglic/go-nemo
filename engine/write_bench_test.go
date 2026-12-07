@@ -49,3 +49,43 @@ func BenchmarkAutocommitInsert(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkAutocommitUpdate isolates the update path: a table with `rows`
+// rows, one autocommit UPDATE by id per measured iteration.
+func BenchmarkAutocommitUpdate(b *testing.B) {
+	for _, rows := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprintf("rows=%d", rows), func(b *testing.B) {
+			db, err := Open(b.TempDir())
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer func() {
+				b.StopTimer()
+				_ = db.Close()
+			}()
+			ctx := context.Background()
+			if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+				b.Fatal(err)
+			}
+			tx, err := db.Begin()
+			if err != nil {
+				b.Fatal(err)
+			}
+			for i := 0; i < rows; i++ {
+				if _, err := tx.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(i), "seed"}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := db.Exec(ctx, "UPDATE w SET v = 'probe' WHERE id = ?", []any{int64(rows / 2)}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

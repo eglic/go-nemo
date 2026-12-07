@@ -306,6 +306,10 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 			fast[name] = true
 			continue
 		}
+		if d.canFastMutateLocked(name, ds) {
+			fast[name] = true
+			continue
+		}
 		overrides[name] = applyDeltasToTable(shared, ds)
 	}
 	if implicit {
@@ -322,7 +326,13 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	old := d.walTxn
 	d.walTxn = txID
 	for name := range fast {
-		overlay, appendErr := d.fastAppendLocked(d.tables[name], deltas[name])
+		var overlay *Table
+		var appendErr error
+		if d.canFastAppendLocked(name, deltas[name]) {
+			overlay, appendErr = d.fastAppendLocked(d.tables[name], deltas[name])
+		} else {
+			overlay, appendErr = d.fastMutateLocked(d.tables[name], deltas[name])
+		}
 		if appendErr != nil {
 			d.walTxn = old
 			d.abortTxnLocked(txID)

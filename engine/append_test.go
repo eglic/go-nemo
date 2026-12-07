@@ -110,3 +110,59 @@ func TestSparseInsertFallsBackForInsertSelect(t *testing.T) {
 		t.Fatalf("count after INSERT SELECT = %q", got)
 	}
 }
+
+// TestSparseUpdateDelete exercises autocommit UPDATE and DELETE through the
+// sparse view and the incremental page mutation path, then reopens.
+func TestSparseUpdateDelete(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		if _, err := tx.Exec(ctx, "INSERT INTO w VALUES (?, ?)", []any{int64(i), "seed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE w SET v = 'updated-value-that-is-longer' WHERE id = 50", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM w WHERE id = 51", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE w SET v = 'bulk' WHERE id < 10", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	re, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re.Close()
+	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM w"); got != "199" {
+		t.Fatalf("count after update/delete = %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT v FROM w WHERE id = 50"); got != "updated-value-that-is-longer" {
+		t.Fatalf("updated row = %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT COUNT(*) FROM w WHERE id = 51"); got != "0" {
+		t.Fatalf("deleted row still visible: %q", got)
+	}
+	if got := p0Scalar(t, re, "SELECT v FROM w WHERE id = 9"); got != "bulk" {
+		t.Fatalf("bulk update = %q", got)
+	}
+}

@@ -2,6 +2,8 @@
 
 package engine
 
+import "fmt"
+
 // Incremental append path. It is the first half of the write-path work: an
 // insert-only commit appends rows to the existing table page chain instead of
 // rebuilding every page. Updates, deletes, indexed tables and checkpoints keep
@@ -203,4 +205,239 @@ func (d *DB) sparseInsertView(tx *Tx, shared *Table) *Table {
 	shared.mu.RUnlock()
 	tx.views[shared.Name] = v
 	return v
+}
+
+// canSparseMutate is the update/delete analogue of canSparseInsert. It keeps
+// tables with indexes or column constraints on the full snapshot path, where
+// unique validation and constraint diagnostics already have all rows.
+func (d *DB) canSparseMutate(name string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, idx := range d.indexes {
+		if idx.Table == name {
+			return false
+		}
+	}
+	if len(d.constraints[name]) > 0 {
+		return false
+	}
+	t := d.tables[name]
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, c := range t.Cols {
+		if c.PrimaryKey || c.Unique {
+			return false
+		}
+	}
+	return true
+}
+
+// sparseMutableView copies row handles and flags, but not row values. Reads
+// fall back to base.rowAt through the bounded row window.
+func (d *DB) sparseMutableView(tx *Tx, shared *Table) *Table {
+	shared.mu.RLock()
+	v := &Table{
+		Name:        shared.Name,
+		Cols:        append([]Column(nil), shared.Cols...),
+		Rows:        make([]Row, len(shared.Flags)),
+		Flags:       append([]uint8(nil), shared.Flags...),
+		RecordIDs:   append([]RecordID(nil), shared.RecordIDs...),
+		RowIDs:      append([]uint64(nil), shared.RowIDs...),
+		base:        shared,
+		mvcc:        shared.mvcc,
+		RootPage:    shared.RootPage,
+		AutoColIdx:  shared.AutoColIdx,
+		AutoSeqName: shared.AutoSeqName,
+		dirty:       make(map[uint64]bool),
+	}
+	shared.mu.RUnlock()
+	tx.views[shared.Name] = v
+	return v
+}
+
+// canFastMutateLocked extends the incremental path to update/delete deltas on
+// tables without indexes. Indexed tables still rebuild their B+ tree from the
+// full table, so they stay on the full path until index maintenance is delta
+// aware.
+func (d *DB) canFastMutateLocked(name string, ds []rowDelta) bool {
+	if len(ds) == 0 {
+		return false
+	}
+	for _, delta := range ds {
+		switch delta.op {
+		case 'i', 'u', 'd':
+		default:
+			return false
+		}
+	}
+	for _, idx := range d.indexes {
+		if idx.Table == name {
+			return false
+		}
+	}
+	return true
+}
+
+// fastMutateLocked applies insert/update/delete deltas to the existing page
+// chain in place. Existing record slots are never compacted or renumbered, so
+// snapshots that still reference old RecordIDs remain valid.
+func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	layout := newTupleLayout(columnTypes(shared.Cols))
+	chain, err := d.loadTableChainLocked(shared.RootPage)
+	if err != nil {
+		return nil, err
+	}
+	recordIDs := append([]RecordID(nil), shared.RecordIDs...)
+	flags := append([]uint8(nil), shared.Flags...)
+	rowIDs := append([]uint64(nil), shared.RowIDs...)
+	indexByID := make(map[uint64]int, len(rowIDs))
+	for i, id := range rowIDs {
+		if id != 0 {
+			indexByID[id] = i
+		}
+	}
+	modified := make(map[uint64]Page)
+	last := Page(nil)
+	if len(chain) > 0 {
+		last = chain[len(chain)-1]
+	}
+
+	appendRow := func(row Row) (RecordID, error) {
+		normalized := make([]Value, len(row))
+		for i, v := range row {
+			cv, err := v.CastTo(shared.Cols[i].Type)
+			if err != nil {
+				return RecordID{}, err
+			}
+			normalized[i] = cv
+		}
+		b, err := serializeRecord(normalized, layout)
+		if err != nil {
+			return RecordID{}, err
+		}
+		for _, p := range chain {
+			id, err := asTablePage(p).insert(b)
+			if err == nil {
+				modified[p.header().PageID] = p
+				return id, nil
+			}
+		}
+		id, p, err := d.pf.allocatePage()
+		if err != nil {
+			return RecordID{}, err
+		}
+		tp := asTablePage(p)
+		h := p.header()
+		h.PageType = PageTable
+		p.setHeader(h)
+		tp.init()
+		if last != nil {
+			asTablePage(last).setNext(id)
+			modified[last.header().PageID] = last
+			tp.setPrev(last.header().PageID)
+		}
+		rid, err := tp.insert(b)
+		if err != nil {
+			return RecordID{}, err
+		}
+		chain = append(chain, p)
+		last = p
+		modified[id] = p
+		return rid, nil
+	}
+	eraseRow := func(id RecordID) error {
+		var p Page
+		for _, candidate := range chain {
+			if candidate.header().PageID == id.Page {
+				p = candidate
+				break
+			}
+		}
+		if p == nil {
+			var err error
+			p, err = d.pf.readPage(id.Page)
+			if err != nil {
+				return err
+			}
+		}
+		if err := asTablePage(p).erase(id); err != nil {
+			return err
+		}
+		modified[id.Page] = p
+		return nil
+	}
+
+	for _, delta := range ds {
+		switch delta.op {
+		case 'i':
+			rid, err := appendRow(delta.row)
+			if err != nil {
+				return nil, err
+			}
+			recordIDs = append(recordIDs, rid)
+			flags = append(flags, flagCommitted)
+			rowIDs = append(rowIDs, delta.rowID)
+			indexByID[delta.rowID] = len(rowIDs) - 1
+		case 'u':
+			idx, ok := indexByID[delta.rowID]
+			if !ok {
+				return nil, fmt.Errorf("update row %d not found in table", delta.rowID)
+			}
+			rid, err := appendRow(delta.row)
+			if err != nil {
+				return nil, err
+			}
+			if err := eraseRow(recordIDs[idx]); err != nil {
+				return nil, err
+			}
+			recordIDs[idx] = rid
+			flags[idx] = flagCommitted
+		case 'd':
+			idx, ok := indexByID[delta.rowID]
+			if !ok {
+				return nil, fmt.Errorf("delete row %d not found in table", delta.rowID)
+			}
+			if err := eraseRow(recordIDs[idx]); err != nil {
+				return nil, err
+			}
+			recordIDs = append(recordIDs[:idx], recordIDs[idx+1:]...)
+			flags = append(flags[:idx], flags[idx+1:]...)
+			rowIDs = append(rowIDs[:idx], rowIDs[idx+1:]...)
+			indexByID = make(map[uint64]int, len(rowIDs))
+			for i, id := range rowIDs {
+				if id != 0 {
+					indexByID[id] = i
+				}
+			}
+		}
+	}
+	for id, p := range modified {
+		h := p.header()
+		h.PayloadSize = uint32(pageSize - pageHeaderSize)
+		p.setHeader(h)
+		if err := d.pf.writePageDirty(id, p); err != nil {
+			return nil, err
+		}
+	}
+	root := shared.RootPage
+	if len(chain) > 0 {
+		root = chain[0].header().PageID
+	}
+	return &Table{
+		Name:        shared.Name,
+		Cols:        append([]Column(nil), shared.Cols...),
+		Rows:        make([]Row, len(flags)),
+		Flags:       flags,
+		RowIDs:      rowIDs,
+		RecordIDs:   recordIDs,
+		mvcc:        shared.mvcc,
+		RootPage:    root,
+		AutoColIdx:  shared.AutoColIdx,
+		AutoSeqName: shared.AutoSeqName,
+	}, nil
 }

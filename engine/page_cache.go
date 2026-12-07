@@ -64,6 +64,21 @@ func (c *pageCache) get(id uint64) (Page, bool) {
 	return page, true
 }
 
+// borrow returns the cached page without copying. Callers must treat it as
+// immutable; it is used by read-only decoders such as rowAt.
+func (c *pageCache) borrow(id uint64) (Page, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.entries[id]
+	if !ok {
+		c.stats.Misses++
+		return nil, false
+	}
+	c.stats.Hits++
+	c.lru.MoveToFront(el)
+	return el.Value.(*cacheEntry).page, true
+}
+
 // peek is the before-image path: it must see exactly what is on disk. The
 // cache is write-through and always holds the sealed image, so a hit is safe.
 func (c *pageCache) peek(id uint64) (Page, bool) {

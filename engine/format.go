@@ -306,6 +306,16 @@ func openPagedFile(path string) (*PagedFile, error) {
 	return pf, nil
 }
 
+// readPageReadOnly returns a page that callers must not mutate. It avoids the
+// defensive 8KB copy that readPage makes for every cache hit, which matters
+// when rowAt decodes many rows from the same table page.
+func (pf *PagedFile) readPageReadOnly(id uint64) (Page, error) {
+	if p, ok := pf.cache.borrow(id); ok {
+		return p, nil
+	}
+	return pf.readPage(id)
+}
+
 func (pf *PagedFile) readPage(id uint64) (Page, error) {
 	// Page 0 has its own checksum domain (128-byte DatabaseHeader), so it is
 	// intentionally kept out of the cache.

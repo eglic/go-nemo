@@ -18,7 +18,7 @@ func (d *DB) loadRowAt(t *Table, i int) (Row, error) {
 	if !rid.valid() {
 		return nil, fmt.Errorf("row %d has no disk handle", i)
 	}
-	p, err := d.pf.readPage(rid.Page)
+	p, err := d.pf.readPageReadOnly(rid.Page)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +42,9 @@ func (t *Table) rowAt(i int) (Row, error) {
 	}
 	if i < len(t.Rows) && t.Rows[i] != nil {
 		return t.Rows[i], nil
+	}
+	if t.base != nil {
+		return t.base.rowAt(i)
 	}
 	if t.db == nil {
 		return nil, fmt.Errorf("row %d is not resident and table has no disk handle", i)

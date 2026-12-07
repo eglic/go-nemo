@@ -940,9 +940,23 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
-	t, err := d.writableTable(s.Table, &tx)
-	if err != nil {
-		return Result{}, err
+	var t *Table
+	var err error
+	if tx == nil && d.canSparseMutate(s.Table) {
+		shared, terr := d.table(s.Table)
+		if terr != nil {
+			return Result{}, terr
+		}
+		id := d.allocTxID()
+		ts := loadCommitTS(d)
+		d.active.add(id, ts)
+		tx = newTx(d, id, true, ts)
+		t = d.sparseMutableView(tx, shared)
+	} else {
+		t, err = d.writableTable(s.Table, &tx)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	prepared, err := d.prepareConstraints(s.Table)
@@ -956,7 +970,12 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 		if !isRowVisible(t.Flags, i) {
 			continue
 		}
-		next := cloneRow(t.Rows[i])
+		row, err := t.rowAt(i)
+		if err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
+		}
+		next := cloneRow(row)
 		c := &rowCtx{values: next, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		if s.Where != nil {
 			v, err := evalX(s.Where, c, env)
@@ -1060,16 +1079,35 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
-	t, err := d.writableTable(s.Table, &tx)
-	if err != nil {
-		return Result{}, err
+	var t *Table
+	var err error
+	if tx == nil && d.canSparseMutate(s.Table) {
+		shared, terr := d.table(s.Table)
+		if terr != nil {
+			return Result{}, terr
+		}
+		id := d.allocTxID()
+		ts := loadCommitTS(d)
+		d.active.add(id, ts)
+		tx = newTx(d, id, true, ts)
+		t = d.sparseMutableView(tx, shared)
+	} else {
+		t, err = d.writableTable(s.Table, &tx)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	deleted := 0
 	t.mu.Lock()
-	for i, row := range t.Rows {
+	for i := range t.Flags {
 		if !isRowVisible(t.Flags, i) {
 			continue
+		}
+		row, err := t.rowAt(i)
+		if err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
 		}
 		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{s.Table: 0}}
 		if s.Where != nil {
