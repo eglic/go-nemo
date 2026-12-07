@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 // Compatibility helper for C++ <-> Go checks.
 //
 // Usage:

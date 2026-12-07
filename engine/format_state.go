@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // NST1 / NCAT1 payload codecs mirroring nemo::api::state_storage and

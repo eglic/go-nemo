@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 // Package main exposes nss-nemo through a small C ABI so CPython can drive it
 // via ctypes. The ABI deliberately uses JSON for the variable-width boundary;
 // all durable state stays inside the Go engine.

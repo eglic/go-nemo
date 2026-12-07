@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // DB is the paged, binary-compatible embedded engine. Its on-disk layout

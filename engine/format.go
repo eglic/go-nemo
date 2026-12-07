@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // Binary-format primitives mirroring nemo::storage.

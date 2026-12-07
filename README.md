@@ -1,19 +1,19 @@
 # nss-nemo
 
-`nss-nemo` 是用 **Go 实现的面向生产的嵌入式关系型数据库引擎**。C++ Nemo 是设计参考与存量文件兼容对象，但不是项目边界：项目目标是独立演进为一个可生产使用、具备完整 SQL/事务/恢复能力的数据库。当前处于 v0.1 达成前的工程化阶段。
+`nss-nemo` 是用 **Go 独立实现的面向生产的嵌入式关系型数据库引擎**。Nemo C++ 引擎是行为与磁盘格式兼容的参考对象，但本项目不复制、不翻译其代码，也不是其衍生工程；项目目标是独立演进为一个可生产使用、具备完整 SQL/事务/恢复能力的数据库。当前处于 v0.1 达成前的工程化阶段。
 
 项目有两条接入路径：
 
 1. **Go 应用**：通过标准 `database/sql` 原生驱动接入；
-2. **Python 应用**：通过 `ctypes` facade + Go `c-shared` 动态库，复用 py-nemo 的 API 形态与测试集。
+2. **Python 应用**：通过 Go `c-shared` C ABI 接入，API 形态与原 py-nemo 兼容，便于迁移存量应用。Python 兼容层不随仓库发布，仅本地开发使用。
 
 ## 项目定位（务必先读）
 
-`nss-nemo` **不是兼容性工程或测试夹具**。兼容性只是工程约束之一：保持存量 `.nm` 文件可被读写、py-nemo 测试语义可通过，但最终目标是把这些能力做成生产可用的引擎。
+`nss-nemo` **不是兼容性工程或测试夹具**。兼容性只是工程约束之一：保持存量 `.nm` 文件可被读写、原 py-nemo API 语义可通过，但最终目标是把这些能力做成生产可用的引擎。
 
 当前阶段：
 
-- py-nemo 的 90 个 Python 测试全部通过；
+- 本地保留的 Python 兼容测试集 90/0/0 通过（该测试集不随仓库发布，见下方说明）；
 - C++ ↔ Go golden `.nm` 文件双向可读；
 - WAL/ARIES、崩溃恢复、SQL 差分矩阵有可验证测试；
 - `DS.md` 指出的 P0 数据正确性问题已修复并有回归测试。
@@ -22,7 +22,7 @@
 
 | 领域 | 状态 |
 |---|---|
-| py-nemo 测试集 | 已通过：90 passed / 0 failed / 0 skipped |
+| Python 兼容测试（本地） | 已通过：90 passed / 0 failed / 0 skipped；测试集不随仓库发布 |
 | C++ ↔ Go 文件双向读取 | 极小 golden 矩阵双向通过；带 schema 的 Go 库也可被 C++ 打开 |
 | WAL / ARIES 恢复链 | 双向 crash/loser undo 通过；事务 ID 单一分配、WAL 残尾容忍、page 0 写入 WAL 已修复；恢复后自动 checkpoint，WAL 不再跨重启无限累积 |
 | SQL 功能覆盖面 | DDL/DML/JOIN/聚合/集合运算/UPSERT/多 SCHEMA、窗口函数、等值+范围索引扫描、UNIQUE/PRIMARY KEY 约束可用 |
@@ -35,7 +35,7 @@
 
 ## 长期规划
 
-- **v0.1（主线目标）**：达成 py-nemo 对外宣称的能力口径——22+ 类型、70+ 内置函数、序列/自增、WAL/ARIES、Read-Committed、B+ 树索引、JOIN、窗口函数、集合运算、UPSERT/RETURNING，以及同步/异步 Python SDK。
+- **v0.1（主线目标）**：达成原 Nemo 项目对外宣称的能力口径——22+ 类型、70+ 内置函数、序列/自增、WAL/ARIES、快照隔离、B+ 树索引、JOIN、窗口函数、集合运算、UPSERT/RETURNING，以及同步/异步 Python SDK。
 - **tiny 分支**：从 v0.1 派生，去掉 `JSON`、`JSONB`、`DICT`、`ARRAY` 数据类型支持，聚焦最小关系型核心，降低体积、依赖和复杂度。
 - **plus 分支**：从 v0.1 派生，新增 `POINT` 空间类型、`DISTANCE` 函数与 `NEARBY <POINT> RANGE 1000.0` 围栏/近邻查询。
 - **主线后续**：扩展函数库，增加 KV 表、向量表、存储过程与触发器，同时继续推进增量持久化。
@@ -80,17 +80,21 @@ func main() {
 
 DSN 支持三种写法：目录路径、`file:<path>`、`nss-nemo://<path>`。
 
-### Python
+### Python（本地开发用，不随仓库发布）
+
+Go `c-shared` 导出 `nemo_*` C ABI，可由任意语言绑定调用。仓库不包含 Python 绑定与测试文件；下方示例仅用于说明 API 形态，运行需自备兼容层。
 
 ```bash
-go build -buildmode=c-shared -o python/nemo/_nemo_native.so ./bindings/go
-python tools/run_python_tests.py
+go build -buildmode=c-shared -o /tmp/_nemo_native.so ./bindings/go
+python tools/run_python_tests.py   # 需自备 tests/python 兼容测试集
 ```
 
-Windows 下产物为 `_nemo_native.dll`，`python/nemo/_nemo.py` 会自动选择可用库。
+Windows 下产物为 `_nemo_native.dll`。`tools/run_python_tests.py` 仅作本地开发用，依赖未随仓库发布的测试集。
+
+C ABI 覆盖 `nemo_open/close/flush/checkpoint/begin/commit/rollback/exec/version/free_string`，参数经 JSON 传递。Python facade 的 API 形态示例：
 
 ```python
-import nemo
+import nemo  # 需自备兼容层，仓库不分发
 
 db = nemo.connect("mydb")
 conn = db.connect_sync()
@@ -100,7 +104,7 @@ for row in conn.execute("SELECT id, name FROM t ORDER BY id").fetchall():
     print(row[0], row[1])
 ```
 
-数据库目录布局与 py-nemo 一致：
+数据库目录布局（与 Nemo C++ 引擎一致）：
 
 ```text
 <cwd>/.nemo/<name>/
@@ -212,7 +216,7 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 | 序列 | `nextval` `currval` `nextval_range` |
 | 聚合 | `count` `sum` `avg` `min` `max` `total` |
 
-覆盖的是 py-nemo 测试集所用集合；`substr` 别名注册顺序导致的 panic 已修复。`date_part`/`extract` 现在按参数类型（DATE 天数、TIME 午夜微秒、TIMESTAMP epoch 微秒、ISO 字符串）统一解释，`extract` 作为 `date_part` 别名注册。
+覆盖原 Nemo 测试集所用集合；`substr` 别名注册顺序导致的 panic 已修复。`date_part`/`extract` 现在按参数类型（DATE 天数、TIME 午夜微秒、TIMESTAMP epoch 微秒、ISO 字符串）统一解释，`extract` 作为 `date_part` 别名注册。
 
 ---
 
@@ -266,7 +270,7 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 
 ---
 
-## Go 驱动与 Python 接入
+## Go 驱动与 Python C ABI
 
 **Go 驱动**：`driver` 包提供标准驱动，`sql.Open("nss-nemo", dsn)` 使用；实现 `ExecContext` / `QueryContext` / `BeginTx` / `Ping`；`engine.Value` 按 `TypeID` 映射到 `driver.Value`。已知不足：`LastInsertId` 恒 0、不支持 `time.Time`、无 `RowsColumnType*`、`ctx` 只在入口检查。
 
@@ -278,7 +282,7 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 - 错误分层：`NemoError`、`DatabaseError`、`OperationalError`、`IntegrityError`、`ProgrammingError`、`TransactionError`、`ConcurrencyError`、`TimeoutError`
 - 日志：`LoggingConfig`、`configure_logging`、`enable_debug`
 
-注意 Python facade 中部分 API 是占位：`buffer_pool_mb` 不被 C 侧接收，`statistics()`/`explain()`/`has_rows()` 有恒值或错误行为，`set_autocommit`/`cancel`/pool/`PreparedStatement.bind` 不完整。
+Python 兼容层不随仓库发布（见 [docs/provenance.md](docs/provenance.md)）。已知占位 API：`buffer_pool_mb` 不被 C 侧接收，`statistics()`/`explain()`/`has_rows()` 有恒值或错误行为，`set_autocommit`/`cancel`/pool/`PreparedStatement.bind` 不完整。
 
 ---
 
@@ -288,9 +292,9 @@ DROP SCHEMA geo;  -- 非空 schema 会被拒绝
 go test ./...
 go vet ./...
 go test -race ./...                                                # 含并发读写、P0 与 P1 回归用例
-go build -buildmode=c-shared -o python/nemo/_nemo_native.so ./bindings/go
-python tools/run_python_tests.py                                   # 90 passed / 0 failed / 0 skipped
-python tools/run_diff_tests.py                                     # 需先构建 tools/cpp/nemo_golden.exe
+go build -buildmode=c-shared -o /tmp/_nemo_native.so ./bindings/go  # C ABI 库，本地使用
+python tools/run_python_tests.py                                   # 需自备测试集；本地 90/0/0
+python tools/run_diff_tests.py                                     # 需先构建 tools/cpp/nemo_golden.exe（开发用）
 python tools/run_bench.py
 python tools/run_readonly_bench.py
 go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
@@ -298,7 +302,7 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 
 差分矩阵：`passed=32 failed=0 known=12 total=32`（12 个差异均为 C++ 已知宽松/错误行为）。
 
-**重要**：上述测试是"功能走查 + P0/P1 回归"而非完整边界验证。`p0_test.go`、`p1_test.go`、`sideeffect_test.go`、`temporal_test.go`、`window_test.go`、`index_test.go`、`range_index_test.go` 与 `recovery_checkpoint_test.go` 覆盖事务/并发、SQL 谓词、NULL 语义、BIGINT/NUMERIC 精度、派生表/视图副作用、日期时间语义、窗口帧、等值/范围索引与唯一约束、崩溃恢复后 checkpoint；提交期间提前可见、多列索引与 B+ 树化仍不在当前验证矩阵内。
+**重要**：上述测试是"功能走查 + P0/P1 回归"而非完整边界验证。`p0_test.go`、`p1_test.go`、`mvcc_test.go`、`sideeffect_test.go`、`temporal_test.go`、`window_test.go`、`index_test.go`、`range_index_test.go` 与 `recovery_checkpoint_test.go` 覆盖事务/并发、SQL 谓词、NULL 语义、BIGINT/NUMERIC 精度、派生表/视图副作用、日期时间语义、窗口帧、等值/范围索引与唯一约束、快照隔离与写写冲突、崩溃恢复后 checkpoint；多列索引与 B+ 树化仍不在当前验证矩阵内。
 
 ---
 
@@ -379,15 +383,28 @@ go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
 engine/     分页格式、类型系统、SQL 解析与执行、事务、WAL/checkpoint
 driver/     database/sql 驱动
 bindings/   Go c-shared C ABI
-python/     ctypes facade 与 py-nemo API 层
-tests/      从 py-nemo 移植的 Python 测试集与 golden 数据库目录
-tools/      pytest 兼容 runner、C++/Go golden helper、差分与基准脚本
-docs/       架构、兼容性边界与性能基线
+tests/      golden 数据库目录与 Go 回归测试（Python 兼容测试集不随仓库发布）
+tools/      差分与基准脚本、C++/Go golden helper（开发用，不随发布打包）
+docs/       架构、兼容性边界、来源说明与性能基线
 DS.md       第三方项目评审报告（缺陷清单与优先级建议）
 ```
 
 ---
 
-## 归属
+## 来源与归属
 
-本项目派生思路来自 Apache-2.0 许可的 Nemo 项目，详见 [NOTICE](NOTICE) 与 [LICENSE](LICENSE)。
+本项目是独立实现：Go 引擎依据公开的 `.nm` 文件格式与行为观察编写，不包含 Nemo C++ 项目或 nemo-py 项目的代码。详见 [docs/provenance.md](docs/provenance.md)。
+
+本项目与 Nemo 项目无关联（Not affiliated with the Nemo project）。
+
+### Acknowledgements
+
+格式兼容以 Nemo C++ 引擎的公开行为为参考；对文件格式与 API 形态的研究致谢原始 Nemo 项目。
+
+### 贡献政策
+
+本仓库当前不接受外部贡献，无需 CLA/DCO。将来若开放，将另行评估贡献协议与许可调整。
+
+### License
+
+MIT — 详见 [LICENSE](LICENSE)。

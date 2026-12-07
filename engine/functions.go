@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // Builtin SQL functions. The names follow nemo::execution::FunctionRegistry.

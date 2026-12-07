@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // WAL format and ARIES-style recovery, mirroring nemo::wal.

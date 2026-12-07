@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // Extended SQL parser. It follows the C++ engine's binder/planner naming but

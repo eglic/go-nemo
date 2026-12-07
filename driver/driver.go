@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 // Package nssnemo provides a database/sql driver for the nss-nemo engine.
 package nssnemo
 

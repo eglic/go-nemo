@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // Extended execution layer. It evaluates the AST produced by sqlx.go against

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // TypeSerializer mirrors nemo::types::TypeSerializer byte for byte.

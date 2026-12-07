@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // Row-level MVCC. Versions live in memory only: the on-disk record header

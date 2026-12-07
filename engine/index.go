@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package engine
 
 // Runtime index support. Index metadata is persisted in NST1/NCAT1; the
