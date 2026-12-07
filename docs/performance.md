@@ -1,69 +1,82 @@
 # nss-nemo 性能基线
 
-读者是评估性能、容量与优化方向的开发者。
+读者是评估读写延迟、内存放大与下一步优化方向的开发者。本文只记录当前自有格式的基准，不再与 C++ Nemo 比较。
 
-## 问题
-
-本机环境下，nss-nemo 与 C++ Nemo 在写入、checkpoint 与 10,000 行只读查询上的差距有多大；行级多版本并发控制（MVCC）上线后，旧版“Go 查询快 8 倍”的结论是否仍成立；SIMD 是否值得引入。
-
-## 指标口径
+## 口径
 
 | 指标 | 口径 |
 | --- | --- |
-| `insert_ms` | 100 行逐语句 INSERT 的总耗时，包含提交与页写 |
-| `checkpoint_ms` | 显式 CHECKPOINT 的耗时 |
-| `aggregate_ms` | `SELECT COUNT(*), SUM(value) FROM bench` 的耗时 |
-| `scan_ms` | `SELECT id, name FROM bench ORDER BY id` 的耗时 |
-| 重复次数 | 每个引擎重复 3 次，取中位数 |
+| `Scan10k` | 10,000 行表执行 `SELECT id, name FROM bench ORDER BY id` |
+| `Aggregate10k` | 同一数据集执行 `SELECT COUNT(*), SUM(value) FROM bench` |
+| `AutocommitInsert` | 表已有 N 行时，单条 autocommit `INSERT` 的耗时与分配 |
+| `AutocommitUpdate` | 表已有 N 行时，单条按 id 的 autocommit `UPDATE` |
+| 计时 | `go test -bench`，关闭、checkpoint 不计入写操作 |
+| 分配 | benchmark 的 `B/op` 与 `allocs/op`，反映写路径的临时分配 |
 
-## 数据来源
+## 环境
 
-本机运行（2026-12-07）：Windows amd64，Go1.27.4，g++ tdm64 10.3.0，C++ Nemo 以 MinGW Makefiles 构建的 Release 静态库。C++ 与 Go 通过 `tools/cpp`、`tools/go` 下的 helper 驱动同一个数据集。
+Windows amd64，Go1.27.4，CPU 为 Intel Core Ultra 5 125H，本地 SSD。数字只用于同机前后对比，不作为跨机器或生产容量承诺。
 
-## 方法与样本
-
-工作负载 A 为 100 行逐语句 INSERT，随后 CHECKPOINT、聚合与扫描。工作负载 B 为 10,000 行只读数据集，由 Go helper 在单个事务中多值 INSERT 生成，两个引擎打开同一个 `data.nm` 执行相同的聚合与扫描。
-
-复现命令：
+## 复现
 
 ```bash
-python tools/run_bench.py
-python tools/run_readonly_bench.py
 go test ./engine -run '^$' -bench 'Benchmark(Scan|Aggregate)10k' -benchtime=1s
+go test ./engine -run '^$' -bench 'BenchmarkAutocommit(Insert|Update)' -benchtime=1x
 ```
 
-## 结果
+写基准在 `engine/write_bench_test.go`，读基准在 `engine/scan_bench_test.go`。写基准的数据集在计时前用显式事务写入，`Close` 在停止计时后执行。
 
-工作负载 A，单位毫秒：
+## 读结果
 
-| 阶段 | C++ | Go | Go/C++ |
-| --- | ---: | ---: | ---: |
-| INSERT | 15384.600 | 1117.243 | 0.07 |
-| CHECKPOINT | 302.380 | 15.863 | 0.05 |
-| 聚合 | 0.145 | 低于计时精度 | 不适用 |
-| 扫描 | 0.060 | 低于计时精度 | 不适用 |
+| 基准 | 当前 |
+| --- | ---: |
+| Scan10k | 8.57 ms/op |
+| Aggregate10k | 11.31 ms/op |
 
-工作负载 B，单位毫秒：
+读路径使用有界行窗口和 page cache；`rowAt` 借用缓存页的只读镜像，避免每读一行复制 8KB。当前数字比改为粗粒度行存储后的第一版明显下降，但仍受行解码和结果物化影响。
 
-| 阶段 | C++ | Go | Go/C++ |
-| --- | ---: | ---: | ---: |
-| 聚合 | 8.719 | 8.685 | 1.00 |
-| 扫描 | 3.961 | 4.836 | 1.22 |
+## 写结果
 
-数据集生成约 1047ms，checkpoint 约 805ms，不计入查询时间。Go 进程内微基准 `BenchmarkScan10k` 为 5.52ms/op，`BenchmarkAggregate10k` 为 8.33ms/op。
+单行 autocommit INSERT：
 
-## 结论与局限
+| 表行数 | 耗时 | 分配 |
+| --- | ---: | ---: |
+| 100 | 12.8 ms | 0.53 MB |
+| 1,000 | 15.6 ms | 1.09 MB |
+| 10,000 | 58.4 ms | 6.83 MB |
 
-写入与 checkpoint 的差距仍由提交策略主导：C++ helper 逐行提交与刷新，Go 侧延迟到语句结束提交。该差距不能解释为通用执行引擎快慢。
+单行 autocommit UPDATE：
 
-只读查询不再保持旧版“Go 聚合快约 8 倍”的结论。当前 10,000 行聚合基本持平，扫描略慢；与旧数据的差异和行级 MVCC 的快照物化、行复制路径一致，具体热点需再用 pprof 确认。下一步优化目标是快照物化与查询期内存分配，不是 SIMD。
+| 表行数 | 耗时 | 分配 |
+| --- | ---: | ---: |
+| 100 | 13.6 ms | 0.61 MB |
+| 1,000 | 15.2 ms | 1.84 MB |
+| 10,000 | 24.9 ms | 13.36 MB |
 
-SIMD 仍不启用。当前聚合没有足够大的纯数值向量热点，引入 `GOEXPERIMENT=simd` 会增加构建门槛；如果后续 profile 显示明确的数值热点，再单独评估专用内核。
+改造前，10,000 行表的单行 INSERT 为约 1.19 s、1.06 GB 分配。当前插入路径不再整表重写页链，也不在无索引/无约束的 autocommit 场景复制整表行。
 
-局限：单机单次会话，C++ 与 Go helper 的提交路径不同，100 行查询已到计时精度下限，结果不作为跨机器或生产容量承诺。
+## 解释
+
+INSERT 的剩余成本主要来自固定提交开销、WAL/fsync、header/state 更新和按行序列化 `RecordID`/`RowID`；它在 100 到 1,000 行之间基本平坦，到 10,000 行时因 state 元数据增长而上升。
+
+UPDATE 仍要扫描全表定位目标行；在没有索引时这是 O(N) 的读放大。写只修改目标记录槽，不再重写整表。分配主要来自逐行 `rowAt` 解码，而不是整表 COW。
+
+checkpoint、`Close` 和 VACUUM 仍会重写表页与 state；它们的耗时没有包含在上表的单条写入指标里。
+
+## 局限
+
+- 只覆盖 10,000 行级别，没有百万行或并发压测。
+- 只覆盖单进程、本地文件系统；没有网络盘或低 fsync 环境。
+- UPDATE/DELETE 的索引快路径尚未实现；带索引表仍走完整页重写。
+- 显式事务首次写入仍使用完整快照；只有 autocommit 的常见 DML 走 sparse view。
+- state payload 仍按行写 `RecordID`/`RowID`，大表提交的元数据成本还没有摊平。
+
+## 下一步
+
+优先做增量 state 编码，降低大表每次提交的元数据写放大；其次是索引表的增量维护和显式事务的惰性视图。之后再用 100k/1M 行和并发读写重建容量曲线，而不是继续用 10k 单点数字判断产品能力。
 
 ## 变更日志
 
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
-| 2026-12-07 | 1.0 | 重写性能文档：更新 MVCC 后的本机数据，撤回旧版 8 倍结论 |
+| 2026-12-07 | 2.0 | 重写为自有格式基准；加入写路径与分配数据，移除 C++ 对比 |
