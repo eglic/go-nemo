@@ -69,9 +69,9 @@ SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
 | --- | --- |
 | `CREATE SCHEMA` | `CREATE SCHEMA [IF NOT EXISTS] name` |
 | `DROP SCHEMA` | `DROP SCHEMA [IF EXISTS] name`；非空 schema 拒绝 |
-| `CREATE TABLE` | 列定义、列级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY` |
+| `CREATE TABLE` | 列定义、列级/表级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY`、`COMMENT` |
 | `DROP TABLE` | `DROP TABLE [IF EXISTS] name` |
-| `ALTER TABLE` | `ADD [COLUMN]`、`DROP [COLUMN]`、`RENAME COLUMN`、`RENAME TO` |
+| `ALTER TABLE` | `ADD [COLUMN]`、`DROP [COLUMN]`、`RENAME COLUMN`、`RENAME TO`、`COMMENT='...'` |
 | `CREATE INDEX` | `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table(col)`；单列 |
 | `DROP INDEX` | `DROP INDEX [IF EXISTS] name` |
 | `CREATE VIEW` | `CREATE [OR REPLACE] VIEW name AS <select>`；视图 SQL 以 token 拼接，字符串字面量可能丢失 |
@@ -80,11 +80,16 @@ SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
 | `DROP SEQUENCE` | `DROP SEQUENCE [IF EXISTS] name` |
 | `TRUNCATE` | `TRUNCATE [TABLE] name`；存在活跃事务时拒绝 |
 | `ANALYZE` | 接受可选表名，实际执行刷新 |
+| `CHECKPOINT` | 落盘 state/header/master 并截断旧 WAL 段 |
+| `COMMENT ON TABLE/COLUMN` | 持久化表/列注释 |
 | `VACUUM` | 接受，实际执行刷新 |
 
 列级约束说明：
 
-- `PRIMARY KEY` 与 `UNIQUE` 通过隐藏唯一索引检查；`UNIQUE` 的 NULL 语义按当前实现处理。
+- 列级 `PRIMARY KEY`/`UNIQUE` 走单列唯一索引；表级复合 `PRIMARY KEY`/`UNIQUE` 通过全行校验实现 CHECK 语义，不建复合 B+ 树索引。
+- `UNIQUE` 的 NULL 语义按当前实现处理：含 NULL 的复合键不参与冲突。
+- `VARCHAR(n)`/`CHAR(n)` 的 `n` 会持久化并在 INSERT/UPDATE 时按字符数校验。
+- 列注释可内联 `COMMENT '...'`，表/列也支持 `COMMENT ON` 和 `ALTER TABLE ... COMMENT='...'`。
 - `NOT NULL` 可解析，但当前 INSERT/UPDATE 不强制执行。
 - `CHECK`、`REFERENCES` 可出现在列定义中，但解析后不建立约束；表级 `PRIMARY KEY`、`UNIQUE`、`FOREIGN KEY`、`CHECK` 不支持，可能直接解析失败。
 - `DEFAULT` 只接受字面量；表达式默认值会被忽略。

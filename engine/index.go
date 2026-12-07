@@ -427,9 +427,26 @@ func (d *DB) uniqueColumnIndexes(t *Table) []int {
 
 // validateUnique checks uniqueness after UPDATE. Rows that were not touched
 // cannot introduce a new conflict unless paired with a touched row.
+func (d *DB) compositeUniqueGroups(name string) [][]string {
+	d.mu.RLock()
+	shared := d.tables[name]
+	var groups [][]string
+	if shared != nil {
+		if len(shared.PrimaryKey) > 0 {
+			groups = append(groups, append([]string(nil), shared.PrimaryKey...))
+		}
+		for _, g := range shared.UniqueGroups {
+			groups = append(groups, append([]string(nil), g...))
+		}
+	}
+	d.mu.RUnlock()
+	return groups
+}
+
 func (d *DB) validateUnique(t *Table, changed map[int]bool) error {
 	columns := d.uniqueColumnIndexes(t)
-	if len(columns) == 0 {
+	groups := d.compositeUniqueGroups(t.Name)
+	if len(columns) == 0 && len(groups) == 0 {
 		return nil
 	}
 	t.mu.RLock()
@@ -454,5 +471,53 @@ func (d *DB) validateUnique(t *Table, changed map[int]bool) error {
 			}
 		}
 	}
+	for _, names := range groups {
+		idx := make([]int, 0, len(names))
+		for _, name := range names {
+			for j, c := range t.Cols {
+				if strings.EqualFold(c.Name, name) {
+					idx = append(idx, j)
+					break
+				}
+			}
+		}
+		if len(idx) != len(names) {
+			continue
+		}
+		seen := map[string]int{}
+		for i := range t.Rows {
+			if !isRowVisible(t.Flags, i) {
+				continue
+			}
+			row, err := t.rowAt(i)
+			if err != nil {
+				continue
+			}
+			key, ok := compositeKey(row, idx)
+			if !ok {
+				continue
+			}
+			if prev, exists := seen[key]; exists {
+				if changed[i] || changed[prev] {
+					return wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s(%s)", t.Name, strings.Join(names, ", "))
+				}
+			} else {
+				seen[key] = i
+			}
+		}
+	}
+
 	return nil
+}
+
+func compositeKey(row Row, cols []int) (string, bool) {
+	var b strings.Builder
+	for _, ci := range cols {
+		if ci >= len(row) || row[ci].IsNull() {
+			return "", false
+		}
+		b.WriteString(indexValueKey(row[ci]))
+		b.WriteByte(0x1f)
+	}
+	return b.String(), true
 }

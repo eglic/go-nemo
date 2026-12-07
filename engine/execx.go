@@ -205,6 +205,8 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 		return Result{}, nil
 	case "ANALYZE":
 		return Result{}, d.Flush()
+	case "COMMENT":
+		return Result{}, d.setComment(s.Name, s.Value)
 	case "SET_VAR":
 		switch s.Name {
 		case "error_log":
@@ -230,6 +232,8 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 		default:
 			return Result{}, fmt.Errorf("system variable @@%s is not writable", s.Name)
 		}
+	case "CHECKPOINT":
+		return Result{}, d.Checkpoint()
 	case "VACUUM":
 		// persistPages repacks every table from the front and releases trailing
 		// empty pages into the free chain. Checkpoint also truncates the WAL,
@@ -269,6 +273,58 @@ func ensureTableBareNameLocked(d *DB, name, except string) error {
 		}
 	}
 	return nil
+}
+
+func (d *DB) setComment(target, value string) error {
+	kind, name, ok := strings.Cut(target, ":")
+	if !ok {
+		return wrapError(ErrorInvalid, ErrInvalid, "invalid COMMENT target")
+	}
+	d.mu.Lock()
+	var t *Table
+	if kind == "TABLE" {
+		t = d.tables[name]
+	} else {
+		i := strings.LastIndexByte(name, '.')
+		if i <= 0 {
+			return wrapError(ErrorInvalid, ErrInvalid, "COMMENT ON COLUMN expects table.column")
+		}
+		tableName := name[:i]
+		t = d.tables[tableName]
+		if t == nil && strings.HasPrefix(tableName, "main.") {
+			t = d.tables[strings.TrimPrefix(tableName, "main.")]
+		}
+		name = name[i+1:]
+	}
+	if t == nil {
+		d.mu.Unlock()
+		return wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", name)
+	}
+	if t.External {
+		d.mu.Unlock()
+		return wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", t.Name)
+	}
+	t.mu.Lock()
+	if kind == "TABLE" {
+		t.Comment = value
+	} else {
+		found := false
+		for i := range t.Cols {
+			if strings.EqualFold(t.Cols[i].Name, name) {
+				t.Cols[i].Comment = value
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.mu.Unlock()
+			d.mu.Unlock()
+			return wrapError(ErrorNotFound, ErrNotFound, "column %q does not exist", name)
+		}
+	}
+	t.mu.Unlock()
+	d.mu.Unlock()
+	return d.Flush()
 }
 
 func tableColumnTypeError(t Type) error {
@@ -352,7 +408,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			d.mu.Unlock()
 			return Result{}, err
 		}
-		t := &Table{Name: s.Name}
+		t := &Table{Name: s.Name, Comment: s.TableComment, UniqueGroups: s.TableUniques, PrimaryKey: s.TablePrimaryKey}
 		for i, c := range s.Columns {
 			if err := tableColumnTypeError(c.Type); err != nil {
 				d.mu.Unlock()
@@ -377,6 +433,26 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			if err := d.setConstraint(s.Name, c); err != nil {
 				d.mu.Unlock()
 				return Result{}, err
+			}
+		}
+		for _, name := range append(append([]string(nil), t.PrimaryKey...), flattenGroups(t.UniqueGroups)...) {
+			found := false
+			for _, c := range t.Cols {
+				if strings.EqualFold(c.Name, name) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				d.mu.Unlock()
+				return Result{}, fmt.Errorf("constraint references unknown column %q", name)
+			}
+		}
+		for _, name := range t.PrimaryKey {
+			for i := range t.Cols {
+				if strings.EqualFold(t.Cols[i].Name, name) {
+					t.Cols[i].Nullable = false
+				}
 			}
 		}
 		d.tables[s.Name] = t
@@ -438,6 +514,18 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		t, err := d.table(s.Name)
 		if err != nil {
 			return Result{}, err
+		}
+		if s.HasTableComment {
+			d.mu.Lock()
+			if t.External {
+				d.mu.Unlock()
+				return Result{}, wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", s.Name)
+			}
+			t.mu.Lock()
+			t.Comment = s.TableComment
+			t.mu.Unlock()
+			d.mu.Unlock()
+			return Result{}, d.Flush()
 		}
 		for _, a := range s.Actions {
 			if a.Op == "ADD" || a.Op == "ALTER_COL" {
@@ -773,6 +861,9 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		if err := checkNotNull(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
+		if err := checkLengths(s.Table, cols, row); err != nil {
+			return d.insertAbort(tx, err)
+		}
 		if err := prepared.validate(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
@@ -804,6 +895,24 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		for i := range uniqueCols {
 			constraintGroups = append(constraintGroups, []int{i})
 		}
+		for _, names := range d.compositeUniqueGroups(s.Table) {
+			group := make([]int, 0, len(names))
+			for _, name := range names {
+				for j, c := range cols {
+					if strings.EqualFold(c.Name, name) {
+						group = append(group, j)
+						break
+					}
+				}
+			}
+			if len(group) == len(names) {
+				constraintGroups = append(constraintGroups, group)
+			}
+		}
+	}
+	candidateSeen := make([]map[string]int, len(constraintGroups))
+	for i := range candidateSeen {
+		candidateSeen[i] = map[string]int{}
 	}
 	updates := make(map[int]Row)
 	indices := make([]int, 0, len(candidates))
@@ -895,6 +1004,17 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 				return d.insertAbort(tx, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s.%s", s.Table, cols[conflictCol].Name))
 			}
 		}
+		for gi, group := range constraintGroups {
+			key, ok := compositeKey(row, group)
+			if !ok {
+				continue
+			}
+			if prev, exists := candidateSeen[gi][key]; exists {
+				t.mu.Unlock()
+				return d.insertAbort(tx, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed on rows %d and %d", prev+1, rowNum+1))
+			}
+			candidateSeen[gi][key] = rowNum
+		}
 	}
 
 	// Commit phase: nothing above can fail, so all rows land atomically.
@@ -942,6 +1062,21 @@ func firstConflictCol(m map[int]bool) int {
 
 // checkNotNull enforces column-level NOT NULL on a complete candidate row.
 // PRIMARY KEY and AUTOINCREMENT columns carry Nullable=false as well.
+func checkLengths(table string, cols []Column, row Row) error {
+	for i, c := range cols {
+		if c.Length <= 0 || i >= len(row) || row[i].IsNull() {
+			continue
+		}
+		if c.Type != TypeChar && c.Type != TypeVarChar {
+			continue
+		}
+		if len([]rune(row[i].S)) > c.Length {
+			return wrapError(ErrorConstraint, ErrConstraint, "value too long for %s.%s(%d)", table, c.Name, c.Length)
+		}
+	}
+	return nil
+}
+
 func checkNotNull(table string, cols []Column, row Row) error {
 	for i, c := range cols {
 		if c.Nullable || i >= len(row) || !row[i].IsNull() {
@@ -1344,6 +1479,9 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 			return ResultSet{}, err
 		}
 		return combineSet(left, right, s.SetOp, s.SetAll), nil
+	}
+	if rs, handled, err := d.tryExternalSelect(ctx, s, args, tx); handled {
+		return rs, err
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	rows, projectionCols, err := d.fromRows(s.From, args, tx)
@@ -2875,4 +3013,12 @@ func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (V
 		return FloatValue(sum), nil
 	}
 	return NullValue(), nil
+}
+
+func flattenGroups(groups [][]string) []string {
+	var out []string
+	for _, g := range groups {
+		out = append(out, g...)
+	}
+	return out
 }

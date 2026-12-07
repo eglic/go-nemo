@@ -192,6 +192,9 @@ func (d *DB) canSparseInsert(s *xinsert) bool {
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if len(t.UniqueGroups) > 0 || len(t.PrimaryKey) > 0 {
+		return false
+	}
 	for _, c := range t.Cols {
 		if c.PrimaryKey || c.Unique {
 			return false
@@ -236,6 +239,9 @@ func (d *DB) canSparseMutate(name string) bool {
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if len(t.UniqueGroups) > 0 || len(t.PrimaryKey) > 0 {
+		return false
+	}
 	for _, c := range t.Cols {
 		if c.PrimaryKey || c.Unique {
 			return false

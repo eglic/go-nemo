@@ -50,6 +50,9 @@ type Table struct {
 	// only explicitly changed rows may be published by this transaction.
 	dirty            map[uint64]bool
 	RootPage         uint64
+	Comment          string
+	UniqueGroups     [][]string
+	PrimaryKey       []string
 	AutoColIdx       uint64
 	AutoSeqName      string
 	indexCache       map[string]map[string][]int

@@ -60,6 +60,8 @@ type Column struct {
 	Check     string `json:"check,omitempty"`
 	RefTable  string `json:"ref_table,omitempty"`
 	RefColumn string `json:"ref_column,omitempty"`
+	Length    int    `json:"length,omitempty"`
+	Comment   string `json:"comment,omitempty"`
 }
 
 type tupleColumn struct {

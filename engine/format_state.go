@@ -26,7 +26,7 @@ var (
 )
 
 const (
-	stateFormatVersion = 5
+	stateFormatVersion = 6
 	catalogVersion     = 1
 )
 
@@ -351,11 +351,25 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 			} else {
 				w.u8(0)
 			}
+			w.u32(uint32(c.Length))
+			w.str(c.Comment)
 		}
 		w.u64(t.RootPage)
 		// Records carry their logical row id in the record header. Open scans
 		// the page chain to rebuild handles, so state stays O(schema), not O(rows).
 		w.u32(0)
+		w.str(t.Comment)
+		w.u32(uint32(len(t.UniqueGroups)))
+		for _, group := range t.UniqueGroups {
+			w.u32(uint32(len(group)))
+			for _, name := range group {
+				w.str(name)
+			}
+		}
+		w.u32(uint32(len(t.PrimaryKey)))
+		for _, name := range t.PrimaryKey {
+			w.str(name)
+		}
 		t.mu.RUnlock()
 	}
 
@@ -497,6 +511,12 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 					}
 				}
 			}
+			if version >= 6 {
+				col.Length = int(r.u32())
+				if col.Comment, err = r.str(); err != nil {
+					return nil, nil, nil, nil, nil, nil, err
+				}
+			}
 			t.Cols = append(t.Cols, col)
 		}
 		if version == 1 {
@@ -529,6 +549,34 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 			}
 			if version < 5 && (count == 0) != (t.RootPage == 0) {
 				return nil, nil, nil, nil, nil, nil, fmt.Errorf("inconsistent table page root")
+			}
+		}
+		if version >= 6 {
+			if t.Comment, err = r.str(); err != nil {
+				return nil, nil, nil, nil, nil, nil, err
+			}
+			ng := r.u32()
+			t.UniqueGroups = make([][]string, 0, ng)
+			for j := uint32(0); j < ng; j++ {
+				nc := r.u32()
+				group := make([]string, 0, nc)
+				for k := uint32(0); k < nc; k++ {
+					name, err := r.str()
+					if err != nil {
+						return nil, nil, nil, nil, nil, nil, err
+					}
+					group = append(group, name)
+				}
+				t.UniqueGroups = append(t.UniqueGroups, group)
+			}
+			np := r.u32()
+			t.PrimaryKey = make([]string, 0, np)
+			for j := uint32(0); j < np; j++ {
+				name, err := r.str()
+				if err != nil {
+					return nil, nil, nil, nil, nil, nil, err
+				}
+				t.PrimaryKey = append(t.PrimaryKey, name)
 			}
 		}
 		tables[t.Name] = t

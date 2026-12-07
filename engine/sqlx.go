@@ -176,18 +176,22 @@ type xdelete struct {
 }
 
 type xddl struct {
-	Kind        string // CREATE_TABLE, DROP_TABLE, ALTER_TABLE, CREATE_INDEX, ...
-	Name        string
-	NewName     string
-	IfNotExists bool
-	IfExists    bool
-	Columns     []Column
-	UniqueCols  []string
-	Unique      bool
-	Actions     []xalterAction
-	ViewSQL     string
-	Seq         *Sequence
-	Extra       string
+	Kind            string // CREATE_TABLE, DROP_TABLE, ALTER_TABLE, CREATE_INDEX, ...
+	Name            string
+	NewName         string
+	IfNotExists     bool
+	IfExists        bool
+	Columns         []Column
+	UniqueCols      []string
+	Unique          bool
+	TableComment    string
+	HasTableComment bool
+	TableUniques    [][]string
+	TablePrimaryKey []string
+	Actions         []xalterAction
+	ViewSQL         string
+	Seq             *Sequence
+	Extra           string
 }
 
 type xalterAction struct {
@@ -452,6 +456,55 @@ func parseX(sql string) (xstmt, error) {
 func (p *xparser) parseStatement() (xstmt, error) {
 	var st xstmt
 	var err error
+	if p.acceptKw("COMMENT") {
+		if err := p.expectKw("ON"); err != nil {
+			return nil, err
+		}
+		kind := ""
+		if p.acceptKw("TABLE") {
+			kind = "TABLE"
+		} else if p.acceptKw("COLUMN") {
+			kind = "COLUMN"
+		} else {
+			return nil, fmt.Errorf("COMMENT ON expects TABLE or COLUMN")
+		}
+		var name string
+		if kind == "COLUMN" {
+			first, err := p.ident()
+			if err != nil {
+				return nil, err
+			}
+			parts := []string{strings.ToLower(first)}
+			for p.acceptSym(".") {
+				part, err := p.ident()
+				if err != nil {
+					return nil, err
+				}
+				parts = append(parts, strings.ToLower(part))
+			}
+			if len(parts) < 2 {
+				return nil, fmt.Errorf("COMMENT ON COLUMN expects table.column")
+			}
+			name = strings.Join(parts, ".")
+		} else {
+			var err error
+			name, err = p.qualifiedTableName()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := p.expectKw("IS"); err != nil {
+			return nil, err
+		}
+		t := p.next()
+		value := ""
+		if t.kind == tokString {
+			value = t.text
+		} else if !strings.EqualFold(t.text, "NULL") {
+			return nil, fmt.Errorf("COMMENT expects a string or NULL")
+		}
+		return &xcontrol{Kind: "COMMENT", Name: kind + ":" + name, Value: value}, nil
+	}
 	switch {
 	case p.kw("SELECT") || p.kw("WITH"):
 		var ctes []xcte
@@ -554,6 +607,8 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		st = &xddl{Kind: "TRUNCATE_TABLE", Name: name}
 	case p.acceptKw("VACUUM"):
 		st = &xcontrol{Kind: "VACUUM"}
+	case p.acceptKw("CHECKPOINT"):
+		st = &xcontrol{Kind: "CHECKPOINT"}
 	case p.acceptKw("SET"):
 		name, err := p.ident()
 		if err != nil {
@@ -1068,8 +1123,28 @@ func (p *xparser) parseCreate() (xstmt, error) {
 			if p.cur().kind == tokEOF {
 				return nil, fmt.Errorf("unterminated CREATE TABLE")
 			}
-			if p.anyKw("PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "CONSTRAINT") {
-				// Table-level constraints: skip until comma or closing paren.
+			if p.acceptKw("CONSTRAINT") {
+				if _, err := p.ident(); err != nil {
+					return nil, err
+				}
+			}
+			if p.acceptKw("PRIMARY") {
+				if err := p.expectKw("KEY"); err != nil {
+					return nil, err
+				}
+				cols, err := p.parseColumnList()
+				if err != nil {
+					return nil, err
+				}
+				s.TablePrimaryKey = cols
+			} else if p.acceptKw("UNIQUE") {
+				cols, err := p.parseColumnList()
+				if err != nil {
+					return nil, err
+				}
+				s.TableUniques = append(s.TableUniques, cols)
+			} else if p.anyKw("FOREIGN", "CHECK") {
+				// Table-level FK/CHECK is parsed but not enforced.
 				for p.cur().kind != tokEOF && !p.sym(",") && !p.sym(")") {
 					p.next()
 				}
@@ -1087,6 +1162,16 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		}
 		if err := p.expectSym(")"); err != nil {
 			return nil, err
+		}
+		if p.acceptKw("COMMENT") {
+			p.acceptSym("=")
+			t := p.next()
+			if t.kind == tokString {
+				s.TableComment = t.text
+				s.HasTableComment = true
+			} else {
+				return nil, fmt.Errorf("COMMENT expects a string")
+			}
 		}
 		return s, nil
 	}
@@ -1200,6 +1285,30 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	return s, nil
 }
 
+func (p *xparser) parseColumnList() ([]string, error) {
+	if err := p.expectSym("("); err != nil {
+		return nil, err
+	}
+	var out []string
+	for !p.sym(")") && p.cur().kind != tokEOF {
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, strings.ToLower(name))
+		if !p.acceptSym(",") {
+			break
+		}
+	}
+	if err := p.expectSym(")"); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("empty column list")
+	}
+	return out, nil
+}
+
 func (p *xparser) parseColumnDef() (Column, error) {
 	name, err := p.ident()
 	if err != nil {
@@ -1232,6 +1341,11 @@ func (p *xparser) parseColumnDef() (Column, error) {
 		}
 		p.acceptSym(")")
 		full = typeName + "(" + strings.Join(args, ",") + ")"
+		if len(args) > 0 {
+			if n, err := strconv.Atoi(args[0]); err == nil {
+				col.Length = n
+			}
+		}
 	}
 	col.Type, err = ParseType(full)
 	if err != nil {
@@ -1259,6 +1373,13 @@ func (p *xparser) parseColumnDef() (Column, error) {
 		case "AUTOINCREMENT", "AUTO_INCREMENT", "IDENTITY":
 			p.next()
 			col.AutoIncrement = true
+		case "COMMENT":
+			p.next()
+			t := p.next()
+			if t.kind != tokString {
+				return col, fmt.Errorf("COMMENT expects a string")
+			}
+			col.Comment = t.text
 		case "DEFAULT":
 			p.next()
 			e, err := p.parseExpr()
@@ -1368,6 +1489,16 @@ func (p *xparser) parseAlter() (xstmt, error) {
 	if p.acceptKw("IF") {
 		p.acceptKw("NOT")
 		p.acceptKw("EXISTS")
+	}
+	if p.acceptKw("COMMENT") {
+		p.acceptSym("=")
+		t := p.next()
+		if t.kind != tokString {
+			return nil, fmt.Errorf("COMMENT expects a string")
+		}
+		s.TableComment = t.text
+		s.HasTableComment = true
+		return s, nil
 	}
 	switch {
 	case p.acceptKw("RENAME"):

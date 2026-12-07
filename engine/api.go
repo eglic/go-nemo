@@ -19,13 +19,18 @@ type ColumnInfo struct {
 	AutoIncrement bool
 	HasDefault    bool
 	Default       string
+	Length        int
+	Comment       string
 }
 
 // TableInfo is a catalog snapshot of one table.
 type TableInfo struct {
-	Name     string
-	Columns  []ColumnInfo
-	External bool
+	Name         string
+	Columns      []ColumnInfo
+	External     bool
+	Comment      string
+	PrimaryKey   []string
+	UniqueGroups [][]string
 }
 
 // IndexInfo describes a declared index.
@@ -100,13 +105,15 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	for _, name := range names {
 		t := d.tables[name]
 		t.mu.RLock()
-		info := TableInfo{Name: name, External: t.External, Columns: make([]ColumnInfo, 0, len(t.Cols))}
+		info := TableInfo{Name: name, External: t.External, Comment: t.Comment,
+			PrimaryKey: append([]string(nil), t.PrimaryKey...), UniqueGroups: append([][]string(nil), t.UniqueGroups...),
+			Columns: make([]ColumnInfo, 0, len(t.Cols))}
 		for _, col := range t.Cols {
 			info.Columns = append(info.Columns, ColumnInfo{
 				Name: col.Name, Type: col.Type.String(), Nullable: col.Nullable,
 				PrimaryKey: col.PrimaryKey, Unique: col.Unique,
 				AutoIncrement: col.AutoIncrement, HasDefault: col.HasDefault,
-				Default: col.Default.String(),
+				Default: col.Default.String(), Length: col.Length, Comment: col.Comment,
 			})
 		}
 		t.mu.RUnlock()

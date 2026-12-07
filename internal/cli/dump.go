@@ -147,7 +147,11 @@ func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
 func tableDDL(t engine.TableInfo) string {
 	var cols []string
 	for _, c := range t.Columns {
-		parts := []string{c.Name, c.Type}
+		typ := c.Type
+		if c.Length > 0 && (strings.EqualFold(typ, "VARCHAR") || strings.EqualFold(typ, "CHAR")) {
+			typ = fmt.Sprintf("%s(%d)", typ, c.Length)
+		}
+		parts := []string{c.Name, typ}
 		if c.PrimaryKey {
 			parts = append(parts, "PRIMARY KEY")
 		} else if c.Unique {
@@ -162,9 +166,22 @@ func tableDDL(t engine.TableInfo) string {
 		if c.HasDefault {
 			parts = append(parts, "DEFAULT", defaultLiteral(c.Type, c.Default))
 		}
+		if c.Comment != "" {
+			parts = append(parts, "COMMENT", quoteSQL(c.Comment))
+		}
 		cols = append(cols, strings.Join(parts, " "))
 	}
-	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n);", t.Name, strings.Join(cols, ",\n  "))
+	if len(t.PrimaryKey) > 0 {
+		cols = append(cols, "PRIMARY KEY ("+strings.Join(t.PrimaryKey, ", ")+")")
+	}
+	for _, g := range t.UniqueGroups {
+		cols = append(cols, "UNIQUE ("+strings.Join(g, ", ")+")")
+	}
+	comment := ""
+	if t.Comment != "" {
+		comment = " COMMENT=" + quoteSQL(t.Comment)
+	}
+	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n)%s;", t.Name, strings.Join(cols, ",\n  "), comment)
 }
 
 func sequenceDDL(s engine.SequenceInfo) string {

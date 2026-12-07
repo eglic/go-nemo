@@ -134,3 +134,32 @@ func TestExternalSQLiteSchemaConflict(t *testing.T) {
 		t.Fatal("Open accepted an external schema that conflicts with state")
 	}
 }
+
+func TestExternalSQLitePushdown(t *testing.T) {
+	dir := t.TempDir()
+	makeRegionSQLite(t, dir)
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	rs, err := db.Query(ctx, "SELECT id, name FROM region.region_a WHERE id = ? ORDER BY id LIMIT 1", []any{int64(2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][1].String() != "south" {
+		t.Fatalf("pushdown result = %+v", rs.Rows)
+	}
+	tbl := db.tables["region.region_a"]
+	if tbl == nil || tbl.externalLoaded {
+		t.Fatalf("pushdown materialized table: %+v", tbl)
+	}
+	rs, err = db.Query(ctx, "SELECT name FROM region.region_a WHERE id > 0 ORDER BY id DESC", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 2 || rs.Rows[0][0].String() != "south" {
+		t.Fatalf("pushdown order = %+v", rs.Rows)
+	}
+}
