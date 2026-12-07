@@ -53,7 +53,7 @@ import (
     "database/sql"
     "log"
 
-    _ "nss-nemo/driver"
+    _ "git.ziima.cn/eglic/nss-nemo/driver"
 )
 
 func main() {

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"nss-nemo/engine"
+	"git.ziima.cn/eglic/nss-nemo/engine"
 )
 
 const driverName = "nss-nemo"
