@@ -49,7 +49,7 @@ go test -race ./engine ./driver
 - 单进程、本地目录使用；不是多用户服务端，也不提供网络协议。
 - 适合中等数据量；checkpoint 只写元数据，VACUUM 才做全表压缩，大库启动仍要扫描表页。
 - autocommit、显式事务和旧快照读取都使用惰性快照；带索引表的写入增量持久化并失效索引根，查询回退哈希缓存，checkpoint 再重建 B+ 树。
-- 命令行工具在 `features/CLI` 分支开发，尚未合并；Python 包尚未发布。
+- 命令行工具在 `features/CLI` 分支开发，尚未合并；Python 包源码在 `python/nemo`，尚未发布 wheel。
 - 不建议直接承载生产数据；容量、故障注入和长期恢复矩阵仍在建设中。
 
 ## 文档
