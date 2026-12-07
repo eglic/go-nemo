@@ -54,6 +54,7 @@ func (t *Table) rowAt(i int) (Row, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.db.rows.recordLoad()
 	t.db.rows.put(key, row)
 	return row, nil
 }

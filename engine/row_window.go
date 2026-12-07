@@ -69,6 +69,12 @@ func (w *rowWindow) get(key rowKey) (Row, bool) {
 	return el.Value.(*rowWindowEntry).row, true
 }
 
+func (w *rowWindow) recordLoad() {
+	w.mu.Lock()
+	w.stats.Loads++
+	w.mu.Unlock()
+}
+
 func (w *rowWindow) put(key rowKey, row Row) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

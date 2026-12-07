@@ -64,8 +64,26 @@ func TestCoarseStorageResidentBounded(t *testing.T) {
 		t.Fatalf("window rows at open = %d, exceeds capacity %d", got, capacity)
 	}
 
-	// A full scan must still see every row, while the window stays bounded.
-	rs, err := db.Query(context.Background(), "SELECT COUNT(*) FROM big", nil)
+	// A full value scan must decode every row through the bounded window.
+	// COUNT(*) alone may be answered without materializing row values.
+	db.ResetRowWindowStats()
+	rs, err := db.Query(context.Background(), "SELECT id, v FROM big", nil)
+	if err != nil {
+		t.Fatalf("full scan: %v", err)
+	}
+	if len(rs.Rows) != n {
+		t.Fatalf("full scan returned %d rows, want %d", len(rs.Rows), n)
+	}
+	scanStats := db.RowWindowStats()
+	if scanStats.Loads < n {
+		t.Fatalf("full scan loaded %d rows from disk, want at least %d", scanStats.Loads, n)
+	}
+	if scanStats.Resident > capacity {
+		t.Fatalf("window resident after full scan = %d, exceeds capacity %d", scanStats.Resident, capacity)
+	}
+
+	// Aggregation path must still see every row, while the window stays bounded.
+	rs, err = db.Query(context.Background(), "SELECT COUNT(*) FROM big", nil)
 	if err != nil {
 		t.Fatalf("count: %v", err)
 	}
