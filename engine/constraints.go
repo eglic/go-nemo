@@ -190,11 +190,16 @@ func (p preparedConstraints) validate(table string, cols []Column, row Row) erro
 				}
 			}
 			found := false
-			for i, r := range ref.Rows {
-				if refIdx >= 0 && refIdx < len(r) && isRowVisible(ref.Flags, i) && equalValues(r[refIdx], row[idx]) {
-					found = true
-					break
+			for i := range ref.Rows {
+				if !isRowVisible(ref.Flags, i) {
+					continue
 				}
+				r, err := ref.rowAt(i)
+				if err != nil || refIdx < 0 || refIdx >= len(r) || !equalValues(r[refIdx], row[idx]) {
+					continue
+				}
+				found = true
+				break
 			}
 			ref.mu.RUnlock()
 			if !found {

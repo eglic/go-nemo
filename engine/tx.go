@@ -280,6 +280,18 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	}
 	ts := atomic.LoadUint64(&d.publishTS) + 1
 
+	// Materialize every superseded disk-backed version now, before persist
+	// rewrites the underlying pages. Otherwise an older snapshot would see
+	// the new value after commit.
+	for name, ds := range deltas {
+		if shared := d.tables[name]; shared != nil {
+			store := shared.versionStore()
+			for _, delta := range ds {
+				store.materializeCurrent(delta.rowID)
+			}
+		}
+	}
+
 	overrides := make(map[string]*Table, len(deltas))
 	for name, ds := range deltas {
 		if len(ds) == 0 {
@@ -328,7 +340,14 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 		shared.RecordIDs = append([]RecordID(nil), overlay.RecordIDs...)
 		shared.RootPage = overlay.RootPage
 		shared.pageCacheCurrent = true
+		// Re-sparsify the shared table. Committed values now live in version
+		// chains and on disk; keeping the overlay's full row copies resident
+		// would make memory grow with table size after the first write.
+		shared.Rows = make([]Row, len(shared.Flags))
 		shared.mu.Unlock()
+		// The window may hold values decoded before this commit. Drop them so
+		// the next rowAt sees the newly persisted pages.
+		d.rows.dropTable(name)
 	}
 	// Sidecars are written after in-memory installation so they capture the
 	// committed row identities and B+ tree roots.

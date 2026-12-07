@@ -24,12 +24,18 @@ type Row []Value
 
 // Table mirrors nemo::api::TableData.
 type Table struct {
-	mu        sync.RWMutex
-	Name      string
-	Cols      []Column
+	mu   sync.RWMutex
+	Name string
+	Cols []Column
+	// Rows holds decoded row values for private transaction views and for
+	// rows already loaded into the shared window. Shared tables keep only
+	// handles (RecordIDs/RowIDs/Flags); values are loaded on demand by rowAt.
 	Rows      []Row
 	Flags     []uint8
 	RecordIDs []RecordID
+	// db is set on shared tables and lets rowAt resolve a logical row id to
+	// its disk page through the bounded row window.
+	db *DB
 	// RowIDs gives every logical row a stable identity across DML. Rows that
 	// are DELETEd keep their id so a snapshot taken before the delete can
 	// still recover the old version from the version chain.
@@ -115,11 +121,15 @@ type DB struct {
 	// sidecar file, not in NST1, to keep the reference byte layout intact.
 	constraints map[string][]columnConstraint
 	meta        dbMeta // content version sidecar
-	readOnly    bool
-	lock        *dbLock
-	schemas     map[string]uint32 // schema name -> catalog schema id
-	nextTx      uint64
-	closed      bool
+	// rows is the bounded LRU window of decoded rows. Shared tables resolve
+	// rowAt() through it so resident row values stay O(buffer pool).
+	rows      *rowWindow
+	rowWindow int
+	readOnly  bool
+	lock      *dbLock
+	schemas   map[string]uint32 // schema name -> catalog schema id
+	nextTx    uint64
+	closed    bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
 	// nil in production and lets a test inject a commit between a statement's
 	// FROM scan and a later index probe to verify snapshot consistency.
@@ -137,6 +147,10 @@ type OpenOptions struct {
 	// for write-heavy workloads and this is an opt-in capability of the
 	// post-separation engine.
 	PersistVersions bool
+	// RowWindowCapacity bounds how many decoded rows stay resident. Zero uses
+	// the default. This is the coarse-grained storage model's memory ceiling:
+	// resident rows no longer grow with table size.
+	RowWindowCapacity int
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
@@ -205,6 +219,8 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		readOnly:          opts.ReadOnly,
 		lock:              lock,
 		persistVersions:   opts.PersistVersions,
+		rowWindow:         opts.RowWindowCapacity,
+		rows:              newRowWindow(opts.RowWindowCapacity),
 	}
 	cleanup := func(err error) (*DB, error) {
 		if d.wal != nil {
@@ -379,29 +395,20 @@ func (d *DB) loadPages() error {
 		d.schemas = schemas
 	}
 	for _, t := range tables {
-		layout := newTupleLayout(columnTypes(t.Cols))
-		for _, id := range t.RecordIDs {
-			p, err := d.pf.readPage(id.Page)
-			if err != nil {
-				return err
-			}
-			if p.header().PageType != PageTable {
-				return fmt.Errorf("record %d:%d refers to a non-table page", id.Page, id.Slot)
-			}
-			b, err := asTablePage(p).get(id)
-			if err != nil {
-				return err
-			}
-			row, err := deserializeRecord(b, layout)
-			if err != nil {
-				return err
-			}
-			t.Rows = append(t.Rows, row)
+		// Coarse-grained storage: keep only the physical handles resident.
+		// Row values are decoded from their disk page on first access and
+		// cached in the bounded window, so opening a large table loads no
+		// rows into memory.
+		t.db = d
+		t.Rows = make([]Row, len(t.RecordIDs))
+		for range t.RecordIDs {
 			t.Flags = append(t.Flags, flagCommitted)
 		}
 		// Restart begins a new MVCC epoch: every surviving row gets one
-		// initial version. No transaction snapshot can outlive the process.
-		t.ensureRowIDs()
+		// initial disk-backed version. No transaction snapshot can outlive
+		// the process, so the version needs no in-memory row value yet.
+		t.ensureRowIDsDisk()
+		d.bindTableLoader(t)
 	}
 	d.sequences = sequences
 	d.views = views
@@ -460,10 +467,21 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 			}
 		}
 		recordIDs := make([]RecordID, 0, len(t.Rows))
-		for i, row := range t.Rows {
+		for i := range t.Rows {
 			if !isRowVisible(t.Flags, i) {
 				recordIDs = append(recordIDs, RecordID{})
 				continue
+			}
+			// Overlays carry real rows; shared tables may be sparse, so
+			// resolve through the bounded row window before serializing.
+			row := t.Rows[i]
+			if row == nil {
+				var err error
+				row, err = t.rowAt(i)
+				if err != nil {
+					t.mu.Unlock()
+					return err
+				}
 			}
 			normalized := make([]Value, len(row))
 			for j, v := range row {

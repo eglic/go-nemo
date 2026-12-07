@@ -331,6 +331,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			}
 		}
 		d.tables[s.Name] = t
+		d.bindTableLoader(t)
 		for _, c := range t.Cols {
 			if c.Unique && !c.PrimaryKey {
 				name := hiddenUniqueIndexName(s.Name, c.Name)
@@ -405,6 +406,11 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 				d.dropColumnConstraint(s.Name, a.Col)
 				d.mu.Unlock()
 			}
+		}
+		// ALTER rewrites every row's shape. Load the sparse shared table into
+		// its Rows slice first, then re-sparsify after the DDL flush.
+		if err := d.materializeAll(t); err != nil {
+			return Result{}, err
 		}
 		t.mu.Lock()
 		var renameErr error
@@ -503,7 +509,12 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		if renameErr != nil {
 			return Result{}, renameErr
 		}
-		return Result{}, d.Flush()
+		flushErr := d.Flush()
+		// Return the table to handle-only residency after the DDL rewrite.
+		t.mu.Lock()
+		t.Rows = make([]Row, len(t.Flags))
+		t.mu.Unlock()
+		return Result{}, flushErr
 	case "CREATE_SEQUENCE":
 		d.mu.Lock()
 		_, exists := d.sequences[s.Seq.Name]
@@ -900,7 +911,11 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 		if i < 0 || i >= len(t.Rows) {
 			continue
 		}
-		c := &rowCtx{values: t.Rows[i], names: columnNames(t.Cols), scopes: map[string]int{t.Name: 0}}
+		row, err := t.rowAt(i)
+		if err != nil {
+			return ResultSet{}, err
+		}
+		c := &rowCtx{values: row, names: columnNames(t.Cols), scopes: map[string]int{t.Name: 0}}
 		vals, err := evalProjection(cols, c, &evalEnv{db: d, args: args, tx: tx})
 		if err != nil {
 			return ResultSet{}, err
@@ -1387,13 +1402,19 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx) ([]*rowCtx, []Column, e
 			cc.Table = alias
 			cols = append(cols, cc)
 		}
-		for i, row := range t.Rows {
+		for i := range t.Rows {
 			if !rowVisibleForTx(first.Name, t.Flags, i, tx) {
 				continue
 			}
-			// The execution layer treats row values as read-only: projection
-			// creates new Rows and join helpers copy before extending. Sharing
-			// the stored slice avoids one deep clone per scanned row.
+			// Resolve through rowAt: private views and materialized rows return
+			// directly, shared tables load from the bounded row window. The
+			// execution layer treats row values as read-only, so sharing the
+			// stored slice avoids a deep clone per scanned row.
+			row, err := t.rowAt(i)
+			if err != nil {
+				t.mu.RUnlock()
+				return nil, nil, err
+			}
 			rows = append(rows, &rowCtx{values: row, names: names, scopes: scopes, rowIndex: i})
 		}
 		t.mu.RUnlock()
@@ -1451,9 +1472,13 @@ func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) (joinedRows, error
 		cc.Table = alias
 		cols = append(cols, cc)
 	}
-	for i, row := range t.Rows {
+	for i := range t.Rows {
 		if !rowVisibleForTx(ref.Name, t.Flags, i, tx) {
 			continue
+		}
+		row, err := t.rowAt(i)
+		if err != nil {
+			return joinedRows{}, err
 		}
 		out = append(out, &rowCtx{values: row, names: names, scopes: scopes})
 	}

@@ -16,10 +16,26 @@ import (
 // rowVersion is one committed version of a logical row.
 // begin is the commit timestamp that created the version (0 = initial state).
 // end is the commit timestamp that superseded or deleted it (0 = current).
+// A nil row marks a disk-backed current version: its value is the row's live
+// disk record, resolved on demand through the store's loader. Only unmodified
+// current versions can be disk-backed; write() materializes one before it is
+// closed so older snapshots keep the correct value.
 type rowVersion struct {
 	row   Row
 	begin uint64
 	end   uint64
+}
+
+func (v *rowVersion) materialize(loader func(uint64) (Row, error), id uint64) error {
+	if v.row != nil {
+		return nil
+	}
+	row, err := loader(id)
+	if err != nil {
+		return err
+	}
+	v.row = row
+	return nil
 }
 
 // rowVersionStore holds the history of every logical row of one table.
@@ -27,10 +43,20 @@ type rowVersionStore struct {
 	mu     sync.RWMutex
 	nextID uint64
 	chains map[uint64][]*rowVersion
+	// loader resolves a disk-backed current version by logical row id. It is
+	// bound by the shared table; private views share the store and therefore
+	// share the loader.
+	loader func(uint64) (Row, error)
 }
 
 func newRowVersionStore() *rowVersionStore {
 	return &rowVersionStore{chains: make(map[uint64][]*rowVersion)}
+}
+
+func (s *rowVersionStore) bindLoader(loader func(uint64) (Row, error)) {
+	s.mu.Lock()
+	s.loader = loader
+	s.mu.Unlock()
 }
 
 // seed creates the initial version of a row loaded from disk.
@@ -38,6 +64,17 @@ func (s *rowVersionStore) seed(id uint64, row Row) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.chains[id] = []*rowVersion{{row: cloneRow(row), begin: 0, end: 0}}
+	if id > s.nextID {
+		s.nextID = id
+	}
+}
+
+// seedDisk creates a disk-backed initial version. The row value stays on its
+// disk page until read or updated, so opening a large table loads no rows.
+func (s *rowVersionStore) seedDisk(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chains[id] = []*rowVersion{{row: nil, begin: 0, end: 0}}
 	if id > s.nextID {
 		s.nextID = id
 	}
@@ -60,6 +97,22 @@ func (s *rowVersionStore) allocID() uint64 {
 	return s.nextID
 }
 
+// resolveRow returns a usable copy of a version's value, loading a disk-backed
+// version through the store's loader on first use. The caller holds s.mu.
+func (s *rowVersionStore) resolveRow(v *rowVersion, id uint64) (Row, bool) {
+	if v.row != nil {
+		return cloneRow(v.row), true
+	}
+	if s.loader == nil {
+		return nil, false
+	}
+	row, err := s.loader(id)
+	if err != nil {
+		return nil, false
+	}
+	return row, true
+}
+
 // visible returns the version of row id visible to a snapshot taken at ts.
 func (s *rowVersionStore) visible(id uint64, ts uint64) (Row, bool) {
 	s.mu.RLock()
@@ -73,7 +126,7 @@ func (s *rowVersionStore) visible(id uint64, ts uint64) (Row, bool) {
 		if v.end != 0 && v.end <= ts {
 			return nil, false
 		}
-		return cloneRow(v.row), true
+		return s.resolveRow(v, id)
 	}
 	return nil, false
 }
@@ -106,10 +159,14 @@ func (s *rowVersionStore) visibleRows(ts uint64) []struct {
 			if v.end != 0 && v.end <= ts {
 				break
 			}
+			row, ok := s.resolveRow(v, id)
+			if !ok {
+				break
+			}
 			out = append(out, struct {
 				ID  uint64
 				Row Row
-			}{ID: id, Row: cloneRow(v.row)})
+			}{ID: id, Row: row})
 			break
 		}
 	}
@@ -128,10 +185,30 @@ func (s *rowVersionStore) latest(id uint64) (Row, bool) {
 	if v.end != 0 {
 		return nil, false
 	}
-	return cloneRow(v.row), true
+	return s.resolveRow(v, id)
 }
 
-// write closes the current version at ts and installs a new value.
+// materializeCurrent loads a disk-backed current version into memory. It must
+// run before persist rewrites the row's disk page, so old snapshots keep the
+// superseded value after commit.
+func (s *rowVersionStore) materializeCurrent(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	chain := s.chains[id]
+	if len(chain) == 0 {
+		return
+	}
+	last := chain[len(chain)-1]
+	if last.end == 0 && last.row == nil && s.loader != nil {
+		if row, err := s.loader(id); err == nil {
+			last.row = row
+		}
+	}
+}
+
+// write closes the current version at ts and installs a new value. The
+// superseded value is materialized by materializeCurrent before the commit
+// persists new pages; see commitViews for the ordering.
 func (s *rowVersionStore) write(id uint64, row Row, ts uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,6 +291,23 @@ func (t *Table) ensureRowIDs() {
 			t.RowIDs[i] = id
 			store.seed(id, t.Rows[i])
 		}
+	}
+}
+
+// ensureRowIDsDisk assigns logical ids using the physical handle array and
+// seeds one disk-backed version per row. Unlike ensureRowIDs it never reads or
+// clones row values, so Open stays O(handles) rather than O(rows).
+func (t *Table) ensureRowIDsDisk() {
+	if len(t.RowIDs) != len(t.RecordIDs) {
+		t.RowIDs = make([]uint64, len(t.RecordIDs))
+	}
+	store := t.versionStore()
+	for i, id := range t.RowIDs {
+		if id == 0 {
+			id = store.allocID()
+			t.RowIDs[i] = id
+		}
+		store.seedDisk(id)
 	}
 }
 
@@ -326,7 +420,10 @@ func diffRows(shared, view *Table) []rowDelta {
 			out = append(out, rowDelta{rowID: id, row: cloneRow(view.Rows[vi]), op: 'i'})
 			continue
 		}
-		if !rowEqual(shared.Rows[si], view.Rows[vi]) {
+		// A shared table may be sparse; resolve the committed value through
+		// the row window before comparing it with the private view.
+		committed, err := shared.rowAt(si)
+		if err != nil || !rowEqual(committed, view.Rows[vi]) {
 			out = append(out, rowDelta{rowID: id, row: cloneRow(view.Rows[vi]), op: 'u'})
 		}
 	}
@@ -379,11 +476,21 @@ func applyDeltasToTable(base *Table, deltas []rowDelta) *Table {
 		AutoColIdx:  base.AutoColIdx,
 		AutoSeqName: base.AutoSeqName,
 		mvcc:        base.mvcc,
-		Rows:        cloneRows(base.Rows),
+		db:          base.db,
 		Flags:       append([]uint8(nil), base.Flags...),
 		RowIDs:      append([]uint64(nil), base.RowIDs...),
 		RecordIDs:   append([]RecordID(nil), base.RecordIDs...),
 	}
+	// A shared table keeps a sparse Rows slice; resolve each value through
+	// the row window so the persistence overlay always holds real rows.
+	rows := make([]Row, len(out.Flags))
+	for i := range out.Flags {
+		row, err := base.rowAt(i)
+		if err == nil {
+			rows[i] = row
+		}
+	}
+	out.Rows = rows
 	base.mu.RUnlock()
 	applyRowDeltas(out, deltas)
 	return out

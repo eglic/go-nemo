@@ -95,12 +95,16 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 		}
 		inputs := make([]btreeBuildInput, 0)
 		t.mu.RLock()
-		for row, values := range t.Rows {
-			if !isRowVisible(t.Flags, row) || ci >= len(values) || values[ci].IsNull() {
+		for row := range t.Rows {
+			if !isRowVisible(t.Flags, row) {
 				continue
 			}
 			id := t.rowIDAt(row)
 			if id == 0 {
+				continue
+			}
+			values, err := t.rowAt(row)
+			if err != nil || ci >= len(values) || values[ci].IsNull() {
 				continue
 			}
 			inputs = append(inputs, btreeBuildInput{key: indexValueKey(values[ci]), rowID: id})

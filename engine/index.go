@@ -78,8 +78,12 @@ func (d *DB) ensureIndexCache(t *Table) {
 	for i, c := range t.Cols {
 		columns[c.Name] = i
 	}
-	for row, values := range t.Rows {
+	for row := range t.Rows {
 		if !isRowVisible(t.Flags, row) {
+			continue
+		}
+		values, err := t.rowAt(row)
+		if err != nil {
 			continue
 		}
 		for _, idx := range indexes {
@@ -113,8 +117,12 @@ func validateIndexColumn(t *Table, column string, unique bool) error {
 		return nil
 	}
 	seen := map[string]bool{}
-	for i, row := range t.Rows {
-		if !isRowVisible(t.Flags, i) || ci >= len(row) || row[ci].IsNull() {
+	for i := range t.Rows {
+		if !isRowVisible(t.Flags, i) {
+			continue
+		}
+		row, err := t.rowAt(i)
+		if err != nil || ci >= len(row) || row[ci].IsNull() {
 			continue
 		}
 		key := indexValueKey(row[ci])
@@ -420,8 +428,12 @@ func (d *DB) validateUnique(t *Table, changed map[int]bool) error {
 	defer t.mu.RUnlock()
 	for _, ci := range columns {
 		seen := map[string]int{}
-		for i, row := range t.Rows {
-			if !isRowVisible(t.Flags, i) || ci >= len(row) || row[ci].IsNull() {
+		for i := range t.Rows {
+			if !isRowVisible(t.Flags, i) {
+				continue
+			}
+			row, err := t.rowAt(i)
+			if err != nil || ci >= len(row) || row[ci].IsNull() {
 				continue
 			}
 			key := indexValueKey(row[ci])

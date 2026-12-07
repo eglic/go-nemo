@@ -165,10 +165,16 @@ func (d *DB) Scan(ctx context.Context, name string) (*Scanner, error) {
 	t.mu.RLock()
 	cols := append([]Column(nil), t.Cols...)
 	rows := make([]Row, 0, len(t.Rows))
-	for i, row := range t.Rows {
-		if isRowVisible(t.Flags, i) {
-			rows = append(rows, cloneRow(row))
+	for i := range t.Rows {
+		if !isRowVisible(t.Flags, i) {
+			continue
 		}
+		row, err := t.rowAt(i)
+		if err != nil {
+			t.mu.RUnlock()
+			return nil, err
+		}
+		rows = append(rows, cloneRow(row))
 	}
 	t.mu.RUnlock()
 	return &Scanner{ctx: ctx, cols: cols, rows: rows}, nil
