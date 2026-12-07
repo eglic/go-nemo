@@ -383,15 +383,8 @@ func (d *DB) persistPagesWith(overrides map[string]*Table) error {
 			src = overlay
 		}
 		src.mu.RLock()
-		visible := 0
-		for i := range src.Rows {
-			if isRowVisible(src.Flags, i) {
-				visible++
-			}
-		}
 		tableState[name] = src
 		src.mu.RUnlock()
-		_ = visible
 	}
 
 	for _, name := range sortedKeys(tableState) {

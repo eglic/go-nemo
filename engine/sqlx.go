@@ -717,10 +717,8 @@ func (p *xparser) parseProjection() (xproj, error) {
 	if p.acceptSym("+") || p.acceptSym("-") {
 		p.pos--
 	}
-	start := p.pos
 	e, err := p.parseExpr()
 	if err != nil {
-		_ = start
 		return xproj{}, err
 	}
 	proj := xproj{E: e}
@@ -830,8 +828,6 @@ func (p *xparser) parseTableRef() (xtable, error) {
 
 // pendingJoins lets parseTableRef return one ref at a time while still
 // collecting the JOINs that follow it.
-var _ = strconv.Itoa
-
 func (p *xparser) parseInsert() (*xinsert, error) {
 	if err := p.expectKw("INTO"); err != nil {
 		return nil, err

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -311,40 +310,40 @@ func (v Value) String() string {
 		return v.S
 	case TypeBytea, TypeUUID:
 		return hexEncode(v.B)
-	case TypeInterval:
-		if iv, ok := v.Extra.(IntervalValue); ok {
-			return fmt.Sprintf("%d months %d days %d us", iv.Months, iv.Days, iv.Microseconds)
-		}
-	case TypeArray:
-		if a, ok := v.Extra.([]Value); ok {
-			var b strings.Builder
-			b.WriteByte('[')
-			for i, e := range a {
-				if i > 0 {
-					b.WriteByte(',')
-				}
-				b.WriteString(e.String())
-			}
-			b.WriteByte(']')
-			return b.String()
-		}
-	case TypeDict:
-		if m, ok := v.Extra.(map[string]Value); ok {
-			keys := make([]string, 0, len(m))
-			for k := range m {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			b, _ := json.Marshal(m)
-			_ = keys
-			return string(b)
-		}
-	case TypeEnum:
-		if e, ok := v.Extra.(EnumValue); ok {
-			return fmt.Sprintf("%d:%s", e.ID, e.Label)
-		}
+	}
+	if text, ok := extraString(v.Extra); ok {
+		return text
 	}
 	return "UNKNOWN"
+}
+
+// extraString is the single place that knows how composite payloads stored in
+// Value.Extra render as text. Keeping one type switch avoids the kinds of
+// drift that appear when String, clone and serialization each re-dispatch.
+func extraString(extra any) (string, bool) {
+	switch x := extra.(type) {
+	case IntervalValue:
+		return fmt.Sprintf("%d months %d days %d us", x.Months, x.Days, x.Microseconds), true
+	case []Value:
+		var b strings.Builder
+		b.WriteByte('[')
+		for i, e := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(e.String())
+		}
+		b.WriteByte(']')
+		return b.String(), true
+	case map[string]Value:
+		// encoding/json emits map keys in sorted order.
+		b, _ := json.Marshal(x)
+		return string(b), true
+	case EnumValue:
+		return fmt.Sprintf("%d:%s", x.ID, x.Label), true
+	default:
+		return "", false
+	}
 }
 
 func formatDecimal(coefficient int64, scale uint8) string {
@@ -445,32 +444,6 @@ func ValueFromAny(x any) (Value, error) {
 	default:
 		return NullValue(), fmt.Errorf("unsupported driver value type %T", x)
 	}
-}
-
-// ParseLiteral parses a SQL literal into a Value.
-func ParseLiteral(s string) Value {
-	s = strings.TrimSpace(s)
-	if s == "" || strings.EqualFold(s, "NULL") {
-		return NullValue()
-	}
-	if len(s) >= 2 && (s[0] == '\'' || s[0] == '"') && s[len(s)-1] == s[0] {
-		inner := s[1 : len(s)-1]
-		inner = strings.ReplaceAll(inner, string(s[0])+string(s[0]), string(s[0]))
-		return StringValue(inner)
-	}
-	if strings.EqualFold(s, "true") {
-		return BoolValue(true)
-	}
-	if strings.EqualFold(s, "false") {
-		return BoolValue(false)
-	}
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return IntValue(i)
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return FloatValue(f)
-	}
-	return StringValue(s)
 }
 
 // isIntegerKind reports types stored in the inline I field as exact integers.
