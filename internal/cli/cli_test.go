@@ -98,7 +98,7 @@ func TestInteractivePromptUsesNemoAndDBName(t *testing.T) {
 	if code := s.interactive(context.Background(), strings.NewReader(".quit\n"), &out, &out); code != exitOK {
 		t.Fatalf("code = %d, out=%q", code, out.String())
 	}
-	if !strings.Contains(out.String(), "nemo[nss]>") || !strings.Contains(out.String(), "nemo nemo/") {
+	if !strings.Contains(out.String(), "nemo[nss.main]>") || !strings.Contains(out.String(), "nemo nemo/") {
 		t.Fatalf("prompt = %q", out.String())
 	}
 }
@@ -120,5 +120,36 @@ func TestInteractiveCtrlDAndSQLHelp(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Ctrl+D") {
 		t.Fatalf("help lacks Ctrl+D: %q", out.String())
+	}
+}
+
+func TestShellMetaCommands(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE apple (id INT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE banana (id INT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	s := &session{db: db, dbName: "nss", schema: "main"}
+	var out strings.Builder
+	input := ".help\n.schemas\n.tables\n.tables A\n.use metadata\n.use main\n.functions md5\n.version\n.quit\n"
+	if code := s.interactive(ctx, strings.NewReader(input), &out, &out); code != exitOK {
+		t.Fatalf("code=%d out=%q", code, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{"nemo[nss.main]>", "SQL shell commands:", "metadata", "apple", "nemo/0.4.0", "md5"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in %q", want, text)
+		}
+	}
+	if strings.Contains(text, ".schema ") {
+		t.Fatalf("unexpected .schema in help: %q", text)
 	}
 }

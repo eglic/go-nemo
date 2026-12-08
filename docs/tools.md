@@ -56,13 +56,19 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 | `-f file` | 执行 SQL 文件后退出 |
 | `--create` | 仅交互 shell：数据库不存在时创建 |
 | `--bail` | 脚本遇错即停，默认 true |
-| `.tables` | 列出表 |
-| `.schema` | 输出当前 schema DDL |
+| `.schemas` | 列出 schema（含 metadata 和外部挂载） |
+| `.use [schema]` | 切换当前 schema；省略参数回到 main |
+| `.tables [prefix]` | 列出当前 schema 下匹配前缀的表 |
+| `.enums [prefix]` | 列出枚举 |
+| `.sequences [prefix]` | 列出序列 |
+| `.views [prefix]` | 列出当前 schema 视图 |
+| `.functions [prefix]` | 列出内置函数 |
+| `.mounts` | 列出外部挂载（当前为 SQLite） |
 | `.version` | 输出版本 |
 | `.help` | 输出 SQL shell 命令帮助 |
 | `.quit`、`.exit`、`Ctrl+D` | 退出 |
 
-交互提示符为 `nemo[<数据库名>]>`。stdin 不是终端时按脚本模式读取全部输入。当前没有 readline 行编辑与多行续行，长语句建议放进 `-f` 文件。
+交互提示符为 `nemo[<数据库名>.<schema>]>`，例如 `nemo[nss.main]>`。stdin 不是终端时按脚本模式读取全部输入。当前没有 readline 行编辑与多行续行，长语句建议放进 `-f` 文件。
 
 ### dump
 

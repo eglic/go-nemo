@@ -22,6 +22,7 @@ var errQuit = errors.New("quit")
 type session struct {
 	db     *engine.DB
 	dbName string
+	schema string
 	tx     *engine.Tx
 }
 
@@ -68,7 +69,7 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	defer db.Close()
 	db.SetSecretsVisible(true)
-	s := &session{db: db, dbName: filepath.Base(dir)}
+	s := &session{db: db, dbName: filepath.Base(dir), schema: "main"}
 	defer s.close()
 
 	if *cmd != "" {
@@ -94,11 +95,14 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 }
 
 func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) int {
+	if s.schema == "" {
+		s.schema = "main"
+	}
 	fmt.Fprintln(stdout, engine.ProductName+" "+engine.EngineVersion())
 	fmt.Fprintln(stdout, "type .help for commands, .quit to exit")
 	br := bufio.NewReader(stdin)
 	for {
-		fmt.Fprintf(stdout, "%s[%s]> ", engine.ProductName, s.dbName)
+		fmt.Fprintf(stdout, "%s[%s.%s]> ", engine.ProductName, s.dbName, s.schema)
 		raw, err := readInteractiveLine(br)
 		if err == io.EOF {
 			return exitOK
@@ -126,33 +130,129 @@ func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stde
 
 func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error {
 	fields := strings.Fields(line)
-	switch fields[0] {
+	if len(fields) == 0 {
+		return nil
+	}
+	cmd := strings.ToLower(fields[0])
+	prefix := ""
+	if len(fields) > 1 {
+		prefix = strings.ToLower(fields[1])
+	}
+	cat, catErr := s.db.Catalog(ctx)
+	switch cmd {
 	case ".quit", ".exit":
 		return errQuit
 	case ".help":
 		shellHelp(stdout)
 		return nil
-	case ".tables":
-		cat, err := s.db.Catalog(ctx)
-		if err != nil {
-			return err
-		}
-		for _, t := range cat.Tables {
-			fmt.Fprintln(stdout, t.Name)
-		}
-		return nil
-	case ".schema":
-		cat, err := s.db.Catalog(ctx)
-		if err != nil {
-			return err
-		}
-		return writeDDL(stdout, cat, "")
 	case ".version":
 		fmt.Fprintln(stdout, engine.EngineVersion())
+		return nil
+	case ".schemas":
+		if catErr != nil {
+			return catErr
+		}
+		seen := map[string]bool{}
+		for _, name := range append(append([]string{}, cat.Schemas...), cat.ExternalSchemas...) {
+			if !seen[name] {
+				seen[name] = true
+				fmt.Fprintln(stdout, name)
+			}
+		}
+		if !seen["metadata"] {
+			fmt.Fprintln(stdout, "metadata")
+		}
+		return nil
+	case ".tables":
+		if catErr != nil {
+			return catErr
+		}
+		for _, t := range cat.Tables {
+			schema, base := cliSplitQualified(t.Name)
+			if schema == s.schema && strings.HasPrefix(strings.ToLower(base), prefix) {
+				fmt.Fprintln(stdout, base)
+			}
+		}
+		return nil
+	case ".enums":
+		if catErr != nil {
+			return catErr
+		}
+		for _, e := range cat.Enums {
+			if strings.HasPrefix(strings.ToLower(e.Name), prefix) {
+				fmt.Fprintln(stdout, e.Name)
+			}
+		}
+		return nil
+	case ".sequences":
+		if catErr != nil {
+			return catErr
+		}
+		for _, q := range cat.Sequences {
+			if strings.HasPrefix(strings.ToLower(q.Name), prefix) {
+				fmt.Fprintln(stdout, q.Name)
+			}
+		}
+		return nil
+	case ".views":
+		if catErr != nil {
+			return catErr
+		}
+		for name := range cat.Views {
+			schema, base := cliSplitQualified(name)
+			if schema == s.schema && strings.HasPrefix(strings.ToLower(base), prefix) {
+				fmt.Fprintln(stdout, base)
+			}
+		}
+		return nil
+	case ".functions":
+		for _, name := range engine.FunctionNames() {
+			if strings.HasPrefix(strings.ToLower(name), prefix) {
+				fmt.Fprintln(stdout, name)
+			}
+		}
+		return nil
+	case ".mounts":
+		if catErr != nil {
+			return catErr
+		}
+		for _, name := range cat.ExternalSchemas {
+			fmt.Fprintf(stdout, "%s sqlite3\n", name)
+		}
+		return nil
+	case ".use":
+		if len(fields) < 2 {
+			s.schema = "main"
+			return nil
+		}
+		if catErr != nil {
+			return catErr
+		}
+		target := strings.ToLower(fields[1])
+		ok := target == "metadata"
+		if !ok {
+			for _, name := range append(append([]string{}, cat.Schemas...), cat.ExternalSchemas...) {
+				if name == target {
+					ok = true
+					break
+				}
+			}
+		}
+		if !ok {
+			return fmt.Errorf("schema %q does not exist", target)
+		}
+		s.schema = target
 		return nil
 	default:
 		return fmt.Errorf("unknown meta command %q", fields[0])
 	}
+}
+
+func cliSplitQualified(name string) (string, string) {
+	if i := strings.IndexByte(name, '.'); i >= 0 {
+		return name[:i], name[i+1:]
+	}
+	return "main", name
 }
 
 func (s *session) run(ctx context.Context, sqlText string, bail bool, stdout, stderr io.Writer) int {
@@ -324,16 +424,21 @@ func readInteractiveLine(br *bufio.Reader) (string, error) {
 
 func shellHelp(w io.Writer) {
 	fmt.Fprint(w, `SQL shell commands:
-  .help       show this help
-  .tables     list tables
-  .schema     dump schema DDL
-  .version    show engine version
-  .quit       exit (also .exit, Ctrl+D)
+  .help               show this help
+  .version            show engine version
+  .quit / .exit       exit (also Ctrl+D)
+  .schemas            list schemas
+  .use [schema]       switch current schema (no arg: main)
+  .tables [prefix]    list tables in current schema
+  .enums [prefix]     list enum types
+  .sequences [prefix] list sequences
+  .views [prefix]     list views in current schema
+  .functions [prefix] list built-in functions
+  .mounts             list mounted external schemas
 
 SQL:
   Enter SQL and press Return to execute.
   BEGIN / COMMIT / ROLLBACK manage transactions.
-  Use -c "SQL" or -f script.sql for non-interactive execution.
 `)
 }
 
