@@ -112,7 +112,7 @@ func TestInteractiveCtrlDAndSQLHelp(t *testing.T) {
 	defer db.Close()
 	s := &session{db: db, dbName: "nss"}
 	var out strings.Builder
-	if code := s.interactive(context.Background(), strings.NewReader(".help\n\x04"), &out, &out); code != exitOK {
+	if code := s.interactive(context.Background(), strings.NewReader(".help\n\x15\x04"), &out, &out); code != exitOK {
 		t.Fatalf("code = %d, out=%q", code, out.String())
 	}
 	if !strings.Contains(out.String(), "SQL shell commands:") || strings.Contains(out.String(), "usage:") {

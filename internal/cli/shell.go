@@ -102,8 +102,9 @@ func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stde
 	fmt.Fprintln(stdout, "type .help for commands, .quit to exit")
 	br := bufio.NewReader(stdin)
 	for {
-		fmt.Fprintf(stdout, "%s[%s.%s]> ", engine.ProductName, s.dbName, s.schema)
-		raw, err := readInteractiveLine(br)
+		prompt := fmt.Sprintf("%s[%s.%s]> ", engine.ProductName, s.dbName, s.schema)
+		fmt.Fprint(stdout, prompt)
+		raw, err := readInteractiveLine(br, stdout, prompt)
 		if err == io.EOF {
 			return exitOK
 		}
@@ -391,7 +392,7 @@ func cellString(db *engine.DB, v engine.Value) string {
 
 func runeLen(s string) int { return len([]rune(s)) }
 
-func readInteractiveLine(br *bufio.Reader) (string, error) {
+func readInteractiveLine(br *bufio.Reader, out io.Writer, prompt string) (string, error) {
 	var b strings.Builder
 	for {
 		c, err := br.ReadByte()
@@ -404,9 +405,17 @@ func readInteractiveLine(br *bufio.Reader) (string, error) {
 		switch c {
 		case 4, 26: // Ctrl+D / Windows Ctrl+Z
 			if b.Len() == 0 {
+				if out != nil {
+					fmt.Fprint(out, "\r\x1b[2K")
+				}
 				return "", io.EOF
 			}
 			return b.String(), nil
+		case 21: // Ctrl+U: erase the pending line
+			b.Reset()
+			if out != nil {
+				fmt.Fprint(out, "\r\x1b[2K"+prompt)
+			}
 		case '\n':
 			return b.String(), nil
 		case '\r':
