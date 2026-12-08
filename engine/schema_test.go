@@ -202,3 +202,29 @@ func TestSchemaRejectsDuplicateBareTable(t *testing.T) {
 		t.Fatal("duplicate bare table name across schemas was accepted")
 	}
 }
+
+func TestCurrentSchemaReadFallback(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE SCHEMA s", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE s.t (id INT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO s.t VALUES (7)", nil); err != nil {
+		t.Fatal(err)
+	}
+	db.SetCurrentSchema("s")
+	rs, err := db.Query(ctx, "SELECT * FROM t", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "7" {
+		t.Fatalf("rows = %+v", rs.Rows)
+	}
+}

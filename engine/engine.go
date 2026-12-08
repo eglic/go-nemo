@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -151,6 +152,7 @@ type DB struct {
 	enums           map[string]*EnumDef
 	passwordSalt    string
 	secretsVisible  atomic.Bool
+	currentSchema   string
 	nextTx          uint64
 	closed          bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
@@ -244,6 +246,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		schemas:           map[string]uint32{"main": 1},
 		externalSchemas:   make(map[string]bool),
 		enums:             make(map[string]*EnumDef),
+		currentSchema:     "main",
 		active:            newActiveSnapshots(),
 		completed:         make(map[uint64]bool),
 		constraints:       make(map[string][]columnConstraint),
@@ -354,6 +357,23 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		return cleanup(err)
 	}
 	return d, nil
+}
+
+// SetCurrentSchema changes the fallback schema for unqualified reads on this
+// handle. It is session state, not persisted; the CLI exposes it via .use.
+func (d *DB) SetCurrentSchema(schema string) {
+	d.mu.Lock()
+	d.currentSchema = strings.ToLower(schema)
+	d.mu.Unlock()
+}
+
+func (d *DB) currentSchemaName() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.currentSchema == "" {
+		return "main"
+	}
+	return d.currentSchema
 }
 
 func (d *DB) table(name string) (*Table, error) {

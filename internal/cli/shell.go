@@ -223,6 +223,7 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 	case ".use":
 		if len(fields) < 2 {
 			s.schema = "main"
+			s.db.SetCurrentSchema("main")
 			return nil
 		}
 		if catErr != nil {
@@ -242,6 +243,7 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 			return fmt.Errorf("schema %q does not exist", target)
 		}
 		s.schema = target
+		s.db.SetCurrentSchema(target)
 		return nil
 	default:
 		return fmt.Errorf("unknown meta command %q", fields[0])

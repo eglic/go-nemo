@@ -1888,6 +1888,13 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 // The latter closes the gap between in-memory publication and the WAL commit
 // record that advances the visibility watermark.
 func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
+	if !strings.Contains(name, ".") {
+		if schema := d.currentSchemaName(); schema != "" && schema != "main" {
+			if t, err := d.readTable(schema+"."+name, tx); err == nil {
+				return t, nil
+			}
+		}
+	}
 	if strings.HasPrefix(name, "metadata.") {
 		return d.virtualTable(name)
 	}
