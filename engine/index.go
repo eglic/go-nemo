@@ -24,6 +24,11 @@ func indexValueKey(v Value) string {
 	if v.IsNull() {
 		return "\x00NULL"
 	}
+	// Text literals are TEXT while VARCHAR/CHAR columns keep their declared
+	// kind; normalise all text kinds so index equality matches.
+	if isTextKind(v.Kind) {
+		return "T:" + v.S
+	}
 	// Numeric literals may be BIGINT while the stored column is INTEGER;
 	// normalise numeric kinds so equality lookups match across representations.
 	if isNumericKind(v.Kind) {
