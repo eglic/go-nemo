@@ -566,6 +566,7 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) execute(sqlText, schema string) (*queryResult, error) {
+	ctx := engine.WithSource(context.Background(), "web")
 	sqlText = strings.TrimSpace(sqlText)
 	if sqlText == "" {
 		return nil, errors.New("SQL 不能为空")
@@ -574,7 +575,7 @@ func (s *Server) execute(sqlText, schema string) (*queryResult, error) {
 		return nil, errors.New("只读模式不允许写操作")
 	}
 	if isQuerySQL(sqlText) {
-		rs, err := s.cfg.DB.Query(context.Background(), sqlText, nil)
+		rs, err := s.cfg.DB.Query(ctx, sqlText, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -593,7 +594,7 @@ func (s *Server) execute(sqlText, schema string) (*queryResult, error) {
 		_ = s.history.Record(sqlText, schema)
 		return out, nil
 	}
-	res, err := s.cfg.DB.Exec(context.Background(), sqlText, nil)
+	res, err := s.cfg.DB.Exec(ctx, sqlText, nil)
 	if err != nil {
 		return nil, err
 	}

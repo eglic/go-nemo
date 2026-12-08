@@ -2778,10 +2778,13 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		}
 		return ValueFromAny(env.args[x.I])
 	case *colExpr:
-		if strings.HasPrefix(x.Name, "@@") && env.db != nil {
-			if v, ok := env.db.systemVariable(x.Name); ok {
-				return v, nil
+		if strings.HasPrefix(x.Name, "@@") {
+			if env.db != nil {
+				if v, ok := env.db.systemVariable(x.Name); ok {
+					return v, nil
+				}
 			}
+			return NullValue(), wrapError(ErrorNotFound, ErrNotFound, "unknown variable %q", x.Name)
 		}
 		if strings.HasPrefix(x.Name, "$.") {
 			base, ok := c.get(x.Table, "$")

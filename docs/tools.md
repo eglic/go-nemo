@@ -120,7 +120,13 @@ manifest 记录格式版本、引擎版本、content version、database id、页
 
 ### 错误日志与系统变量
 
-错误日志固定为 `<db>/error.log`，只记录失败事件，默认开启。SQL 可以控制：
+错误日志固定为 `<db>/error.log`，只记录失败事件，默认开启。每行格式：
+
+```text
+时间 , 来源 , 操作 , 错误类型 , 消息
+```
+
+来源为 `shell`、`web`、`driver` 或 `engine`（直接使用引擎 API）。SQL 可以控制：
 
 ```sql
 SET @@ERROR_LOG = OFF;

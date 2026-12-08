@@ -133,11 +133,11 @@ func (c *conn) Ping(ctx context.Context) error {
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
-	return c.exec(ctx, query, namedToAny(args))
+	return c.exec(engine.WithSource(ctx, "driver"), query, namedToAny(args))
 }
 
 func (c *conn) QueryContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
-	return c.query(ctx, query, namedToAny(args))
+	return c.query(engine.WithSource(ctx, "driver"), query, namedToAny(args))
 }
 
 func (c *conn) exec(ctx context.Context, query string, args []any) (sqldriver.Result, error) {
@@ -186,19 +186,19 @@ func (s *stmt) Close() error  { return nil }
 func (s *stmt) NumInput() int { return -1 }
 
 func (s *stmt) Exec(args []sqldriver.Value) (sqldriver.Result, error) {
-	return s.c.exec(context.Background(), s.query, valuesToAny(args))
+	return s.c.exec(engine.WithSource(context.Background(), "driver"), s.query, valuesToAny(args))
 }
 
 func (s *stmt) Query(args []sqldriver.Value) (sqldriver.Rows, error) {
-	return s.c.query(context.Background(), s.query, valuesToAny(args))
+	return s.c.query(engine.WithSource(context.Background(), "driver"), s.query, valuesToAny(args))
 }
 
 func (s *stmt) ExecContext(ctx context.Context, args []sqldriver.NamedValue) (sqldriver.Result, error) {
-	return s.c.exec(ctx, s.query, namedToAny(args))
+	return s.c.exec(engine.WithSource(ctx, "driver"), s.query, namedToAny(args))
 }
 
 func (s *stmt) QueryContext(ctx context.Context, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
-	return s.c.query(ctx, s.query, namedToAny(args))
+	return s.c.query(engine.WithSource(ctx, "driver"), s.query, namedToAny(args))
 }
 
 type rows struct {

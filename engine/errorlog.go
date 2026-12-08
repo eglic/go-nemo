@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,7 +27,26 @@ func newErrorLogger(dir string) *errorLogger {
 
 // write appends one failure line. Logging is best-effort: a failed log write
 // must never change the outcome of the SQL operation that produced the error.
-func (l *errorLogger) write(op string, err error) {
+type sourceContextKey struct{}
+
+// WithSource tags a query context with the calling surface (shell, web, driver).
+func WithSource(ctx context.Context, source string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, sourceContextKey{}, source)
+}
+
+func sourceFromContext(ctx context.Context) string {
+	if ctx != nil {
+		if v, ok := ctx.Value(sourceContextKey{}).(string); ok && v != "" {
+			return v
+		}
+	}
+	return "engine"
+}
+
+func (l *errorLogger) write(source, op string, err error) {
 	if l == nil || err == nil {
 		return
 	}
@@ -39,8 +59,8 @@ func (l *errorLogger) write(op string, err error) {
 		}
 		l.file = f
 	}
-	_, _ = fmt.Fprintf(l.file, "%s\t%s\t%s\t%s\n",
-		time.Now().Format(time.RFC3339Nano), op, errorKindName(err), oneLine(err.Error()))
+	_, _ = fmt.Fprintf(l.file, "%s , %s , %s , %s , %s\n",
+		time.Now().Format(time.RFC3339Nano), source, op, errorKindName(err), oneLine(err.Error()))
 }
 
 func (l *errorLogger) close() error {
@@ -111,9 +131,9 @@ func (d *DB) setErrorLog(on bool) error {
 	return d.pf.flushHeader()
 }
 
-func (d *DB) logError(op string, err error) {
+func (d *DB) logError(ctx context.Context, op string, err error) {
 	if err == nil || d.readOnly || !d.errorLogOn.Load() {
 		return
 	}
-	d.errLog.write(op, err)
+	d.errLog.write(sourceFromContext(ctx), op, err)
 }

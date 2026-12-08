@@ -105,7 +105,7 @@ func (d *DB) attachSQLiteSchemas() error {
 		}
 		source, err := openSQLiteSource(filepath.Join(d.dir, file))
 		if err != nil {
-			d.logError("external.attach", err)
+			d.logError(nil, "external.attach", err)
 			return fmt.Errorf("attach %s: %w", file, err)
 		}
 		tables, err := source.tables()
@@ -233,7 +233,7 @@ func (d *DB) ensureExternalTable(t *Table) error {
 	defer t.mu.Unlock()
 	if !t.externalLoaded {
 		if err := t.external.load(t); err != nil {
-			d.logError("external.load", err)
+			d.logError(nil, "external.load", err)
 			return err
 		}
 		t.externalLoaded = true

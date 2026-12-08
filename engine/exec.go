@@ -8,7 +8,7 @@ import "context"
 func (d *DB) Exec(ctx context.Context, query string, args []any) (Result, error) {
 	res, err := d.exec(ctx, query, args, nil)
 	if err != nil {
-		d.logError("exec", err)
+		d.logError(ctx, "exec", err)
 	}
 	return res, err
 }
@@ -17,7 +17,7 @@ func (d *DB) Exec(ctx context.Context, query string, args []any) (Result, error)
 func (d *DB) Query(ctx context.Context, query string, args []any) (ResultSet, error) {
 	rs, err := d.query(ctx, query, args, nil)
 	if err != nil {
-		d.logError("query", err)
+		d.logError(ctx, "query", err)
 	}
 	return rs, err
 }

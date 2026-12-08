@@ -920,7 +920,7 @@ func (d *DB) Close() error {
 	if !d.readOnly {
 		err = d.checkpointLocked(false)
 		if err != nil {
-			d.logError("close", err)
+			d.logError(nil, "close", err)
 		}
 	}
 	_ = d.errLog.close()

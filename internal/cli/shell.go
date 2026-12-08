@@ -35,6 +35,7 @@ func (s *session) close() {
 }
 
 func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	ctx = engine.WithSource(ctx, "shell")
 	fs := flag.NewFlagSet(engine.ProductName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cmd := fs.String("c", "", "execute SQL and exit")

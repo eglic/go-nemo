@@ -16,7 +16,7 @@ func TestErrorLogToggleAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := WithSource(context.Background(), "shell")
 	if _, err := db.Exec(ctx, "CREATE TABLE elog (id INTEGER)", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +27,19 @@ func TestErrorLogToggleAndFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "exec") || !strings.Contains(string(b), "invalid") {
+	if !strings.Contains(string(b), " , shell , exec , ") || !strings.Contains(string(b), "invalid") {
 		t.Fatalf("error.log = %q", b)
+	}
+	if _, err := db.Query(WithSource(context.Background(), "web"), "SELECT @@password_sal", nil); err == nil || !strings.Contains(err.Error(), "unknown variable") {
+		t.Fatalf("unknown variable error = %v", err)
+	}
+	if _, err := db.Query(WithSource(context.Background(), "driver"), "SELECT * FROM missing_table", nil); err == nil {
+		t.Fatal("expected driver error")
+	}
+	logBytes, _ := os.ReadFile(filepath.Join(dir, "error.log"))
+	if !strings.Contains(string(logBytes), " , web , query , not_found , unknown variable") ||
+		!strings.Contains(string(logBytes), " , driver , query , not_found , ") {
+		t.Fatalf("source log = %q", logBytes)
 	}
 
 	if _, err := db.Exec(ctx, "SET @@ERROR_LOG = OFF", nil); err != nil {
