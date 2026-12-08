@@ -395,6 +395,13 @@ func (d *DB) table(name string) (*Table, error) {
 // table for autocommit. Callers must finish the implicit transaction on error.
 func (d *DB) writableTable(name string, tx **Tx) (*Table, error) {
 	shared, err := d.table(name)
+	if err != nil && !strings.Contains(name, ".") {
+		if schema := d.currentSchemaName(); schema != "" && schema != "main" {
+			if t, e := d.table(schema + "." + name); e == nil {
+				name, shared, err = schema+"."+name, t, nil
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

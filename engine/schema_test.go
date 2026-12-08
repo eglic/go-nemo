@@ -228,3 +228,29 @@ func TestCurrentSchemaReadFallback(t *testing.T) {
 		t.Fatalf("rows = %+v", rs.Rows)
 	}
 }
+
+func TestCurrentSchemaWriteFallback(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE SCHEMA s", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE s.t (id INT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	db.SetCurrentSchema("s")
+	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (9)", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT * FROM t", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "9" {
+		t.Fatalf("rows = %+v", rs.Rows)
+	}
+}
