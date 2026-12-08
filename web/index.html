@@ -1,7 +1,7 @@
 {{define "index"}}{{template "head" .}}
 <div class="page-head">
 <div class="page-head-main">
-<p class="kicker">Nemo control panel</p>
+<p class="kicker">{{.Product}} control panel</p>
 <h1>数据库概览</h1>
 <p class="page-sub">浏览模式、表和本地文件，或进入查询控制台执行 SQL。</p>
 </div>
@@ -15,7 +15,7 @@
 <article class="stat">
 <div class="stat-head"><span class="stat-icon"><i class="fa-solid fa-microchip" aria-hidden="true"></i></span>引擎</div>
 <b title="{{.Version}}">{{.Version}}</b>
-<small>nss-nemo engine</small>
+<small>{{.Product}} engine</small>
 </article>
 <article class="stat">
 <div class="stat-head"><span class="stat-icon"><i class="fa-solid fa-code-branch" aria-hidden="true"></i></span>content version</div>

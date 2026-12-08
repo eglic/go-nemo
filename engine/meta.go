@@ -21,7 +21,10 @@ func (d *DB) bumpContentVersion() error {
 func (d *DB) ContentVersion() uint64 { return d.contentVersion }
 
 // engineVersionString is the SQL-visible engine version string.
-const engineVersionString = "nss-nemo/0.4.0"
+const (
+	ProductName         = "nemo"
+	engineVersionString = ProductName + "/0.4.0"
+)
 
 // systemVariable resolves @@name expressions.
 func (d *DB) systemVariable(name string) (Value, bool) {

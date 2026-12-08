@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
@@ -18,8 +19,9 @@ import (
 var errQuit = errors.New("quit")
 
 type session struct {
-	db *engine.DB
-	tx *engine.Tx
+	db     *engine.DB
+	dbName string
+	tx     *engine.Tx
 }
 
 func (s *session) close() {
@@ -30,7 +32,7 @@ func (s *session) close() {
 }
 
 func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("nss-nemo", flag.ContinueOnError)
+	fs := flag.NewFlagSet(engine.ProductName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cmd := fs.String("c", "", "execute SQL and exit")
 	file := fs.String("f", "", "execute SQL file and exit")
@@ -65,7 +67,7 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	defer db.Close()
 	db.SetSecretsVisible(true)
-	s := &session{db: db}
+	s := &session{db: db, dbName: filepath.Base(dir)}
 	defer s.close()
 
 	if *cmd != "" {
@@ -91,11 +93,11 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 }
 
 func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) int {
-	fmt.Fprintln(stdout, "nss-nemo "+engine.EngineVersion())
+	fmt.Fprintln(stdout, engine.ProductName+" "+engine.EngineVersion())
 	fmt.Fprintln(stdout, "type .help for commands, .quit to exit")
 	sc := bufio.NewScanner(stdin)
 	for {
-		fmt.Fprint(stdout, "nss-nemo> ")
+		fmt.Fprintf(stdout, "%s[%s]> ", engine.ProductName, s.dbName)
 		if !sc.Scan() {
 			return exitOK
 		}

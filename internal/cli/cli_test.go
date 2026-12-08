@@ -47,7 +47,7 @@ func TestVersionCommand(t *testing.T) {
 	if code := Run(context.Background(), []string{"--version"}, strings.NewReader(""), &out, &errBuf); code != exitOK {
 		t.Fatalf("exit = %d, stderr = %s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "nss-nemo/") || !strings.Contains(out.String(), "Copyright") || !strings.Contains(out.String(), "Source:") {
+	if !strings.Contains(out.String(), "nemo/") || !strings.Contains(out.String(), "Copyright") || !strings.Contains(out.String(), "Source:") {
 		t.Fatalf("version output = %q", out.String())
 	}
 }
@@ -83,5 +83,22 @@ func TestMissingDatabaseRequiresCreate(t *testing.T) {
 	code = Run(context.Background(), []string{"--create", dir}, strings.NewReader("SELECT 1"), &out, &errBuf)
 	if code != exitOK {
 		t.Fatalf("--create shell: code=%d stderr=%q", code, errBuf.String())
+	}
+}
+
+func TestInteractivePromptUsesNemoAndDBName(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &session{db: db, dbName: "nss"}
+	var out strings.Builder
+	if code := s.interactive(context.Background(), strings.NewReader(".quit\n"), &out, &out); code != exitOK {
+		t.Fatalf("code = %d, out=%q", code, out.String())
+	}
+	if !strings.Contains(out.String(), "nemo[nss]>") || !strings.Contains(out.String(), "nemo nemo/") {
+		t.Fatalf("prompt = %q", out.String())
 	}
 }

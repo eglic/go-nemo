@@ -156,7 +156,7 @@ func TestContentVersionAndSystemVariables(t *testing.T) {
 	if got := semScalar(t, db, "SELECT @@content_version"); got != itoa(db.ContentVersion()) {
 		t.Fatalf("@@content_version = %q, want %d", got, db.ContentVersion())
 	}
-	if got := semScalar(t, db, "SELECT @@engine_version"); !strings.Contains(got, "nss-nemo/") {
+	if got := semScalar(t, db, "SELECT @@engine_version"); !strings.Contains(got, "nemo/") {
 		t.Fatalf("@@engine_version = %q", got)
 	}
 	if got := semScalar(t, db, "SELECT @@database_name"); got == "" {

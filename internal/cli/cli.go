@@ -66,21 +66,21 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `nss-nemo is a local embedded relational database CLI.
+	fmt.Fprint(w, `nemo is a local embedded relational database CLI.
 
 usage:
-  nss-nemo <db> [--create]              interactive shell; --create makes a new database
-  nss-nemo -c "SQL" <db>                execute one SQL string
-  nss-nemo -f script.sql <db>           execute a SQL script
-  nss-nemo dump <db> --ddl -o schema.sql
-  nss-nemo dump <db> --data --table T --format sql|csv [-o out]
-  nss-nemo load <db> --table T --csv file [--header] [--null \N]
-  nss-nemo info <db|file.nmz>
-  nss-nemo checkpoint <db>
-  nss-nemo archive <db> [-o out.nmz]
-  nss-nemo extract file.nmz -o <dir> [--force]
-  nss-nemo vacuum <db>                 compact table pages and state
-  nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] [--dev <dir>]
+  nemo <db> [--create]                  interactive shell; --create makes a new database
+  nemo -c "SQL" <db>                    execute one SQL string
+  nemo -f script.sql <db>               execute a SQL script
+  nemo dump <db> --ddl -o schema.sql
+  nemo dump <db> --data --table T --format sql|csv [-o out]
+  nemo load <db> --table T --csv file [--header] [--null \N]
+  nemo info <db|file.nmz>
+  nemo checkpoint <db>
+  nemo archive <db> [-o out.nmz]
+  nemo extract file.nmz -o <dir> [--force]
+  nemo vacuum <db>                     compact table pages and state
+  nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] [--dev <dir>]
 `)
 }
 
@@ -113,7 +113,7 @@ func databaseExists(dir string) bool {
 }
 
 func missingDatabaseError(dir string) error {
-	return fmt.Errorf("database %q does not exist; create it with: nss-nemo %s --create", dir, dir)
+	return fmt.Errorf("database %q does not exist; create it with: %s %s --create", dir, engine.ProductName, dir)
 }
 
 func openExistingDB(dir string) (*engine.DB, error) {

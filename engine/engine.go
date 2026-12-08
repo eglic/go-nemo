@@ -918,4 +918,4 @@ func (d *DB) Close() error {
 }
 
 // EngineVersion is exposed to the CLI, web console and drivers.
-func EngineVersion() string { return "nss-nemo/0.4.0" }
+func EngineVersion() string { return engineVersionString }

@@ -83,6 +83,7 @@ type folderView struct {
 
 type pageData struct {
 	Title, Prefix, Active, DBPath, Version string
+	Product                                string
 	ContentVersion                         uint64
 	Schemas                                []schemaView
 	TableCount                             int
@@ -180,7 +181,7 @@ func (s *Server) routes() http.Handler {
 
 func (s *Server) pageData(title, active string) pageData {
 	return pageData{
-		Title: title, Prefix: s.cfg.Prefix, Active: active,
+		Title: title, Prefix: s.cfg.Prefix, Active: active, Product: engine.ProductName,
 		DBPath: s.cfg.Dir, Version: engine.EngineVersion(),
 		ContentVersion: s.cfg.DB.ContentVersion(), ReadOnly: s.cfg.ReadOnly,
 	}

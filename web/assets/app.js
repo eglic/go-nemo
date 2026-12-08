@@ -29,7 +29,8 @@
   if (closeForm) {
     closeForm.addEventListener("submit", async function (ev) {
       ev.preventDefault();
-      if (!confirm("关闭 nss-nemo web？")) return;
+      const product = document.body.dataset.product || "nemo";
+      if (!confirm("关闭 " + product + " web？")) return;
       try {
         await fetch(prefix + "/api/shutdown", { method: "POST" });
         setServerState(false);
