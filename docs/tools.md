@@ -59,10 +59,10 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 | `.tables` | 列出表 |
 | `.schema` | 输出当前 schema DDL |
 | `.version` | 输出版本 |
-| `.help` | 输出帮助 |
-| `.quit`、`.exit` | 退出 |
+| `.help` | 输出 SQL shell 命令帮助 |
+| `.quit`、`.exit`、`Ctrl+D` | 退出 |
 
-stdin 不是终端时按脚本模式读取全部输入。当前没有 readline 行编辑与多行续行，长语句建议放进 `-f` 文件。
+交互提示符为 `nemo[<数据库名>]>`。stdin 不是终端时按脚本模式读取全部输入。当前没有 readline 行编辑与多行续行，长语句建议放进 `-f` 文件。
 
 ### dump
 

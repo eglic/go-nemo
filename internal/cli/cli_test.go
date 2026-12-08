@@ -102,3 +102,23 @@ func TestInteractivePromptUsesNemoAndDBName(t *testing.T) {
 		t.Fatalf("prompt = %q", out.String())
 	}
 }
+
+func TestInteractiveCtrlDAndSQLHelp(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := &session{db: db, dbName: "nss"}
+	var out strings.Builder
+	if code := s.interactive(context.Background(), strings.NewReader(".help\n\x04"), &out, &out); code != exitOK {
+		t.Fatalf("code = %d, out=%q", code, out.String())
+	}
+	if !strings.Contains(out.String(), "SQL shell commands:") || strings.Contains(out.String(), "usage:") {
+		t.Fatalf("help = %q", out.String())
+	}
+	if !strings.Contains(out.String(), "Ctrl+D") {
+		t.Fatalf("help lacks Ctrl+D: %q", out.String())
+	}
+}

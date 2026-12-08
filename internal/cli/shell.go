@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -95,13 +96,18 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, engine.ProductName+" "+engine.EngineVersion())
 	fmt.Fprintln(stdout, "type .help for commands, .quit to exit")
-	sc := bufio.NewScanner(stdin)
+	br := bufio.NewReader(stdin)
 	for {
 		fmt.Fprintf(stdout, "%s[%s]> ", engine.ProductName, s.dbName)
-		if !sc.Scan() {
+		raw, err := readInteractiveLine(br)
+		if err == io.EOF {
 			return exitOK
 		}
-		line := strings.TrimSpace(sc.Text())
+		if err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
@@ -124,7 +130,7 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 	case ".quit", ".exit":
 		return errQuit
 	case ".help":
-		usage(stdout)
+		shellHelp(stdout)
 		return nil
 	case ".tables":
 		cat, err := s.db.Catalog(ctx)
@@ -282,6 +288,54 @@ func cellString(db *engine.DB, v engine.Value) string {
 }
 
 func runeLen(s string) int { return len([]rune(s)) }
+
+func readInteractiveLine(br *bufio.Reader) (string, error) {
+	var b strings.Builder
+	for {
+		c, err := br.ReadByte()
+		if err != nil {
+			if b.Len() > 0 {
+				return b.String(), nil
+			}
+			return "", err
+		}
+		switch c {
+		case 4, 26: // Ctrl+D / Windows Ctrl+Z
+			if b.Len() == 0 {
+				return "", io.EOF
+			}
+			return b.String(), nil
+		case '\n':
+			return b.String(), nil
+		case '\r':
+			continue
+		case 8, 127:
+			if b.Len() > 0 {
+				s := b.String()
+				_, n := utf8.DecodeLastRuneInString(s)
+				b.Reset()
+				b.WriteString(s[:len(s)-n])
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+}
+
+func shellHelp(w io.Writer) {
+	fmt.Fprint(w, `SQL shell commands:
+  .help       show this help
+  .tables     list tables
+  .schema     dump schema DDL
+  .version    show engine version
+  .quit       exit (also .exit, Ctrl+D)
+
+SQL:
+  Enter SQL and press Return to execute.
+  BEGIN / COMMIT / ROLLBACK manage transactions.
+  Use -c "SQL" or -f script.sql for non-interactive execution.
+`)
+}
 
 func isTerminal(r io.Reader) bool {
 	f, ok := r.(*os.File)
