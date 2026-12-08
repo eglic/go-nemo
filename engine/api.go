@@ -23,6 +23,7 @@ type ColumnInfo struct {
 	Length        int
 	Comment       string
 	EnumName      string
+	CaseMode      string
 }
 
 // TableInfo is a catalog snapshot of one table.
@@ -124,7 +125,7 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 				Name: col.Name, Type: col.Type.String(), Nullable: col.Nullable,
 				PrimaryKey: col.PrimaryKey, Unique: col.Unique,
 				AutoIncrement: col.AutoIncrement, HasDefault: col.HasDefault,
-				Default: col.Default.String(), Length: col.Length, Comment: col.Comment, EnumName: col.EnumName,
+				Default: col.Default.String(), Length: col.Length, Comment: col.Comment, EnumName: col.EnumName, CaseMode: col.CaseMode,
 			})
 		}
 		t.mu.RUnlock()

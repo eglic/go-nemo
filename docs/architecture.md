@@ -43,7 +43,7 @@ flowchart LR
 | `engine/index.go`、`btree.go` | 索引探测与磁盘 B+ 树 |
 | `engine/wal.go` | WAL 段、记录、analysis/redo/undo、checkpoint |
 | `engine/engine.go` | 打开/关闭、刷页、checkpoint、恢复入口 |
-| `engine/format_state.go` | state v6：注释、长度、复合约束、ENUM、JSON 原型 |
+| `engine/format_state.go` | state v7：注释、长度、复合约束、ENUM、JSON 原型 |
 | `driver` | `database/sql` 适配、DSN、进程内句柄 registry |
 | `internal/cli`、`internal/web` | 命令行与本地 Web 控制台 |
 
@@ -85,7 +85,7 @@ flowchart LR
 
 WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存 before/after 全页镜像，page 0 也纳入 WAL。
 
-state v6 保存表/列 COMMENT、VARCHAR 长度、表级复合 UNIQUE/PRIMARY KEY、全局 ENUM 定义、JSON TABLE 原型与对象数组子表关系。对象数组的 `$` Doc 仍是真相，隐藏子表是用于关系查询的附加物化结构。
+state v7 保存表/列 COMMENT、VARCHAR 长度、表级复合 UNIQUE/PRIMARY KEY、全局 ENUM 定义、JSON TABLE 原型与对象数组子表关系。对象数组的 `$` Doc 仍是真相，隐藏子表是用于关系查询的附加物化结构。
 
 ## 风险与取舍
 

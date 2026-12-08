@@ -548,6 +548,10 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 					return Result{}, fmt.Errorf("unknown enum type %q", c.EnumName)
 				}
 			}
+			if c.CaseMode != "" && c.Type != TypeChar && c.Type != TypeVarChar && c.Type != TypeText {
+				d.mu.Unlock()
+				return Result{}, fmt.Errorf("%s requires CHAR, VARCHAR or TEXT", strings.ToUpper(c.CaseMode))
+			}
 			c.Table = s.Name
 			if c.AutoIncrement || c.PrimaryKey {
 				c.PrimaryKey = true
@@ -1007,6 +1011,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		if err := d.ensureJSONDoc(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
+		normalizeCases(cols, row)
 		if err := checkNotNull(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
@@ -1217,6 +1222,20 @@ func firstConflictCol(m map[int]bool) int {
 
 // checkNotNull enforces column-level NOT NULL on a complete candidate row.
 // PRIMARY KEY and AUTOINCREMENT columns carry Nullable=false as well.
+func normalizeCases(cols []Column, row Row) {
+	for i, c := range cols {
+		if i >= len(row) || row[i].IsNull() {
+			continue
+		}
+		switch c.CaseMode {
+		case "upper":
+			row[i] = StringOf(c.Type, strings.ToUpper(row[i].S))
+		case "lower":
+			row[i] = StringOf(c.Type, strings.ToLower(row[i].S))
+		}
+	}
+}
+
 func checkLengths(table string, cols []Column, row Row) error {
 	for i, c := range cols {
 		if c.Length <= 0 || i >= len(row) || row[i].IsNull() {
@@ -1369,6 +1388,7 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			t.mu.Unlock()
 			return d.dmlAbort(tx, err)
 		}
+		normalizeCases(t.Cols, next)
 		if err := checkLengths(s.Table, t.Cols, next); err != nil {
 			t.mu.Unlock()
 			return d.dmlAbort(tx, err)

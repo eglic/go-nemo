@@ -17,7 +17,7 @@
 | 6 | `DOUBLE` | `DOUBLE PRECISION`、`FLOAT8`、`FLOAT` | 8 字节浮点 |
 | 7 | `NUMERIC` | `DECIMAL` | scaled `int64` 定点数 |
 | 8 | `CHAR` | `BPCHAR` | 长度不校验 |
-| 9 | `VARCHAR` | `STRING`、`CHARACTER VARYING` | `VARCHAR(N)` 持久化并在写入时校验 |
+| 9 | `VARCHAR` | `STRING`、`CHARACTER VARYING` | `VARCHAR(N)` 长度校验；可加 `LOWER`/`UPPER` 修饰 |
 | 10 | `TEXT` | 无 | 变长文本 |
 | 11 | `BYTEA` | `BLOB`、`BINARY`、`BYTES` | 原始字节；文本输入按 hex 解析 |
 | 12 | `DATE` | 无 | epoch 天数 |
@@ -73,6 +73,24 @@ SELECT user_setting.$.user_id FROM user_setting;
 | `@@error_log` | 读写 | 错误日志开关 |
 | `@@point_precision` | 读写 | POINT 显示精度 |
 | `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
+
+### 新函数
+
+```text
+json_new_object()
+json_object_set(json, key, value)
+json_object_unset(json, key)
+json_new_array()
+json_array_push(json, value)
+json_array_pop(json)
+json_array_shift(json)
+nss_cipher_generate([length])
+nss_cipher_evaluate(text)
+```
+
+`json_array_pop` / `json_array_shift` 返回修改后的 JSON 数组，不返回被移除元素。
+`nss_cipher_generate` 默认 12 位，范围 4..64，字符集为大小写字母和数字。
+`nss_cipher_evaluate` 返回估算猜测熵 E（bit，保留两位小数），算法版本为 `nss-cipher/1`。
 
 ### 条件语句
 
@@ -138,6 +156,7 @@ SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
 - 列级 `CHECK` 会执行；表级 `CHECK` 目前只解析、不执行。
 - `UNIQUE` 的 NULL 语义按当前实现处理：含 NULL 的复合键不参与冲突。
 - `VARCHAR(n)`/`CHAR(n)` 的 `n` 会持久化并在 INSERT/UPDATE 时按字符数校验。
+- `CHAR`/`VARCHAR`/`TEXT` 支持 `LOWER` / `UPPER` 列修饰；写入和更新时自动规范化，索引使用规范化后的值。
 - 当前 state 版本为 v6；旧库按重建处理。
 - 列注释可内联 `COMMENT '...'`，表/列也支持 `COMMENT ON` 和 `ALTER TABLE ... COMMENT='...'`。
 - `NOT NULL` 可解析，但当前 INSERT/UPDATE 不强制执行。

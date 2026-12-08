@@ -172,6 +172,9 @@ func tableDDL(t engine.TableInfo) string {
 		if c.HasDefault {
 			parts = append(parts, "DEFAULT", defaultLiteral(c.Type, c.Default))
 		}
+		if c.CaseMode != "" {
+			parts = append(parts, strings.ToUpper(c.CaseMode))
+		}
 		if c.Comment != "" {
 			parts = append(parts, "COMMENT", quoteSQL(c.Comment))
 		}

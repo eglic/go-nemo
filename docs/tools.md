@@ -186,4 +186,4 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-12-07 | 0.4 | 合并 master 0.4 线；CLI/Web 合并主线、Python 绑定移除 |
-| 2026-12-08 | 0.4 | state v6、CHECKPOINT、SQLite 下推、ENUM、JSON TABLE |
+| 2026-12-08 | 0.4 | state v7、CHECKPOINT、SQLite 下推、ENUM、JSON TABLE |

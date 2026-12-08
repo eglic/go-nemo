@@ -27,7 +27,7 @@ var (
 )
 
 const (
-	stateFormatVersion = 6
+	stateFormatVersion = 7
 	catalogVersion     = 1
 )
 
@@ -355,6 +355,7 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 			w.u32(uint32(c.Length))
 			w.str(c.Comment)
 			w.str(c.EnumName)
+			w.str(c.CaseMode)
 		}
 		w.u64(t.RootPage)
 		// Records carry their logical row id in the record header. Open scans
@@ -535,6 +536,9 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 					return nil, nil, nil, nil, nil, nil, nil, err
 				}
 				if col.EnumName, err = r.str(); err != nil {
+					return nil, nil, nil, nil, nil, nil, nil, err
+				}
+				if col.CaseMode, err = r.str(); err != nil {
 					return nil, nil, nil, nil, nil, nil, nil, err
 				}
 			}

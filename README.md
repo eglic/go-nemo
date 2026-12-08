@@ -20,7 +20,7 @@ nss-nemo 是用 Go 实现的嵌入式关系型数据库，以库的形式链接�
 | 事务 | 快照隔离、savepoint；提交先写 WAL 再发布 |
 | 存储 | 自有 `data.nm` 格式；页缓存、粗粒度行窗口、磁盘 B+ 树 |
 | 完整性 | 主键、复合 UNIQUE/PRIMARY KEY（CHECK 语义）、NOT NULL、CHECK、外键；约束随 state 提交 |
-| 元数据 | 表/列 COMMENT、VARCHAR(N) 长度、全局 ENUM；state v6 自描述 |
+| 元数据 | 表/列 COMMENT、VARCHAR(N) 长度、全局 ENUM；state v7 自描述 |
 | JSON | JSON TABLE、PROTOTYPE 默认/校验、顶层/嵌套/数组下标路径、对象数组隐藏子表 |
 | 外部数据 | 只读 SQLite schema，简单 SELECT 下推；CSV 通过 load/import |
 | 版本 | content version 在 header；MVCC 水位与可选版本日志 |
@@ -78,6 +78,7 @@ Web 默认绑定 `127.0.0.1:8888`，模板和 assets 通过 `go:embed` 打进二
 | [兼容性](docs/compatibility.md) | 格式版本、API 边界与升级规则 | 迁移与集成 |
 | [性能](docs/performance.md) | 本机读写基线与测量方法 | 评估者 |
 | [Web 控制台](docs/web.md) | 页面、查询历史、探活与关闭 | 使用与运维 |
+| [SQL 待办](docs/sql-todo.md) | 已知未实现/受限能力 | 开发与迁移 |
 | [实现来源](docs/provenance.md) | 独立实现与代码来源声明 | 评审与合规 |
 
 ## 许可
@@ -90,4 +91,4 @@ Web 默认绑定 `127.0.0.1:8888`，模板和 assets 通过 `go:embed` 打进二
 | --- | --- | --- |
 | 2026-12-07 | 0.4 | 自有格式、粗粒度行存储、B+ 树与稀疏写路径；移除外部兼容承诺 |
 | 2026-12-07 | 0.4 | CLI/Web 合并主线；移除 Python 绑定与旧分支 |
-| 2026-12-08 | 0.4 | SQLite 只读下推、CHECKPOINT、state v6、ENUM、JSON TABLE |
+| 2026-12-08 | 0.4 | SQLite 只读下推、CHECKPOINT、state v7、ENUM、JSON TABLE |

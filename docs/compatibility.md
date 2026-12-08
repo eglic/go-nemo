@@ -22,7 +22,7 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | --- | --- |
 | Go API | `database/sql` 驱动入口；公开方法与错误类型按 0.x 版本演进 |
 | SQL | 文档列出的语法与类型；JSON TABLE/ENUM/复合 CHECK 见 SQL 参考 |
-| 磁盘格式 | 当前 state v6；只保证当前开发线，旧库按重建处理 |
+| 磁盘格式 | 当前 state v7；只保证当前开发线，旧库按重建处理 |
 | 崩溃恢复 | WAL、checkpoint、约束、索引根和 content version 的现有测试矩阵 |
 | Python | 不提供；主线已移除 Python 绑定与 C ABI |
 
@@ -56,4 +56,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-12-07 | 1.0 | 重写兼容性文档：移除 外部 承诺，改为自有格式/API 边界 |
-| 2026-12-08 | 0.4 | state v6；JSON TABLE、ENUM、复合约束与 SQLite 只读下推 |
+| 2026-12-08 | 0.4 | state v7；JSON TABLE、ENUM、复合约束与 SQLite 只读下推 |

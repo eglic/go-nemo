@@ -133,6 +133,20 @@
 | `dict_merge` | 字典, 字典 | 字典 | 后者覆盖前者 |
 | `dict_to_json` | 字典 | TEXT | JSON 文本 |
 
+### JSON 对象/数组修改与口令
+
+| 函数 | 说明 |
+| --- | --- |
+| `json_new_object()` | 空 JSON 对象 |
+| `json_object_set(json,key,value)` | 设置对象字段 |
+| `json_object_unset(json,key)` | 删除对象字段 |
+| `json_new_array()` | 空 JSON 数组 |
+| `json_array_push(json,value)` | 追加元素，返回数组 |
+| `json_array_pop(json)` | 删除末元素，返回数组 |
+| `json_array_shift(json)` | 删除首元素，返回数组 |
+| `nss_cipher_generate([len])` | 默认 12 位随机大小写字母/数字，4..64 |
+| `nss_cipher_evaluate(str)` | 估算猜测熵 E（bit，两位小数） |
+
 ### JSON 与 JSONB
 
 普通表不能使用 JSON/JSONB 列；JSON 文档请使用 JSON TABLE。以下函数仍可用于表达式和 JSON TABLE 的 `$` 文档。

@@ -1553,6 +1553,13 @@ func (p *xparser) parseColumnDef() (Column, error) {
 		case "AUTOINCREMENT", "AUTO_INCREMENT", "IDENTITY":
 			p.next()
 			col.AutoIncrement = true
+		case "UPPER", "LOWER":
+			mode := strings.ToLower(p.cur().text)
+			p.next()
+			if col.Type != TypeChar && col.Type != TypeVarChar && col.Type != TypeText {
+				return col, fmt.Errorf("%s requires CHAR, VARCHAR or TEXT", strings.ToUpper(mode))
+			}
+			col.CaseMode = mode
 		case "COMMENT":
 			p.next()
 			t := p.next()

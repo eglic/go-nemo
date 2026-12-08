@@ -63,6 +63,7 @@ type Column struct {
 	Length    int    `json:"length,omitempty"`
 	Comment   string `json:"comment,omitempty"`
 	EnumName  string `json:"enum_name,omitempty"`
+	CaseMode  string `json:"case_mode,omitempty"`
 }
 
 type tupleColumn struct {

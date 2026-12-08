@@ -779,9 +779,45 @@ func init() {
 		b, _ := json.Marshal(v)
 		return StringValue(string(b)), nil
 	})
+	registerBuiltin("json_new_object", func(a []Value) (Value, error) {
+		return StringOf(TypeJSONB, "{}"), nil
+	})
+	registerBuiltin("json_object_set", func(a []Value) (Value, error) {
+		return jsonObjectSet(arg(a, 0), asString(arg(a, 1)), arg(a, 2), false)
+	})
+	registerBuiltin("json_object_unset", func(a []Value) (Value, error) {
+		return jsonObjectSet(arg(a, 0), asString(arg(a, 1)), NullValue(), true)
+	})
+	registerBuiltin("json_new_array", func(a []Value) (Value, error) {
+		return StringOf(TypeJSONB, "[]"), nil
+	})
+	registerBuiltin("json_array_push", func(a []Value) (Value, error) {
+		return jsonArrayMutate(arg(a, 0), arg(a, 1), "push")
+	})
+	registerBuiltin("json_array_pop", func(a []Value) (Value, error) {
+		return jsonArrayMutate(arg(a, 0), NullValue(), "pop")
+	})
+	registerBuiltin("json_array_shift", func(a []Value) (Value, error) {
+		return jsonArrayMutate(arg(a, 0), NullValue(), "shift")
+	})
 	registerBuiltin("jsonb_extract", builtins["json_extract"])
 	registerBuiltin("jsonb_contains", builtins["json_contains"])
 	registerBuiltin("jsonb_set", builtins["json_set"])
+
+	registerBuiltin("nss_cipher_generate", func(a []Value) (Value, error) {
+		n := cipherDefaultLength
+		if len(a) > 0 && !a[0].IsNull() {
+			n = int(asInt(a[0]))
+		}
+		s, err := generateCipher(n)
+		if err != nil {
+			return NullValue(), err
+		}
+		return StringValue(s), nil
+	})
+	registerBuiltin("nss_cipher_evaluate", func(a []Value) (Value, error) {
+		return FloatValue(evaluateCipher(asString(arg(a, 0)))), nil
+	})
 
 	// ---- temporal ----
 	registerBuiltin("current_date", func(a []Value) (Value, error) {
@@ -1173,4 +1209,53 @@ func FunctionNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func jsonObjectSet(v Value, key string, val Value, remove bool) (Value, error) {
+	root, err := parseJSON(v)
+	if err != nil {
+		return NullValue(), err
+	}
+	m, ok := root.(map[string]any)
+	if !ok {
+		return NullValue(), fmt.Errorf("JSON object expected")
+	}
+	if remove {
+		delete(m, key)
+	} else {
+		m[key] = toJSONable(val)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return NullValue(), err
+	}
+	return StringOf(TypeJSONB, string(b)), nil
+}
+
+func jsonArrayMutate(v Value, val Value, op string) (Value, error) {
+	root, err := parseJSON(v)
+	if err != nil {
+		return NullValue(), err
+	}
+	arr, ok := root.([]any)
+	if !ok {
+		return NullValue(), fmt.Errorf("JSON array expected")
+	}
+	switch op {
+	case "push":
+		arr = append(arr, toJSONable(val))
+	case "pop":
+		if len(arr) > 0 {
+			arr = arr[:len(arr)-1]
+		}
+	case "shift":
+		if len(arr) > 0 {
+			arr = arr[1:]
+		}
+	}
+	b, err := json.Marshal(arr)
+	if err != nil {
+		return NullValue(), err
+	}
+	return StringOf(TypeJSONB, string(b)), nil
 }
