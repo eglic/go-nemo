@@ -59,4 +59,23 @@
 <div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>还没有模式</strong><span>当前数据库没有可显示的模式。</span></div>
 {{end}}
 </section>
+
+<section class="panel">
+<div class="panel-head">
+<div><h2>全局变量</h2><p class="panel-sub">当前数据库的 @@ 系统变量。</p></div>
+<span class="count">{{len .Globals}}</span>
+</div>
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">变量</th><th scope="col">值</th><th scope="col">权限</th></tr></thead>
+<tbody>
+{{range .Globals}}<tr>
+<td><span class="mono">{{.Name}}</span></td>
+<td><span class="strong">{{.Value}}</span></td>
+<td>{{if .Writable}}<span class="tag local">读写</span>{{else}}<span class="tag">只读</span>{{end}}</td>
+</tr>{{end}}
+</tbody>
+</table>
+</div>
+</section>
 {{template "foot" .}}{{end}}

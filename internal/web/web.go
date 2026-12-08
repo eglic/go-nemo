@@ -99,6 +99,7 @@ type pageData struct {
 	FolderPath, ParentPath                 string
 	ReadOnly                               bool
 	Message                                string
+	Globals                                []engine.SystemVariable
 }
 
 func New(cfg Config) (*Server, error) {
@@ -240,6 +241,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	data := s.pageData("首页", "home")
 	data.Schemas = schemas
 	data.TableCount = tableCount
+	data.Globals = s.cfg.DB.SystemVariables()
 	s.render(w, r, "index", data)
 }
 

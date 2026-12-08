@@ -22,7 +22,7 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 W
 
 | URL | 内容 |
 | --- | --- |
-| `/` | 首页：引擎、content version、模式列表、本地/SQLite 图标 |
+| `/` | 首页：引擎、content version、全局变量、模式列表、本地/SQLite 图标 |
 | `/db/<schema>` | 模式页：表列表、表注释、ENUM/SEQUENCE |
 | `/db/<schema>/<table>` | 表页：表/字段注释、数据分页 |
 | `/query` | 查询页：SQL、结果表格、笔记本 |

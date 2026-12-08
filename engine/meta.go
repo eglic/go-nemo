@@ -43,3 +43,28 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 	}
 	return NullValue(), false
 }
+
+// SystemVariable is one SQL-visible @@variable for introspection.
+type SystemVariable struct {
+	Name     string
+	Value    string
+	Writable bool
+}
+
+// SystemVariables returns the current database-level variables. The order is
+// stable so web pages and tooling can render it directly.
+func (d *DB) SystemVariables() []SystemVariable {
+	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "engine_version", "database"}
+	out := make([]SystemVariable, 0, len(names))
+	for _, name := range names {
+		v, ok := d.systemVariable("@@" + name)
+		if !ok {
+			continue
+		}
+		out = append(out, SystemVariable{
+			Name: "@@" + name, Value: v.String(),
+			Writable: name == "error_log" || name == "point_precision" || name == "decimal_precision",
+		})
+	}
+	return out
+}
