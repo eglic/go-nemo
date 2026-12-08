@@ -101,6 +101,9 @@ func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stde
 	}
 	fmt.Fprintln(stdout, engine.ProductName+" "+engine.EngineVersion())
 	fmt.Fprintln(stdout, "type .help for commands, .quit to exit")
+	if f, ok := stdin.(*os.File); ok && isTerminal(f) {
+		return s.interactiveLiner(ctx, stdout, stderr)
+	}
 	br := bufio.NewReader(stdin)
 	for {
 		prompt := fmt.Sprintf("%s[%s.%s]> ", engine.ProductName, s.dbName, s.schema)
