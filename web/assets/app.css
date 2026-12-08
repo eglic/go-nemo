@@ -483,3 +483,25 @@ kbd { border: 1px solid var(--line-strong); border-bottom-width: 2px; border-rad
 .help-functions code { background:#f1f5f9; border:1px solid var(--line); border-radius:5px; padding:3px 7px; font-size:12px; }
 pre.code { background:#0f172a; color:#e5e7eb; }
 pre.code code { background:transparent; padding:0; color:inherit; }
+.editor-shell { position: relative; background:#0f172a; }
+.query-highlight {
+  position:absolute; inset:0; margin:0; padding:16px;
+  overflow:hidden; pointer-events:none; display:none;
+  color:#e2e8f0; background:transparent;
+  font:12px/1.7 var(--mono);
+  white-space:pre-wrap; overflow-wrap:break-word; tab-size:2;
+}
+.query-highlight code { font:inherit; background:transparent; color:inherit; padding:0; }
+.editor-shell .query-editor { position:relative; z-index:1; background:transparent; }
+.editor-shell.is-highlighted .query-editor { color:transparent; caret-color:#e2e8f0; }
+.editor-shell .query-editor::placeholder { color:#64748b; }
+.editor-shell .query-editor::selection { background:rgba(96,165,250,.35); }
+.editor-shell.is-highlighted .query-highlight { display:block; }
+.sql-kw { color:#93c5fd; font-weight:600; }
+.sql-str { color:#86efac; }
+.sql-comment { color:#94a3b8; font-style:italic; }
+.sql-num { color:#fbbf24; }
+.sql-param { color:#f0abfc; }
+@media (max-width: 720px) {
+  .query-highlight { padding:12px; }
+}

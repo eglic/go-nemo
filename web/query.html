@@ -20,7 +20,10 @@
 <span class="kbd"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd> 执行</span>
 <button type="submit"><i class="fa-solid fa-play" aria-hidden="true"></i> 执行</button>
 </div>
+<div class="editor-shell" id="sql-editor-shell">
+<pre class="query-highlight" id="query-highlight" aria-hidden="true"><code></code></pre>
 <textarea class="query-editor" name="sql" id="query-sql" aria-label="SQL 查询" spellcheck="false" placeholder="SELECT * FROM main.t LIMIT 20">{{.QuerySQL}}</textarea>
+</div>
 </form>
 
 {{if .QueryError}}<div class="alert error" role="alert"><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> {{.QueryError}}</div>{{end}}
