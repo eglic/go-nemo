@@ -47,12 +47,13 @@ func (c *rowCtx) clone() *rowCtx {
 }
 
 type evalEnv struct {
-	db     *DB
-	args   []any
-	tx     *Tx
-	agg    *aggState
-	window *windowCtx
-	rowIdx int
+	db         *DB
+	args       []any
+	tx         *Tx
+	agg        *aggState
+	window     *windowCtx
+	rowIdx     int
+	constCache map[*funcExpr]Value
 }
 
 type windowCtx struct {
@@ -191,6 +192,14 @@ func (d *DB) showX(ctx context.Context, s *xshow) (ResultSet, error) {
 		schema := s.Schema
 		if schema == "" {
 			schema = "main"
+		}
+		if schema == "metadata" {
+			out := virtualTableNames()
+			rs := ResultSet{Columns: []string{"Tables_in_metadata"}, ColumnTypes: []Type{TypeText}}
+			for _, name := range out {
+				rs.Rows = append(rs.Rows, Row{StringValue(name)})
+			}
+			return rs, nil
 		}
 		d.mu.RLock()
 		names := make([]string, 0, len(d.tables))
@@ -1879,6 +1888,9 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 // The latter closes the gap between in-memory publication and the WAL commit
 // record that advances the visibility watermark.
 func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
+	if strings.HasPrefix(name, "metadata.") {
+		return d.virtualTable(name)
+	}
 	if d.readHook != nil {
 		d.readHook(name)
 	}
@@ -3190,6 +3202,30 @@ func (d *DB) evalFunc(x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {
 		return d.evalAggregate(name, x, c, env)
 	}
 	switch name {
+	case "passwd":
+		if len(x.Args) != 1 {
+			return NullValue(), fmt.Errorf("PASSWD requires one argument")
+		}
+		if env.constCache != nil {
+			if v, ok := env.constCache[x]; ok {
+				return v, nil
+			}
+		}
+		v, err := evalX(x.Args[0], c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if v.IsNull() {
+			return NullValue(), nil
+		}
+		out := env.db.passwdValue(asString(v))
+		if _, literal := x.Args[0].(*litExpr); literal {
+			if env.constCache == nil {
+				env.constCache = make(map[*funcExpr]Value)
+			}
+			env.constCache[x] = out
+		}
+		return out, nil
 	case "nextval", "currval", "nextval_range":
 		args := make([]Value, 0, len(x.Args))
 		for _, a := range x.Args {

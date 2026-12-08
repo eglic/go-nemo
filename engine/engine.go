@@ -149,6 +149,8 @@ type DB struct {
 	externalSchemas map[string]bool
 	externalSources []*sqliteSource
 	enums           map[string]*EnumDef
+	passwordSalt    string
+	secretsVisible  atomic.Bool
 	nextTx          uint64
 	closed          bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
@@ -268,6 +270,13 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		_ = pf.close()
 		return fail(err)
 	}
+	if fresh {
+		salt, err := generateCipher(16)
+		if err != nil {
+			return cleanup(err)
+		}
+		d.passwordSalt = salt
+	}
 	wm, err := newWALManager(filepath.Join(dir, "wal"))
 	if err != nil {
 		_ = pf.close()
@@ -327,6 +336,18 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		d.mu.Unlock()
 		if ckptErr != nil {
 			return cleanup(fmt.Errorf("checkpoint after recovery: %w", ckptErr))
+		}
+	}
+	if d.passwordSalt == "" {
+		salt, err := generateCipher(16)
+		if err != nil {
+			return cleanup(err)
+		}
+		d.passwordSalt = salt
+		if !opts.ReadOnly {
+			if err := d.persistPages(); err != nil {
+				return cleanup(err)
+			}
 		}
 	}
 	if err := d.attachSQLiteSchemas(); err != nil {
@@ -419,7 +440,7 @@ func (d *DB) loadPages() error {
 	if err != nil {
 		return err
 	}
-	sequences, views, tables, indexes, schemas, constraints, enums, err := deserializeStatePayload(payload)
+	sequences, views, tables, indexes, schemas, constraints, enums, passwordSalt, err := deserializeStatePayload(payload)
 	if err != nil {
 		return err
 	}
@@ -453,6 +474,7 @@ func (d *DB) loadPages() error {
 	d.indexes = indexes
 	d.constraints = constraints
 	d.enums = enums
+	d.passwordSalt = passwordSalt
 	return nil
 }
 

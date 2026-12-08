@@ -818,6 +818,15 @@ func init() {
 	registerBuiltin("nss_cipher_evaluate", func(a []Value) (Value, error) {
 		return FloatValue(evaluateCipher(asString(arg(a, 0)))), nil
 	})
+	registerBuiltin("md5", func(a []Value) (Value, error) {
+		return md5Value(asString(arg(a, 0))), nil
+	})
+	registerBuiltin("sha1", func(a []Value) (Value, error) {
+		return sha1Value(asString(arg(a, 0))), nil
+	})
+	registerBuiltin("passwd", func(a []Value) (Value, error) {
+		return NullValue(), fmt.Errorf("PASSWD requires database context")
+	})
 
 	// ---- temporal ----
 	registerBuiltin("current_date", func(a []Value) (Value, error) {

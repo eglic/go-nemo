@@ -73,6 +73,7 @@ SELECT user_setting.$.user_id FROM user_setting;
 | `@@error_log` | 读写 | 错误日志开关 |
 | `@@point_precision` | 读写 | POINT 显示精度 |
 | `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
+| `@@password_salt` | 只读 | 16 位密码盐；Web/database/sql 返回 16 个星号，CLI 返回明文 |
 
 ### 新函数
 
@@ -91,6 +92,50 @@ nss_cipher_evaluate(text)
 `json_array_pop` / `json_array_shift` 返回修改后的 JSON 数组，不返回被移除元素。
 `nss_cipher_generate` 默认 12 位，范围 4..64，字符集为大小写字母和数字。
 `nss_cipher_evaluate` 返回估算猜测熵 E（bit，保留两位小数），算法版本为 `nss-cipher/1`。
+
+### metadata 虚拟 schema
+
+只读虚拟 schema，数据在查询时由 Catalog 生成，不写页、不写 WAL：
+
+```text
+metadata.schemas
+metadata.tables
+metadata.columns
+metadata.sequences
+metadata.enums
+metadata.indexes
+metadata.views
+```
+
+示例：
+
+```sql
+SELECT table_schema, table_name, comment
+FROM metadata.tables
+ORDER BY table_schema, table_name;
+
+SELECT column_name, data_type, is_nullable, column_default
+FROM metadata.columns
+WHERE table_schema = 'main' AND table_name = 'roule'
+ORDER BY ordinal_position;
+```
+
+### 密码函数
+
+```text
+MD5(text)        十六进制 MD5
+SHA1(text)       十六进制 SHA1
+PASSWD(text)     使用数据库 @@password_salt 的 SHA-256 单向摘要
+```
+
+`PASSWD('123456')` 可用于比较：
+
+```sql
+SELECT * FROM user
+WHERE name = 'eglic' AND passwd = PASSWD('123456');
+```
+
+`PASSWD` 对字面量参数在单次查询内缓存；不同数据库盐值不同。
 
 ### 条件语句
 

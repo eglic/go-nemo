@@ -64,6 +64,7 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return exitError
 	}
 	defer db.Close()
+	db.SetSecretsVisible(true)
 	s := &session{db: db}
 	defer s.close()
 

@@ -146,6 +146,8 @@
 | `json_array_shift(json)` | 删除首元素，返回数组 |
 | `nss_cipher_generate([len])` | 默认 12 位随机大小写字母/数字，4..64 |
 | `nss_cipher_evaluate(str)` | 估算猜测熵 E（bit，两位小数） |
+| `MD5(text)` / `SHA1(text)` | 十六进制哈希 |
+| `PASSWD(text)` | 使用 `@@password_salt` 的带盐 SHA-256 摘要 |
 
 ### JSON 与 JSONB
 

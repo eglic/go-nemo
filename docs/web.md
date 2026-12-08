@@ -28,7 +28,7 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 W
 | `/query` | 查询页：SQL、结果表格、笔记本 |
 | `/events` | error.log 最近 20/50/100/200 条 |
 | `/folder` | 数据库目录文件列表；`?path=wal` 可进入子目录 |
-| `/help` | 类型、函数、CREATE TABLE / CREATE JSON TABLE 示例 |
+| `/help` | 类型、函数、CREATE TABLE / CREATE JSON TABLE 示例；`@@password_salt` 在 Web 展示为星号 |
 
 默认 schema 为 `main`。外部 SQLite 文件 `region.db` 对应 `/db/region`，表 URL 为 `/db/region/region_a`。
 

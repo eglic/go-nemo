@@ -427,19 +427,20 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 			w.str(v)
 		}
 	}
+	w.str(d.passwordSalt)
 	return w.b, nil
 }
 
 // deserializeStatePayload loads the NST1 payload. Rows still need to be read
 // from their record identifiers by the caller.
-func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string, map[string]*Table, map[string]*IndexMeta, map[string]uint32, map[string][]columnConstraint, map[string]*EnumDef, error) {
+func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string, map[string]*Table, map[string]*IndexMeta, map[string]uint32, map[string][]columnConstraint, map[string]*EnumDef, string, error) {
 	if len(b) < len(stateMagic) || string(b[:8]) != string(stateMagic[:]) {
-		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("invalid NEMOSTA1 magic")
+		return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("invalid NEMOSTA1 magic")
 	}
 	r := &binReader{b: b[8:]}
 	version := r.u32()
 	if version != stateFormatVersion {
-		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("unsupported state version %d", version)
+		return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("unsupported state version %d", version)
 	}
 	sequences := make(map[string]*Sequence)
 	n := r.u32()
@@ -447,7 +448,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		s := &Sequence{}
 		var err error
 		if s.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		s.CurrentVal = r.i64()
 		s.StartWith = r.i64()
@@ -483,11 +484,11 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	for i := uint32(0); i < n; i++ {
 		name, err := r.str()
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		sql, err := r.str()
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		views[name] = sql
 	}
@@ -498,26 +499,26 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		t := &Table{}
 		var err error
 		if t.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		t.AutoColIdx = r.u64()
 		if t.AutoSeqName, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		cols := r.u32()
 		for c := uint32(0); c < cols; c++ {
 			col := Column{}
 			if col.Name, err = r.str(); err != nil {
-				return nil, nil, nil, nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, nil, "", err
 			}
 			col.Type = Type(r.u32())
 			col.Nullable = r.u8() != 0
 			if _, err = r.str(); err != nil { // column.table
-				return nil, nil, nil, nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, nil, "", err
 			}
 			col.AutoIncrement = r.u8() != 0
 			if col.SequenceName, err = r.str(); err != nil {
-				return nil, nil, nil, nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, nil, "", err
 			}
 			if version >= 3 {
 				col.PrimaryKey = r.u8() != 0
@@ -526,20 +527,20 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 				if col.HasDefault {
 					col.Default, err = r.value()
 					if err != nil {
-						return nil, nil, nil, nil, nil, nil, nil, err
+						return nil, nil, nil, nil, nil, nil, nil, "", err
 					}
 				}
 			}
 			if version >= 6 {
 				col.Length = int(r.u32())
 				if col.Comment, err = r.str(); err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				if col.EnumName, err = r.str(); err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				if col.CaseMode, err = r.str(); err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 			}
 			t.Cols = append(t.Cols, col)
@@ -552,7 +553,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 				for k := uint32(0); k < cols; k++ {
 					v, err := r.value()
 					if err != nil {
-						return nil, nil, nil, nil, nil, nil, nil, err
+						return nil, nil, nil, nil, nil, nil, nil, "", err
 					}
 					row = append(row, v)
 				}
@@ -565,7 +566,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 			for j := uint32(0); j < count; j++ {
 				id, err := r.recordID()
 				if err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				t.RecordIDs = append(t.RecordIDs, id)
 				if version >= 4 {
@@ -573,12 +574,12 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 				}
 			}
 			if version < 5 && (count == 0) != (t.RootPage == 0) {
-				return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("inconsistent table page root")
+				return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("inconsistent table page root")
 			}
 		}
 		if version >= 6 {
 			if t.Comment, err = r.str(); err != nil {
-				return nil, nil, nil, nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, nil, "", err
 			}
 			ng := r.u32()
 			t.UniqueGroups = make([][]string, 0, ng)
@@ -588,7 +589,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 				for k := uint32(0); k < nc; k++ {
 					name, err := r.str()
 					if err != nil {
-						return nil, nil, nil, nil, nil, nil, nil, err
+						return nil, nil, nil, nil, nil, nil, nil, "", err
 					}
 					group = append(group, name)
 				}
@@ -599,19 +600,19 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 			for j := uint32(0); j < np; j++ {
 				name, err := r.str()
 				if err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				t.PrimaryKey = append(t.PrimaryKey, name)
 			}
 			if !r.empty() {
 				jsonText, err := r.str()
 				if err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				if jsonText != "" {
 					t.JSON = &JSONTableDef{}
 					if err := json.Unmarshal([]byte(jsonText), t.JSON); err != nil {
-						return nil, nil, nil, nil, nil, nil, nil, err
+						return nil, nil, nil, nil, nil, nil, nil, "", err
 					}
 				}
 			}
@@ -625,13 +626,13 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		idx := &IndexMeta{}
 		var err error
 		if idx.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		if idx.Table, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		if idx.Column, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		idx.Unique = r.u8() != 0
 		if version >= 4 {
@@ -645,28 +646,28 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		for i := uint32(0); i < n; i++ {
 			table, err := r.str()
 			if err != nil {
-				return nil, nil, nil, nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, nil, "", err
 			}
 			count := r.u32()
 			list := make([]columnConstraint, 0, count)
 			for j := uint32(0); j < count; j++ {
 				var c columnConstraint
 				if c.Column, err = r.str(); err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				if c.Check, err = r.str(); err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				if c.RefTable, err = r.str(); err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				if c.RefColumn, err = r.str(); err != nil {
-					return nil, nil, nil, nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}
 				if c.Check != "" {
 					c.checkExpr, err = parseExprOnly(c.Check)
 					if err != nil {
-						return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("constraint %s.%s: %w", table, c.Column, err)
+						return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("constraint %s.%s: %w", table, c.Column, err)
 					}
 				}
 				list = append(list, c)
@@ -680,21 +681,28 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		e := &EnumDef{}
 		var err error
 		if e.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
 		count := r.u32()
 		e.Values = make([]string, 0, count)
 		for j := uint32(0); j < count; j++ {
 			v, err := r.str()
 			if err != nil {
-				return nil, nil, nil, nil, nil, nil, nil, err
+				return nil, nil, nil, nil, nil, nil, nil, "", err
 			}
 			e.Values = append(e.Values, v)
 		}
 		enums[e.Name] = e
 	}
+	passwordSalt := ""
 	if !r.empty() {
-		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("trailing bytes in state payload")
+		var err error
+		if passwordSalt, err = r.str(); err != nil {
+			return nil, nil, nil, nil, nil, nil, nil, "", err
+		}
+	}
+	if !r.empty() {
+		return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("trailing bytes in state payload")
 	}
 	// NST1 stores bare table names for legacy compatibility. Restore Go's
 	// internal schema-qualified keys from the reserved table/schema entries.
@@ -707,7 +715,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	for _, idx := range indexes {
 		idx.Table = internalTableName(idx.Table, schemas, tableSchemas)
 	}
-	return sequences, views, restoredTables, indexes, schemas, constraints, enums, nil
+	return sequences, views, restoredTables, indexes, schemas, constraints, enums, passwordSalt, nil
 }
 
 // Catalog serialization. The payload matches CatalogSerializer::save: IDs are
