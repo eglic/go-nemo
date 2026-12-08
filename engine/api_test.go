@@ -159,8 +159,17 @@ func TestContentVersionAndSystemVariables(t *testing.T) {
 	if got := semScalar(t, db, "SELECT @@engine_version"); !strings.Contains(got, "nss-nemo/") {
 		t.Fatalf("@@engine_version = %q", got)
 	}
-	if got := semScalar(t, db, "SELECT @@database"); got == "" {
-		t.Fatal("@@database is empty")
+	if got := semScalar(t, db, "SELECT @@database_name"); got == "" {
+		t.Fatal("@@database_name is empty")
+	}
+	if got := semScalar(t, db, "SELECT @@database_path"); got == "" {
+		t.Fatal("@@database_path is empty")
+	}
+	if got := semScalar(t, db, "SELECT @@database_date"); got == "" {
+		t.Fatal("@@database_date is empty")
+	}
+	if got := semScalar(t, db, "SELECT @@database_size"); got == "" {
+		t.Fatal("@@database_size is empty")
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)

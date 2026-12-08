@@ -41,7 +41,7 @@ func TestPagesAndAPIQuery(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
 	h := srv.routes()
-	for _, path := range []string{"/", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal"} {
+	for _, path := range []string{"/", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal", "/help"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

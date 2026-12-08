@@ -1163,3 +1163,14 @@ func toJSONablePipe(a []Value) (Value, error) {
 	}
 	return StringValue(string(b)), nil
 }
+
+// FunctionNames returns the registered scalar/aggregate function names in
+// stable order for documentation and web help.
+func FunctionNames() []string {
+	names := make([]string, 0, len(builtins))
+	for name := range builtins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}

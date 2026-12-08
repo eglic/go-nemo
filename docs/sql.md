@@ -58,6 +58,22 @@ SELECT user_setting.$.user_id FROM user_setting;
 
 当前基础能力：原始 `$` JSONB 文档、原型标量字段、顶层默认值、顶层/嵌套 `$.field` 路径、数组下标路径 `$.items[1].sku`、`ALTER JSON TABLE ... MODIFY PROTOTYPE ADD`、原型元数据持久化。对象数组会生成隐藏子表 `<table>__<field>`，保存 `__parent`、`__ordinal` 和子字段；INSERT/UPDATE 会重新同步该父行的子表行，完整路径 JOIN 仍待实现。
 
+### 系统变量
+
+常用 `@@` 变量：
+
+| 变量 | 权限 | 说明 |
+| --- | --- | --- |
+| `@@content_version` | 只读 | 当前内容版本 |
+| `@@database_name` | 只读 | 数据库目录名 |
+| `@@database_path` | 只读 | 数据库目录路径 |
+| `@@database_date` | 只读 | 数据库创建日期 |
+| `@@database_size` | 只读 | 目录占用字节数 |
+| `@@engine_version` | 只读 | 引擎版本 |
+| `@@error_log` | 读写 | 错误日志开关 |
+| `@@point_precision` | 读写 | POINT 显示精度 |
+| `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
+
 ### 条件语句
 
 nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内的过程式 `IF`。目前只有 `CASE` 表达式和 DDL 的 `IF [NOT] EXISTS` 子句。

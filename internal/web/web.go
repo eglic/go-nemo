@@ -100,6 +100,7 @@ type pageData struct {
 	ReadOnly                               bool
 	Message                                string
 	Globals                                []engine.SystemVariable
+	Functions                              []string
 }
 
 func New(cfg Config) (*Server, error) {
@@ -159,6 +160,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/query", s.handleQuery)
 	mux.HandleFunc("/events", s.handleEvents)
 	mux.HandleFunc("/folder", s.handleFolder)
+	mux.HandleFunc("/help", s.handleHelp)
 	mux.HandleFunc("/db/", s.handleDB)
 	mux.HandleFunc("/api/query", s.handleAPIQuery)
 	mux.HandleFunc("/api/history/pin", s.handleHistoryPin)
@@ -394,6 +396,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "events", data)
 }
 
+func (s *Server) handleHelp(w http.ResponseWriter, r *http.Request) {
+	data := s.pageData("帮助", "help")
+	data.Functions = engine.FunctionNames()
+	s.render(w, r, "help", data)
+}
+
 func (s *Server) handleFolder(w http.ResponseWriter, r *http.Request) {
 	rel, err := cleanFolderPath(r.URL.Query().Get("path"))
 	if err != nil {
@@ -621,7 +629,7 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, code int, m
 }
 
 func loadTemplates(webFS fs.FS) (*template.Template, error) {
-	files := []string{"head.html", "foot.html", "menu.html", "error.html", "index.html", "schema.html", "table.html", "query.html", "events.html", "folder.html"}
+	files := []string{"head.html", "foot.html", "menu.html", "error.html", "index.html", "schema.html", "table.html", "query.html", "events.html", "folder.html", "help.html"}
 	t, err := template.New("").ParseFS(webFS, files...)
 	if err != nil {
 		return nil, fmt.Errorf("load templates: %w", err)

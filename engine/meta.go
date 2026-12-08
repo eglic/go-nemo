@@ -3,8 +3,10 @@
 package engine
 
 import (
+	"io/fs"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // bumpContentVersion records one committed mutation in the database header.
@@ -38,8 +40,24 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 		return IntValue(int64(d.decimalPrecision.Load())), true
 	case "@@engine_version":
 		return StringValue(engineVersionString), true
-	case "@@database":
+	case "@@database_name":
 		return StringValue(dbName), true
+	case "@@database_path":
+		return StringValue(d.dir), true
+	case "@@database_date":
+		return StringValue(time.Unix(int64(d.pf.header.CreationTimestamp), 0).Format("2006-01-02")), true
+	case "@@database_size":
+		var total int64
+		_ = filepath.WalkDir(d.dir, func(_ string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return nil
+			}
+			if info, err := entry.Info(); err == nil {
+				total += info.Size()
+			}
+			return nil
+		})
+		return IntValue(total), true
 	}
 	return NullValue(), false
 }
@@ -54,7 +72,7 @@ type SystemVariable struct {
 // SystemVariables returns the current database-level variables. The order is
 // stable so web pages and tooling can render it directly.
 func (d *DB) SystemVariables() []SystemVariable {
-	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "engine_version", "database"}
+	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "engine_version", "database_name", "database_path", "database_date", "database_size"}
 	out := make([]SystemVariable, 0, len(names))
 	for _, name := range names {
 		v, ok := d.systemVariable("@@" + name)

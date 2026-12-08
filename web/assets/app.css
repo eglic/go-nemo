@@ -479,3 +479,7 @@ kbd { border: 1px solid var(--line-strong); border-bottom-width: 2px; border-rad
   .close-form { flex: 1; margin-left: 0; }
   .close-btn { width: 100%; }
 }
+.help-functions { display:flex; flex-wrap:wrap; gap:6px; padding-top:4px; }
+.help-functions code { background:#f1f5f9; border:1px solid var(--line); border-radius:5px; padding:3px 7px; font-size:12px; }
+pre.code { background:#0f172a; color:#e5e7eb; }
+pre.code code { background:transparent; padding:0; color:inherit; }

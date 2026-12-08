@@ -1,0 +1,81 @@
+{{define "help"}}{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">Reference</p>
+<h1><i class="fa-solid fa-circle-question" aria-hidden="true"></i> 帮助</h1>
+<p class="page-sub">类型、函数和建表示例。完整语法见 docs/sql.md。</p>
+</div>
+</div>
+
+<section class="panel">
+<div class="panel-head"><div><h2>类型清单</h2><p class="panel-sub">表列可用类型；JSON/JSONB 仅用于 JSON TABLE，INTERVAL 仅表达式。</p></div></div>
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">类型</th><th scope="col">别名 / 说明</th></tr></thead>
+<tbody>
+<tr><td class="mono">BOOLEAN</td><td>BOOL；1 字节</td></tr>
+<tr><td class="mono">SMALLINT</td><td>INT2、TINYINT；2 字节</td></tr>
+<tr><td class="mono">INTEGER</td><td>INT、INT4；4 字节</td></tr>
+<tr><td class="mono">BIGINT</td><td>INT8、LONG、SERIAL、BIGSERIAL；8 字节</td></tr>
+<tr><td class="mono">REAL</td><td>FLOAT4；4 字节浮点</td></tr>
+<tr><td class="mono">DOUBLE</td><td>DOUBLE PRECISION、FLOAT8、FLOAT；8 字节浮点</td></tr>
+<tr><td class="mono">NUMERIC</td><td>DECIMAL；scaled int64 定点数</td></tr>
+<tr><td class="mono">CHAR / VARCHAR / TEXT</td><td>VARCHAR/CHAR 支持长度校验</td></tr>
+<tr><td class="mono">BYTEA</td><td>BLOB、BINARY、BYTES</td></tr>
+<tr><td class="mono">DATE / TIME / TIMESTAMP / TIMESTAMPTZ</td><td>日期时间整数编码</td></tr>
+<tr><td class="mono">INTERVAL</td><td>仅表达式/函数结果，不能建表列</td></tr>
+<tr><td class="mono">UUID</td><td>16 字节</td></tr>
+<tr><td class="mono">ENUM</td><td>全局 CREATE TYPE ... AS ENUM</td></tr>
+<tr><td class="mono">POINT</td><td>1/2/3 维，float64 坐标</td></tr>
+<tr><td class="mono">JSON / JSONB</td><td>仅 JSON TABLE 内部使用</td></tr>
+<tr><td class="mono">BIT / VARBIT / INET / CIDR / MACADDR</td><td>文本表示</td></tr>
+<tr><td class="mono">ARRAY / DICT / RANGE</td><td>复合/内部类型，通用 SQL 支持不完整</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section class="panel">
+<div class="panel-head"><div><h2>函数清单</h2><p class="panel-sub">当前注册的内置函数。</p></div><span class="count">{{len .Functions}}</span></div>
+<div class="help-functions">
+{{range .Functions}}<code>{{.}}</code>{{end}}
+</div>
+</section>
+
+<section class="panel">
+<div class="panel-head"><div><h2>CREATE TABLE 示例</h2><p class="panel-sub">包含 ENUM、序列默认、长度、注释和复合约束。</p></div></div>
+<pre class="code"><code>CREATE TYPE account_status AS ENUM ('active', 'disabled');
+CREATE SEQUENCE account_id_seq START 1001;
+
+CREATE TABLE account (
+  id BIGINT PRIMARY KEY DEFAULT nextval('account_id_seq'),
+  login VARCHAR(64) NOT NULL UNIQUE COMMENT '登录名',
+  display_name VARCHAR(64) COMMENT '显示名',
+  status account_status NOT NULL DEFAULT 'active',
+  created_at TIMESTAMP,
+  UNIQUE (login, status)
+) COMMENT='账户表';</code></pre>
+</section>
+
+<section class="panel">
+<div class="panel-head"><div><h2>CREATE JSON TABLE 示例</h2><p class="panel-sub">$ 是原始 JSON 文档；对象数组生成隐藏子表。</p></div></div>
+<pre class="code"><code>CREATE JSON TABLE user_setting
+PROTOTYPE {
+  user_id: BIGINT REQUIRED PRIMARY KEY,
+  view: {
+    size: INT,
+    lang: TEXT
+  },
+  items: OBJECT ARRAY {
+    sku: TEXT,
+    qty: INT
+  }
+}
+ALLOW EXTRA;
+
+INSERT INTO user_setting(user_id)
+VALUES (1);
+
+SELECT user_setting.$.view.size
+FROM user_setting
+WHERE user_id = 1;</code></pre>
+</section>
+{{template "foot" .}}{{end}}
