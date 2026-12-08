@@ -217,7 +217,8 @@ func (s *session) execute(ctx context.Context, stmt string, stdout io.Writer) er
 
 func isQuerySQL(sqlText string) bool {
 	s := strings.ToUpper(strings.TrimSpace(sqlText))
-	if strings.HasPrefix(s, "SELECT") || strings.HasPrefix(s, "WITH") || strings.HasPrefix(s, "EXPLAIN") {
+	if strings.HasPrefix(s, "SELECT") || strings.HasPrefix(s, "WITH") || strings.HasPrefix(s, "EXPLAIN") ||
+		strings.HasPrefix(s, "SHOW") || strings.HasPrefix(s, "DESCRIBE") || strings.HasPrefix(s, "DESC ") {
 		return true
 	}
 	return strings.Contains(s, " RETURNING")

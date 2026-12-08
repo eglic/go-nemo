@@ -161,6 +161,8 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 		return d.selectX(ctx, s, args, tx)
 	case *xexplain:
 		return explainStatement(s.Stmt), nil
+	case *xshow:
+		return d.showX(ctx, s)
 	case *xcontrol:
 		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
 	case *xinsert:
@@ -181,6 +183,96 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 	default:
 		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
 	}
+}
+
+func (d *DB) showX(ctx context.Context, s *xshow) (ResultSet, error) {
+	switch s.Kind {
+	case "TABLES":
+		schema := s.Schema
+		if schema == "" {
+			schema = "main"
+		}
+		d.mu.RLock()
+		names := make([]string, 0, len(d.tables))
+		for name := range d.tables {
+			if schema == "main" {
+				if strings.Contains(name, ".") && !strings.HasPrefix(name, "main.") {
+					continue
+				}
+			} else if !strings.HasPrefix(name, schema+".") {
+				continue
+			}
+			names = append(names, name)
+		}
+		d.mu.RUnlock()
+		sortStrings(names)
+		rs := ResultSet{Columns: []string{"Tables_in_" + schema}, ColumnTypes: []Type{TypeText}}
+		for _, name := range names {
+			base := name
+			if i := strings.IndexByte(base, '.'); i >= 0 {
+				base = base[i+1:]
+			}
+			rs.Rows = append(rs.Rows, Row{StringOf(TypeText, base)})
+		}
+		return rs, nil
+	case "DESCRIBE":
+		name := s.Name
+		d.mu.RLock()
+		t := d.tables[name]
+		if t == nil && !strings.Contains(name, ".") {
+			t = d.tables["main."+name]
+		}
+		if t == nil {
+			d.mu.RUnlock()
+			return ResultSet{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", name)
+		}
+		type colInfo struct {
+			name, typ, null, key, def, extra string
+		}
+		cols := make([]colInfo, 0, len(t.Cols))
+		for _, c := range t.Cols {
+			if c.Name == "$" {
+				continue
+			}
+			key := ""
+			if c.PrimaryKey {
+				key = "PRI"
+			} else if c.Unique {
+				key = "UNI"
+			}
+			def := ""
+			if c.HasDefault {
+				def = c.Default.String()
+			}
+			extra := ""
+			if c.AutoIncrement {
+				extra = "auto_increment"
+			}
+			typ := strings.ToUpper(c.Type.Name())
+			if c.Length > 0 {
+				typ += fmt.Sprintf("(%d)", c.Length)
+			}
+			if c.CaseMode != "" {
+				extra = strings.TrimSpace(strings.ToUpper(c.CaseMode) + " " + extra)
+			}
+			cols = append(cols, colInfo{c.Name, typ, boolStr(c.Nullable), key, def, extra})
+		}
+		d.mu.RUnlock()
+		rs := ResultSet{Columns: []string{"Field", "Type", "Null", "Key", "Default", "Extra"},
+			ColumnTypes: []Type{TypeText, TypeText, TypeText, TypeText, TypeText, TypeText}}
+		for _, c := range cols {
+			rs.Rows = append(rs.Rows, Row{StringOf(TypeText, c.name), StringOf(TypeText, c.typ), StringOf(TypeText, c.null), StringOf(TypeText, c.key), StringOf(TypeText, c.def), StringOf(TypeText, c.extra)})
+		}
+		return rs, nil
+	}
+	return ResultSet{}, fmt.Errorf("unsupported SHOW")
+}
+
+func boolStr(v bool) string {
+	if v {
+		return "YES"
+	}
+	return "NO"
 }
 
 func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {

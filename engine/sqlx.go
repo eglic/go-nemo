@@ -216,8 +216,11 @@ func (*xdelete) xstmtNode()  {}
 func (*xddl) xstmtNode()     {}
 func (*xcontrol) xstmtNode() {}
 func (*xexplain) xstmtNode() {}
+func (*xshow) xstmtNode()    {}
 
 type xcontrol struct{ Kind, Name, Value string }
+
+type xshow struct{ Kind, Schema, Name string }
 
 // xexplain wraps a statement so the executor can report a plan instead of
 // executing it. EXPLAIN used to be a control statement with no operand, which
@@ -511,6 +514,24 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		return &xcontrol{Kind: "COMMENT", Name: kind + ":" + name, Value: value}, nil
 	}
 	switch {
+	case p.acceptKw("SHOW"):
+		if err := p.expectKw("TABLES"); err != nil {
+			return nil, err
+		}
+		schema := ""
+		if p.acceptKw("FROM") || p.acceptKw("IN") {
+			schema, err = p.ident()
+			if err != nil {
+				return nil, err
+			}
+		}
+		return &xshow{Kind: "TABLES", Schema: strings.ToLower(schema)}, nil
+	case p.acceptKw("DESCRIBE") || p.acceptKw("DESC"):
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		return &xshow{Kind: "DESCRIBE", Name: strings.ToLower(name)}, nil
 	case p.kw("SELECT") || p.kw("WITH"):
 		var ctes []xcte
 		if p.acceptKw("WITH") {

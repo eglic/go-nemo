@@ -146,6 +146,8 @@ SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
 | `DROP SEQUENCE` | `DROP SEQUENCE [IF EXISTS] name` |
 | `TRUNCATE` | `TRUNCATE [TABLE] name`；存在活跃事务时拒绝 |
 | `ANALYZE` | 接受可选表名，实际执行刷新 |
+| `SHOW TABLES [FROM schema]` | 列出当前/指定模式中的表 |
+| `DESCRIBE table` / `DESC table` | 列出字段、类型、NULL、键、默认值和 Extra |
 | `CHECKPOINT` | 落盘 state/header/master 并截断旧 WAL 段 |
 | `COMMENT ON TABLE/COLUMN` | 持久化表/列注释 |
 | `VACUUM` | 接受，实际执行刷新 |

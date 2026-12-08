@@ -82,3 +82,29 @@ func TestCaseModeColumns(t *testing.T) {
 		t.Fatalf("case update = %+v", rs.Rows)
 	}
 }
+
+func TestShowTablesAndDescribe(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id BIGINT PRIMARY KEY AUTOINCREMENT, name VARCHAR(10) COMMENT 'n', code TEXT UPPER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SHOW TABLES", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 1 || rs.Rows[0][0].String() != "t" {
+		t.Fatalf("show tables = %+v", rs.Rows)
+	}
+	rs, err = db.Query(ctx, "DESCRIBE t", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 3 || rs.Rows[1][0].String() != "name" || rs.Rows[2][5].String() != "UPPER" {
+		t.Fatalf("describe = %+v", rs.Rows)
+	}
+}
