@@ -3,16 +3,14 @@ module git.ziima.cn/eglic/nss-nemo
 go 1.27
 
 require (
-	github.com/peterh/liner v1.2.3
+	github.com/chzyer/readline v1.5.1
 	modernc.org/sqlite v1.62.0
 )
 
 require (
-	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/mattn/go-runewidth v0.0.31 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/sys v0.49.0 // indirect

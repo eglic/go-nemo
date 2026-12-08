@@ -15,7 +15,7 @@ import (
 	"unicode/utf8"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
-	"github.com/peterh/liner"
+	"github.com/chzyer/readline"
 )
 
 var errQuit = errors.New("quit")
@@ -131,13 +131,24 @@ func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stde
 }
 
 func (s *session) interactiveLiner(ctx context.Context, stdout, stderr io.Writer) int {
-	ln := liner.NewLiner()
-	defer ln.Close()
-	ln.SetCtrlCAborts(true)
+	rl, err := readline.NewEx(&readline.Config{
+		Prompt:          fmt.Sprintf("%s[%s.%s]> ", engine.ProductName, s.dbName, s.schema),
+		Stdin:           os.Stdin,
+		Stdout:          stdout,
+		Stderr:          stderr,
+		HistoryLimit:    500,
+		InterruptPrompt: "^C",
+		EOFPrompt:       "",
+	})
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	defer rl.Close()
 	for {
-		prompt := fmt.Sprintf("%s[%s.%s]> ", engine.ProductName, s.dbName, s.schema)
-		line, err := ln.Prompt(prompt)
-		if err == liner.ErrPromptAborted {
+		rl.SetPrompt(fmt.Sprintf("%s[%s.%s]> ", engine.ProductName, s.dbName, s.schema))
+		line, err := rl.Readline()
+		if err == readline.ErrInterrupt {
 			continue
 		}
 		if err == io.EOF {
@@ -152,7 +163,6 @@ func (s *session) interactiveLiner(ctx context.Context, stdout, stderr io.Writer
 			continue
 		}
 		if strings.HasPrefix(line, ".") {
-			ln.AppendHistory(line)
 			if err := s.meta(ctx, line, stdout); err != nil {
 				if errors.Is(err, errQuit) {
 					return exitOK
@@ -161,7 +171,6 @@ func (s *session) interactiveLiner(ctx context.Context, stdout, stderr io.Writer
 			}
 			continue
 		}
-		ln.AppendHistory(line)
 		_ = s.run(ctx, line, false, stdout, stderr)
 	}
 }
