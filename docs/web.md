@@ -78,9 +78,9 @@ Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `h
 | 模式页 `/db/main` | ✅ | 列出 JSON 集合，带“JSON 引擎”徽标 |
 | 表页 `/db/main/<集合>` | ✅ | 列来自原型（嵌套/对象数组显示为 JSONB，另加 `$` 完整文档列），数据分页可看文档 |
 | 帮助页 `/help` | ✅ | 已包含 CREATE JSON TABLE 示例 |
-| `--readonly` | ❌ | JSON 引擎暂不支持只读打开；只读 Web 不列 JSON 集合，查询会报错 |
+| `--readonly` | ✅ | JSON 引擎支持只读打开：可列集合、浏览文档与查询；若 J WAL 非空（崩溃遗留）会明确提示先用可写模式打开一次完成恢复 |
 | 索引展示 | ⚠ | 表页当前不列 JSON 路径索引（可用 `metadata.indexes`/查询页查看） |
 | JSON 单元格美化 | ⚠ | 数据以文本展示，尚无“格式化/折叠”查看器 |
 
-规划中的 Web 适配：`--readonly` 支持只读打开 JSON 引擎（WAL 非空时明确拒绝）；表页展示 JSON 索引；
-数据表格对 `$`/JSONB 单元格提供 pretty/折叠弹层。
+规划中的 Web 适配：表页展示 JSON 路径索引；数据表格对 `$`/JSONB 单元格提供 pretty/折叠弹层。
+只读模式已支持：读路径不写页，WAL 有未完成提交时会拒绝并提示先可写打开恢复。

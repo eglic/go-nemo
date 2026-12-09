@@ -337,6 +337,7 @@ API 下用独立基准跑，而不是放进 CI。
 | 索引 | 路径索引（`$.a`、`$.a.b`、`$.a[0]`、`$.items[*]`）、multikey、建索引回填、增删改维护、DROP、等值与数值范围下推、跨类型安全超集 |
 | SQL | `CREATE/ALTER(ADD)/DROP JSON TABLE`、`SELECT`（字段/`$`/`$.path`）、`INSERT`（列/`$`）、`UPDATE`（字段/`$`）、`DELETE`、`JSON_TABLE`、JOIN、`metadata.tables.engine=json` |
 | 类型 | JSONB 一等二进制值；`JSON` 为别名；CAST 文本↔JSONB；拒绝 JSONB 隐式写入文本/标量列 |
+| 只读打开 | ✅ `OpenOptions{ReadOnly:true}` 下以只读页文件打开 `json.nm`，不建 WAL/不写页；J WAL 非空时拒绝并提示先可写恢复 |
 
 ### 部分完成 / 已知缺口
 

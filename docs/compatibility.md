@@ -73,3 +73,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-09 | 0.4 | B+ 树删除合并（空页摘除/根折叠）与 JSON 集合 Compact/关闭时自动重建 |
 | 2026-12-09 | 0.4 | JSON 并发读写安全：延迟回收、瞬态读重试、读/写 RWMutex；Close 先回收再持久化空闲位图 |
 | 2026-12-09 | 0.4 | ALTER JSON TABLE 支持 ADD/MODIFY/DROP，带存量文档迁移与不兼容回退 |
+| 2026-12-10 | 0.4 | JSON 引擎只读打开：只读页文件 + 读取目录/文档；WAL 待恢复时拒绝只读 |
