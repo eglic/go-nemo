@@ -24,12 +24,14 @@ import (
 	"time"
 )
 
+// walMaxSegmentSize is a variable so tests can force rotations.
+var walMaxSegmentSize = 256 << 20
+
 const (
 	walRecHeaderSize         = 41
 	walSegHeaderSize         = 24
 	walSegMagic       uint32 = 0x4b4c5741
 	walSegVersion     uint32 = 1
-	walMaxSegmentSize        = 256 << 20
 
 	walTypeTxnBegin        uint8 = 1
 	walTypeTxnCommit       uint8 = 2
@@ -397,7 +399,7 @@ func (w *walManager) appendRecordLocked(typ uint8, txnID, undoNext uint64, paylo
 	if err != nil {
 		return 0, err
 	}
-	if st.Size()+int64(len(b)) > walMaxSegmentSize {
+	if st.Size()+int64(len(b)) > int64(walMaxSegmentSize) {
 		if err := w.rollSegmentLocked(); err != nil {
 			return 0, err
 		}
@@ -502,6 +504,32 @@ func (w *walManager) activeTransactions() []checkpointTxn {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// truncateCheckpointed deletes every closed segment. Call it only after the
+// data file has been fsynced, so the deleted records are already checkpointed.
+func (w *walManager) truncateCheckpointed() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	keep := walSegmentName(w.prefix, w.segmentID)
+	entries, err := os.ReadDir(w.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), w.prefix) || e.Name() == keep {
+			continue
+		}
+		if err := os.Remove(filepath.Join(w.dir, e.Name())); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	for id := range w.segments {
+		if id != w.segmentID {
+			delete(w.segments, id)
+		}
+	}
+	return nil
 }
 
 func (w *walManager) truncateBefore(firstRequired uint64) error {

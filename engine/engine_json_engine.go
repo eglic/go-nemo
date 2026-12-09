@@ -164,7 +164,13 @@ func (j *jsonEngine) commit(fn func() error) error {
 		return err
 	}
 	// 组提交：整组记录一次 fsync，页图与 commit 顺序由文件追加顺序保证。
-	return j.wal.flushPending()
+	if err := j.wal.flushPending(); err != nil {
+		return err
+	}
+	// 提交前已 flushHeader（数据文件整体 fsync），旧段内容已由数据文件承载，
+	// 直接删掉已关闭的段，避免长会话累积 J*.wal。
+	_ = j.wal.truncateCheckpointed()
+	return nil
 }
 
 // ---- catalog --------------------------------------------------------------

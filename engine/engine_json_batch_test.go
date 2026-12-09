@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 )
 
@@ -109,4 +110,48 @@ func intToString(i int) string {
 		i /= 10
 	}
 	return string(b[pos:])
+}
+
+// TestJSONWALTruncation checks closed WAL segments are dropped after each
+// commit (data pages are fsynced by then), including forced rotations.
+func TestJSONWALTruncation(t *testing.T) {
+	old := walMaxSegmentSize
+	walMaxSegmentSize = 8 << 10
+	defer func() { walMaxSegmentSize = old }()
+
+	j, dir := openTestJSONEngine(t)
+	if err := j.CreateCollection("c", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 10; i++ {
+		payload, err := encodeJSONDocument(jsonTestNode(t, `{"n":`+intToString(i)+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.NewDocument("c", payload); err != nil {
+			t.Fatal(err)
+		}
+		segs, err := filepath.Glob(filepath.Join(dir, "wal", "J*.wal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(segs) != 1 {
+			t.Fatalf("after commit %d: %d J segments left (%v)", i, len(segs), segs)
+		}
+	}
+	// 恢复原阈值后重开，数据仍可读（此前的段已被数据文件 checkpoint 取代）
+	walMaxSegmentSize = old
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err := openJSONEngine(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	for i := uint64(1); i <= 10; i++ {
+		if _, _, err := j.GetDocument("c", i); err != nil {
+			t.Fatalf("doc %d after reopen: %v", i, err)
+		}
+	}
 }
