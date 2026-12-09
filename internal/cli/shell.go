@@ -75,7 +75,7 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	defer s.close()
 
 	if *cmd != "" {
-		return s.run(ctx, *cmd, false, stdout, stderr)
+		return s.run(ctx, *cmd, *bail, stdout, stderr)
 	}
 	if *file != "" {
 		b, err := os.ReadFile(*file)

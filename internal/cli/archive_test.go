@@ -69,8 +69,17 @@ func TestArchiveRoundTrip(t *testing.T) {
 			t.Fatalf("restored query missing %q: %s", want, queryOut.String())
 		}
 	}
-	if code := runCLI(ctx, []string{"-c", "INSERT INTO t VALUES (3, 'carol', -1)", target}); code != exitOK {
-		t.Fatal("restored database lost the CHECK constraint")
+	// 约束必须仍在：违规插入要报错并让 -c 返回非零（旧断言把退出码 0 当成功，
+	// 因为此前 -c 出错也返回 0，等于什么都没验证）。
+	var badOut, badErr bytes.Buffer
+	if code := Run(ctx, []string{"-c", "INSERT INTO t VALUES (3, 'carol', -1)", target}, strings.NewReader(""), &badOut, &badErr); code != exitError {
+		t.Fatalf("restored database lost the CHECK constraint: exit = %d, stderr = %s", code, badErr.String())
+	}
+	if !strings.Contains(badErr.String(), "CHECK") {
+		t.Fatalf("CHECK violation reported as %q", badErr.String())
+	}
+	if code := runCLI(ctx, []string{"-c", "INSERT INTO t VALUES (4, 'dave', 7)", target}); code != exitOK {
+		t.Fatalf("valid insert after extract: exit = %d", code)
 	}
 
 	// Extracting into a non-empty directory requires --force.

@@ -42,6 +42,28 @@ func TestSQLLiteral(t *testing.T) {
 	}
 }
 
+// TestCommandDashCReturnsErrorExit pins the -c exit status: a failing
+// statement must make the CLI exit non-zero (scripts and CI depend on it);
+// -bail=false keeps the old "print and continue" behaviour.
+func TestCommandDashCReturnsErrorExit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	if code := runCLI(context.Background(), []string{dir, "--create"}); code != exitOK {
+		t.Fatalf("create: exit = %d", code)
+	}
+	if code := runCLI(context.Background(), []string{"-c", "CREATE TABLE t (id INTEGER PRIMARY KEY)", dir}); code != exitOK {
+		t.Fatalf("create table: exit = %d", code)
+	}
+	if code := runCLI(context.Background(), []string{"-c", "INSERT INTO t (id) VALUES (1)", dir}); code != exitOK {
+		t.Fatalf("first insert: exit = %d", code)
+	}
+	if code := runCLI(context.Background(), []string{"-c", "INSERT INTO t (id) VALUES (1)", dir}); code != exitError {
+		t.Fatalf("duplicate insert: exit = %d, want %d", code, exitError)
+	}
+	if code := runCLI(context.Background(), []string{"-c", "INSERT INTO t (id) VALUES (1); INSERT INTO t (id) VALUES (2)", "-bail=false", dir}); code != exitOK {
+		t.Fatalf("-bail=false: exit = %d, want %d", code, exitOK)
+	}
+}
+
 func TestVersionCommand(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := Run(context.Background(), []string{"--version"}, strings.NewReader(""), &out, &errBuf); code != exitOK {
