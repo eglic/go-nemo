@@ -2221,7 +2221,7 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 			cols = append(cols, Column{Name: n, Table: first.Name})
 		}
 	} else if first.JSON != nil {
-		jt, err := d.jsonTableRows(first.JSON, args, first.Alias)
+		jt, err := d.jsonTableRows(first.JSON, args, first.Alias, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2283,6 +2283,15 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 		t.mu.RUnlock()
 	}
 	for _, ref := range refs[1:] {
+		if ref.JSON != nil {
+			cols = append(cols, jsonTableCols(ref.JSON, ref.Alias)...)
+			lateralRows, err := d.combineLateralJSON(rows, ref, args, tx)
+			if err != nil {
+				return nil, nil, err
+			}
+			rows = lateralRows
+			continue
+		}
 		right, err := d.tableRowsForJoin(ref, args, tx)
 		if err != nil {
 			return nil, nil, err
@@ -2300,7 +2309,7 @@ type joinedRows struct {
 
 func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) (joinedRows, error) {
 	if ref.JSON != nil {
-		return d.jsonTableRows(ref.JSON, args, ref.Alias)
+		return d.jsonTableRows(ref.JSON, args, ref.Alias, nil)
 	}
 	if ref.Sub != nil {
 		rs, err := d.selectX(context.Background(), ref.Sub, args, tx)
@@ -3693,4 +3702,46 @@ func flattenGroups(groups [][]string) []string {
 		out = append(out, g...)
 	}
 	return out
+}
+
+// combineLateralJSON evaluates a JSON_TABLE once per left row (correlated
+// source such as c.$), then applies the join's ON/LEFT semantics.
+func (d *DB) combineLateralJSON(left []*rowCtx, ref xtable, args []any, tx *Tx) ([]*rowCtx, error) {
+	env := &evalEnv{db: d, args: args, tx: tx}
+	alias := ref.Alias
+	if alias == "" {
+		alias = "json_table"
+	}
+	out := make([]*rowCtx, 0, len(left))
+	for _, l := range left {
+		jt, err := d.jsonTableRows(ref.JSON, args, ref.Alias, l)
+		if err != nil {
+			return nil, err
+		}
+		matched := 0
+		for _, r := range jt.rows {
+			c := mergeRows(l, r)
+			if ref.On != nil {
+				v, err := evalX(ref.On, c, env)
+				if err != nil {
+					return nil, err
+				}
+				if !truthy(v) {
+					continue
+				}
+			}
+			out = append(out, c)
+			matched++
+		}
+		if matched == 0 && (ref.Join == "LEFT" || ref.Join == "FULL") {
+			nulls := make(Row, len(jt.cols))
+			for i := range nulls {
+				nulls[i] = TypedNull(jt.cols[i].Type)
+			}
+			names := columnNames(jt.cols)
+			right := &rowCtx{values: nulls, names: names, scopes: map[string]int{alias: 0}}
+			out = append(out, mergeRows(l, right))
+		}
+	}
+	return out, nil
 }

@@ -82,3 +82,59 @@ func TestJSONTableFunction(t *testing.T) {
 		t.Fatalf("bad syntax err = %v", err)
 	}
 }
+
+// TestJSONTableLateral covers correlated JSON_TABLE: the source references
+// the current collection row (c.$), with inner/left join semantics.
+func TestJSONTableLateral(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE JSON TABLE c PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY } ALLOW EXTRA`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO c(id, $) VALUES
+		(1, '{"id":1,"items":[{"sku":"A"},{"sku":"B"}]}'),
+		(2, '{"id":2,"items":[{"sku":"C"}]}'),
+		(3, '{"id":3}')`, nil); err != nil {
+		t.Fatal(err)
+	}
+	// 逗号 = 横向连接：无 items 的文档被丢弃
+	rs, err := db.Query(ctx, `SELECT c.id, jt.sku FROM c, JSON_TABLE(
+		c.$, '$.items[*]' COLUMNS (sku TEXT PATH '$.sku')) jt
+		ORDER BY c.id, jt.sku`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 3 {
+		t.Fatalf("lateral rows = %v", rs.Rows)
+	}
+	want := [][2]string{{"1", "A"}, {"1", "B"}, {"2", "C"}}
+	for i, w := range want {
+		if intToString(int(rs.Rows[i][0].I)) != w[0] || rs.Rows[i][1].S != w[1] {
+			t.Fatalf("row %d = %v, want %v", i, rs.Rows[i], w)
+		}
+	}
+	// LEFT JOIN + ON true：无数组的文档保留一行 NULL
+	rs, err = db.Query(ctx, `SELECT c.id, jt.sku FROM c LEFT JOIN JSON_TABLE(
+		c.$, '$.items[*]' COLUMNS (sku TEXT PATH '$.sku')) jt ON true
+		ORDER BY c.id, jt.sku`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.Rows) != 4 {
+		t.Fatalf("left lateral rows = %v", rs.Rows)
+	}
+	if rs.Rows[3][0].I != 3 || !rs.Rows[3][1].IsNull() {
+		t.Fatalf("left join null row = %v", rs.Rows[3])
+	}
+	// INNER JOIN + ON 过滤
+	rs, err = db.Query(ctx, `SELECT c.id FROM c JOIN JSON_TABLE(
+		c.$, '$.items[*]' COLUMNS (sku TEXT PATH '$.sku')) jt ON jt.sku = 'A'
+		ORDER BY c.id`, nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 1 {
+		t.Fatalf("inner lateral = %v (err %v)", rs.Rows, err)
+	}
+}

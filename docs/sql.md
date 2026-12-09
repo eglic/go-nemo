@@ -46,7 +46,13 @@ JOIN tag t ON t.sku = jt.sku;
 
 - `COLUMNS` 列类型可为普通标量或 `JSONB`（保留节点，可继续 `json_extract`）；`PATH` 缺省 `'$'`；
 - 路径不含 `[*]` 而指向数组时自动逐元素展开；空数组/路径不存在返回 0 行；
-- 源表达式是 JSONB/JSON 文本/ARRAY/DICT，可与普通表 JOIN；
+- 源表达式是 JSONB/JSON 文本/ARRAY/DICT；支持**相关（lateral）源**，即引用同一查询的其它表列：
+  ```sql
+  SELECT c.id, jt.sku FROM c, JSON_TABLE(c.$, '$.items[*]'
+    COLUMNS (sku TEXT PATH '$.sku')) jt ORDER BY c.id;
+  -- LEFT JOIN ... ON true 时，数组缺失的文档保留一行 NULL
+  ```
+- 相关源按左侧每行展开；`ON` 条件在展开后求值，`INNER/CROSS/LEFT` 语义与普通连接一致；
 - 旧 `<table>__<field>` 子表已删除，测试已迁移到 `JSON_TABLE`。
 
 乐观并发（版本 CAS）：集合虚拟表带隐藏列 `__id`、`__version`。在 WHERE 里加 `__version = <期望值>` 时，更新/删除会原子校验版本；不匹配返回 0 行且不覆盖：

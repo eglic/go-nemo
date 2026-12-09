@@ -10,10 +10,27 @@ import (
 	"strings"
 )
 
-// jsonTableRows evaluates a JSON_TABLE source and materialises its rows.
-func (d *DB) jsonTableRows(spec *xjsonTable, args []any, alias string) (joinedRows, error) {
+// jsonTableCols builds the JSON_TABLE column set without evaluating the source
+// (lateral joins extend the left row's columns).
+func jsonTableCols(spec *xjsonTable, alias string) []Column {
+	if alias == "" {
+		alias = "json_table"
+	}
+	cols := make([]Column, len(spec.Cols))
+	for i, c := range spec.Cols {
+		cols[i] = Column{Name: c.Name, Type: c.Type, Table: alias}
+	}
+	return cols
+}
+
+// jsonTableRows evaluates a JSON_TABLE source and materialises its rows. base
+// is the left row for correlated (lateral) usage, nil otherwise.
+func (d *DB) jsonTableRows(spec *xjsonTable, args []any, alias string, base *rowCtx) (joinedRows, error) {
 	env := &evalEnv{db: d, args: args}
-	src, err := evalX(spec.Source, &rowCtx{}, env)
+	if base == nil {
+		base = &rowCtx{}
+	}
+	src, err := evalX(spec.Source, base, env)
 	if err != nil {
 		return joinedRows{}, err
 	}
@@ -25,13 +42,7 @@ func (d *DB) jsonTableRows(spec *xjsonTable, args []any, alias string) (joinedRo
 	if err != nil {
 		return joinedRows{}, err
 	}
-	if alias == "" {
-		alias = "json_table"
-	}
-	cols := make([]Column, len(spec.Cols))
-	for i, c := range spec.Cols {
-		cols[i] = Column{Name: c.Name, Type: c.Type, Table: alias}
-	}
+	cols := jsonTableCols(spec, alias)
 	names := columnNames(cols)
 	matches := collectJSONNodes(node, segs, 0)
 	hasWildcard := false
