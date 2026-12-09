@@ -49,15 +49,18 @@ type Table struct {
 	// dirty records the logical rows this private view actually changed. A
 	// snapshot view can differ from shared state because of other commits;
 	// only explicitly changed rows may be published by this transaction.
-	dirty            map[uint64]bool
-	RootPage         uint64
-	Comment          string
-	UniqueGroups     [][]string
-	PrimaryKey       []string
-	JSON             *JSONTableDef
-	AutoColIdx       uint64
-	AutoSeqName      string
-	indexCache       map[string]map[string][]int
+	dirty        map[uint64]bool
+	RootPage     uint64
+	Comment      string
+	UniqueGroups [][]string
+	PrimaryKey   []string
+	JSON         *JSONTableDef
+	AutoColIdx   uint64
+	AutoSeqName  string
+	indexCache   map[string]map[string][]int
+	// uniqueKeys caches each unique group's key set so batch INSERT stays O(1)
+	// per candidate row instead of rescanning every visible row (O(N²) imports).
+	uniqueKeys       map[string]map[string]struct{}
 	pageCacheCurrent bool
 	// External marks a read-only table backed by an attached SQLite file.
 	External       bool

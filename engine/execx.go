@@ -1170,6 +1170,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 	for i := range candidateSeen {
 		candidateSeen[i] = map[string]int{}
 	}
+	uniqueKeys := d.ensureUniqueKeys(t, constraintGroups)
 	updates := make(map[int]Row)
 	indices := make([]int, 0, len(candidates))
 	skipped := make(map[int]bool)
@@ -1178,8 +1179,20 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			found := -1
 			conflictCol := 0
 			for _, group := range constraintGroups {
+				set := uniqueKeys[uniqueGroupSignature(group)]
+				if set == nil {
+					continue
+				}
+				key, ok := compositeKey(row, group)
+				if !ok {
+					continue
+				}
+				if _, hit := set[key]; !hit {
+					continue
+				}
+				// 只有命中才回扫定位既有行：冲突是少数路径，O(N) 只在冲突时付。
 				for k := range t.Flags {
-					if skipped[k] || !isRowVisible(t.Flags, k) {
+					if !isRowVisible(t.Flags, k) {
 						continue
 					}
 					existing, err := t.rowAt(k)
@@ -1296,10 +1309,18 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		id := t.versionStore().allocID()
 		t.RowIDs = append(t.RowIDs, id)
 		t.markDirty(id)
-		indices = append(indices, len(t.Rows)-1)
+		pos := len(t.Rows) - 1
+		indices = append(indices, pos)
+		// ON CONFLICT DO UPDATE 改写了既有行，缓存只能整表失效；
+		// 纯插入走增量扩展，批量导入因此保持 O(N)。
+		if len(updates) == 0 {
+			d.addInsertedCaches(t, pos, row, constraintGroups, uniqueKeys)
+		}
 	}
 	t.mu.Unlock()
-	invalidateIndexCache(t)
+	if len(updates) > 0 {
+		invalidateIndexCache(t)
+	}
 
 	if tx.implicit {
 		if err := tx.commitImplicit(); err != nil {

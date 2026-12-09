@@ -142,7 +142,86 @@ func validateIndexColumn(t *Table, column string, unique bool) error {
 func invalidateIndexCache(t *Table) {
 	t.mu.Lock()
 	t.indexCache = nil
+	t.uniqueKeys = nil
 	t.mu.Unlock()
+}
+
+// uniqueGroupSignature names a unique-group cache entry by its column order.
+func uniqueGroupSignature(group []int) string {
+	var b strings.Builder
+	for i, ci := range group {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, "%d", ci)
+	}
+	return b.String()
+}
+
+// ensureUniqueKeys builds the key set of every unique group once per view, so
+// the INSERT conflict check is a map lookup instead of a full table scan per
+// candidate row. Callers must hold t.mu.
+func (d *DB) ensureUniqueKeys(t *Table, groups [][]int) map[string]map[string]struct{} {
+	if len(groups) == 0 {
+		return nil
+	}
+	if t.uniqueKeys == nil {
+		t.uniqueKeys = make(map[string]map[string]struct{}, len(groups))
+	}
+	for _, group := range groups {
+		sig := uniqueGroupSignature(group)
+		if _, ok := t.uniqueKeys[sig]; ok {
+			continue
+		}
+		set := make(map[string]struct{})
+		for k := range t.Flags {
+			if !isRowVisible(t.Flags, k) {
+				continue
+			}
+			row, err := t.rowAt(k)
+			if err != nil {
+				continue
+			}
+			if key, ok := compositeKey(row, group); ok {
+				set[key] = struct{}{}
+			}
+		}
+		t.uniqueKeys[sig] = set
+	}
+	return t.uniqueKeys
+}
+
+// addInsertedCaches extends the per-view caches with one freshly appended row.
+// Callers must hold t.mu and must not have pending ON CONFLICT updates.
+func (d *DB) addInsertedCaches(t *Table, pos int, row Row, groups [][]int, keys map[string]map[string]struct{}) {
+	for _, group := range groups {
+		if set := keys[uniqueGroupSignature(group)]; set != nil {
+			if key, ok := compositeKey(row, group); ok {
+				set[key] = struct{}{}
+			}
+		}
+	}
+	if t.indexCache == nil {
+		return
+	}
+	for _, idx := range d.tableIndexes(t.Name) {
+		cache := t.indexCache[idx.Name]
+		if cache == nil {
+			continue
+		}
+		ci := -1
+		for j, c := range t.Cols {
+			if strings.EqualFold(c.Name, idx.Column) {
+				ci = j
+				break
+			}
+		}
+		if ci < 0 || ci >= len(row) {
+			continue
+		}
+		key := indexValueKey(row[ci])
+		cache[key] = append(cache[key], pos)
+	}
 }
 
 // indexProbe describes a recognised single-column predicate. Op is one of

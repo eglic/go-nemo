@@ -464,6 +464,7 @@ func (d *DB) installDeltasLocked(deltas map[string][]rowDelta, ts uint64) {
 			}
 		}
 		shared.indexCache = nil
+		shared.uniqueKeys = nil
 		shared.mu.Unlock()
 	}
 }
