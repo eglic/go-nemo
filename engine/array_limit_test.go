@@ -12,7 +12,7 @@ import (
 func tokens(n int) string {
 	parts := make([]string, n)
 	for i := range parts {
-		parts[i] = fmt.Sprintf("v%d", i)
+		parts[i] = fmt.Sprintf("%d", i+1)
 	}
 	return strings.Join(parts, ",")
 }
@@ -26,10 +26,10 @@ func TestArrayElementLimit(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE a (id INTEGER PRIMARY KEY, arr ARRAY)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE a (id INTEGER PRIMARY KEY, arr ARRAY(BIGINT,128))", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, "INSERT INTO a (id, arr) VALUES (?, string_to_array(?, ','))", []any{1, tokens(128)}); err != nil {
+	if _, err := db.Exec(ctx, "INSERT INTO a (id, arr) VALUES (?, string_split(?, ','))", []any{1, tokens(128)}); err != nil {
 		t.Fatalf("128 elements rejected: %v", err)
 	}
 	var n int64
@@ -44,11 +44,11 @@ func TestArrayElementLimit(t *testing.T) {
 		args []any
 		want string
 	}{
-		{"INSERT INTO a (id, arr) VALUES (?, string_to_array(?, ','))", []any{2, tokens(129)}, "ARRAY length 129 exceeds maximum 128"},
-		{"SELECT string_to_array(?, ',')", []any{tokens(129)}, "ARRAY length 129 exceeds maximum 128"},
-		{"SELECT array_append(string_to_array(?, ','), 1)", []any{tokens(128)}, "ARRAY length 129 exceeds maximum 128"},
-		{"SELECT array_concat(string_to_array(?, ','), string_to_array(?, ','))", []any{tokens(100), tokens(100)}, "ARRAY length 200 exceeds maximum 128"},
-		{"UPDATE a SET arr = string_to_array(?, ',') WHERE id = 1", []any{tokens(129)}, "ARRAY length 129 exceeds maximum 128"},
+		{"INSERT INTO a (id, arr) VALUES (?, string_split(?, ','))", []any{2, tokens(129)}, "ARRAY length 129 exceeds maximum 128"},
+		{"SELECT string_split(?, ',')", []any{tokens(129)}, "ARRAY length 129 exceeds maximum 128"},
+		{"SELECT array_append(string_split(?, ','), 1)", []any{tokens(128)}, "ARRAY length 129 exceeds maximum 128"},
+		{"SELECT array_concat(string_split(?, ','), string_split(?, ','))", []any{tokens(100), tokens(100)}, "ARRAY length 200 exceeds maximum 128"},
+		{"UPDATE a SET arr = string_split(?, ',') WHERE id = 1", []any{tokens(129)}, "ARRAY length 129 exceeds maximum 128"},
 	}
 	for _, c := range cases {
 		var err error
@@ -63,7 +63,7 @@ func TestArrayElementLimit(t *testing.T) {
 	}
 
 	// 更新到 128 仍允许
-	if _, err := db.Exec(ctx, "UPDATE a SET arr = string_to_array(?, ',') WHERE id = 1", []any{tokens(128)}); err != nil {
+	if _, err := db.Exec(ctx, "UPDATE a SET arr = string_split(?, ',') WHERE id = 1", []any{tokens(128)}); err != nil {
 		t.Fatalf("update to 128 rejected: %v", err)
 	}
 }

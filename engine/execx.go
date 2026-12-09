@@ -482,6 +482,21 @@ func tableColumnError(c Column) error {
 	if err := tableColumnTypeError(c.Type); err != nil {
 		return err
 	}
+	if c.Type == TypeArray {
+		if c.ElemType == TypeInvalid || c.ElemType == TypeNull {
+			return fmt.Errorf("ARRAY requires ARRAY(SUBTYPE, LEN)")
+		}
+		if !arraySubtypeAllowed(c.ElemType) {
+			return fmt.Errorf("ARRAY does not support subtype %s", c.ElemType.Name())
+		}
+		if c.ElemType == TypeEnum && c.EnumName == "" {
+			return fmt.Errorf("ARRAY(ENUM, LEN) needs an enum type name")
+		}
+		if c.Length < 1 || c.Length > maxArrayElements {
+			return fmt.Errorf("ARRAY length must be 1..%d, got %d", maxArrayElements, c.Length)
+		}
+		return nil
+	}
 	if c.Length <= 0 {
 		return nil
 	}
@@ -711,6 +726,10 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 					return Result{}, fmt.Errorf("unknown enum type %q", c.EnumName)
 				}
 			}
+			if c.Type == TypeArray && c.ElemType == TypeEnum && d.enums[c.EnumName] == nil {
+				d.mu.Unlock()
+				return Result{}, fmt.Errorf("unknown enum type %q", c.EnumName)
+			}
 			if c.CaseMode != "" && c.Type != TypeChar && c.Type != TypeVarChar && c.Type != TypeText {
 				d.mu.Unlock()
 				return Result{}, fmt.Errorf("%s requires CHAR, VARCHAR or TEXT", strings.ToUpper(c.CaseMode))
@@ -842,6 +861,9 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 						return Result{}, fmt.Errorf("unknown enum type %q", a.Column.EnumName)
 					}
 				}
+				if a.Column.Type == TypeArray && a.Column.ElemType == TypeEnum && d.enums[a.Column.EnumName] == nil {
+					return Result{}, fmt.Errorf("unknown enum type %q", a.Column.EnumName)
+				}
 			}
 		}
 		// Constraint metadata lives on DB, so update it before taking t.mu
@@ -924,6 +946,10 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 				oldType := t.Cols[idx].Type
 				t.Cols[idx].Type = a.Column.Type
 				t.Cols[idx].Length = a.Column.Length
+				t.Cols[idx].ElemType = a.Column.ElemType
+				if a.Column.EnumName != "" {
+					t.Cols[idx].EnumName = a.Column.EnumName
+				}
 				if a.SetNullable {
 					t.Cols[idx].Nullable = a.Column.Nullable
 				}
@@ -1172,6 +1198,9 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		if err := d.normalizeEnums(cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
+		if err := d.normalizeArrayColumns(s.Table, cols, row); err != nil {
+			return d.insertAbort(tx, err)
+		}
 		if err := d.ensureJSONDoc(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
@@ -1417,6 +1446,121 @@ func normalizeCases(cols []Column, row Row) {
 	}
 }
 
+func isNumericArrayKind(t Type) bool {
+	switch t {
+	case TypeSmallInt, TypeInteger, TypeBigInt, TypeReal, TypeDouble, TypeNumeric:
+		return true
+	}
+	return false
+}
+
+// inferArrayValue builds an ARRAY value from literal/expression elements,
+// promoting integer kinds to BIGINT and mixed numeric kinds to DOUBLE. Types
+// that cannot be unified are rejected instead of silently becoming strings.
+func inferArrayValue(items []Value) (Value, error) {
+	if len(items) == 0 {
+		return Value{Kind: TypeArray, Extra: []Value{}}, nil
+	}
+	kind := TypeInvalid
+	for _, v := range items {
+		if v.IsNull() {
+			continue
+		}
+		k := v.Kind
+		if k == TypeSmallInt || k == TypeInteger || k == TypeBigInt {
+			k = TypeBigInt
+		}
+		if kind == TypeInvalid {
+			kind = k
+			continue
+		}
+		if kind == k {
+			continue
+		}
+		if isNumericArrayKind(kind) && isNumericArrayKind(k) {
+			kind = TypeDouble
+			continue
+		}
+		return NullValue(), fmt.Errorf("cannot infer ARRAY element type: %s vs %s", kind, k)
+	}
+	if kind == TypeInvalid {
+		kind = TypeText
+	}
+	out := make([]Value, len(items))
+	for i, v := range items {
+		if v.IsNull() {
+			out[i] = TypedNull(kind)
+			continue
+		}
+		cv, err := v.CastTo(kind)
+		if err != nil {
+			return NullValue(), fmt.Errorf("ARRAY element %d: %v", i+1, err)
+		}
+		out[i] = cv
+	}
+	return Value{Kind: TypeArray, Extra: out}, nil
+}
+
+// enumElementValue resolves one enum label to a TypeEnum value.
+func (d *DB) enumElementValue(enumName, label string) (Value, error) {
+	def := d.enums[enumName]
+	if def == nil {
+		return NullValue(), fmt.Errorf("unknown enum type %q", enumName)
+	}
+	for i, v := range def.Values {
+		if v == label {
+			return Value{Kind: TypeEnum, Extra: EnumValue{ID: uint32(i), Label: label}}, nil
+		}
+	}
+	return NullValue(), wrapError(ErrorConstraint, ErrConstraint, "invalid %s value %q", enumName, label)
+}
+
+// normalizeArrayColumns casts every ARRAY element to the declared subtype and
+// enforces the declared per-column length (capped by maxArrayElements).
+func (d *DB) normalizeArrayColumns(table string, cols []Column, row Row) error {
+	for i, c := range cols {
+		if c.Type != TypeArray || i >= len(row) || row[i].IsNull() {
+			continue
+		}
+		if row[i].Kind != TypeArray {
+			return wrapError(ErrorConstraint, ErrConstraint, "%s.%s expects an ARRAY value", table, c.Name)
+		}
+		arr := arrayValues(row[i])
+		limit := c.Length
+		if limit < 1 || limit > maxArrayElements {
+			limit = maxArrayElements
+		}
+		if len(arr) > limit {
+			return wrapError(ErrorConstraint, ErrConstraint, "ARRAY length %d exceeds maximum %d for %s.%s", len(arr), limit, table, c.Name)
+		}
+		if c.ElemType == TypeInvalid || c.ElemType == TypeNull {
+			continue
+		}
+		out := make([]Value, len(arr))
+		for j, e := range arr {
+			if e.IsNull() {
+				out[j] = TypedNull(c.ElemType)
+				continue
+			}
+			if c.ElemType == TypeEnum {
+				v, err := d.enumElementValue(c.EnumName, e.String())
+				if err != nil {
+					return wrapError(ErrorConstraint, ErrConstraint, "ARRAY element %d: %v", j+1, err)
+				}
+				out[j] = v
+				continue
+			}
+			cv, err := e.CastTo(c.ElemType)
+			if err != nil {
+				return wrapError(ErrorConstraint, ErrConstraint, "ARRAY element %d: %v", j+1, err)
+			}
+			out[j] = cv
+		}
+		row[i] = Value{Kind: TypeArray, Extra: out}
+	}
+	return nil
+}
+
 // checkRowContainers enforces container limits (currently ARRAY ≤
 // maxArrayElements) on a candidate row. Values enter rows from parameters and
 // function results, so this runtime check is the storage-side authority.
@@ -1594,6 +1738,10 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			}
 			next[idx], _ = v.CastTo(t.Cols[idx].Type)
 			c.values = next
+		}
+		if err := d.normalizeArrayColumns(s.Table, t.Cols, next); err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
 		}
 		if err := d.normalizeEnums(t.Cols, next); err != nil {
 			t.mu.Unlock()
@@ -2442,6 +2590,12 @@ func containsAgg(e xexpr) bool {
 		return containsAgg(x.E)
 	case *castExpr:
 		return containsAgg(x.E)
+	case *arrayExpr:
+		for _, it := range x.Items {
+			if containsAgg(it) {
+				return true
+			}
+		}
 	case *caseExpr:
 		for _, w := range x.Whens {
 			if containsAgg(w[0]) || containsAgg(w[1]) {
@@ -2560,6 +2714,10 @@ func collectWindowFuncs(e xexpr, out *[]*funcExpr) {
 		collectWindowFuncs(x.E, out)
 	case *castExpr:
 		collectWindowFuncs(x.E, out)
+	case *arrayExpr:
+		for _, it := range x.Items {
+			collectWindowFuncs(it, out)
+		}
 	case *caseExpr:
 		for _, w := range x.Whens {
 			collectWindowFuncs(w[0], out)
@@ -2941,6 +3099,16 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 			return NullValue(), err
 		}
 		return v.CastTo(x.T)
+	case *arrayExpr:
+		items := make([]Value, len(x.Items))
+		for i, it := range x.Items {
+			v, err := evalX(it, c, env)
+			if err != nil {
+				return NullValue(), err
+			}
+			items[i] = v
+		}
+		return inferArrayValue(items)
 	case *caseExpr:
 		for _, w := range x.Whens {
 			v, err := evalX(w[0], c, env)

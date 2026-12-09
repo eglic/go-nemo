@@ -41,6 +41,9 @@ type (
 		E xexpr
 		T Type
 	}
+	arrayExpr struct {
+		Items []xexpr
+	}
 	caseExpr struct {
 		Whens [][2]xexpr
 		Else  xexpr
@@ -77,6 +80,7 @@ func (*funcExpr) xexprNode()    {}
 func (*binaryExpr) xexprNode()  {}
 func (*unaryExpr) xexprNode()   {}
 func (*castExpr) xexprNode()    {}
+func (*arrayExpr) xexprNode()   {}
 func (*caseExpr) xexprNode()    {}
 func (*inExpr) xexprNode()      {}
 func (*betweenExpr) xexprNode() {}
@@ -1514,6 +1518,69 @@ func (p *xparser) parseColumnList() ([]string, error) {
 	return out, nil
 }
 
+// arraySubtypeAllowed lists the scalar subtypes ARRAY accepts. Complex types,
+// CHAR/VARCHAR (need a second length) and NUMERIC (needs precision) are out.
+func arraySubtypeAllowed(t Type) bool {
+	switch t {
+	case TypeBoolean, TypeSmallInt, TypeInteger, TypeBigInt, TypeReal, TypeDouble,
+		TypeDate, TypeTime, TypeTimestamp, TypeTimestampTZ, TypeEnum,
+		TypeUUID, TypeInet, TypeCidr, TypeMacAddr, TypePoint:
+		return true
+	}
+	return false
+}
+
+// splitTopLevelArgs splits "A(1),B" style arguments on commas outside parens.
+func splitTopLevelArgs(s string) []string {
+	var parts []string
+	depth, start := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	if rest := strings.TrimSpace(s[start:]); rest != "" {
+		parts = append(parts, rest)
+	}
+	return parts
+}
+
+// parseArrayTypeSpec parses "ARRAY(SUBTYPE, LEN)". A subtype that is not a
+// builtin type is treated as an ENUM type name (as列定义 does).
+func parseArrayTypeSpec(spec string) (elem Type, enumName string, n int, err error) {
+	open := strings.IndexByte(spec, '(')
+	closing := strings.LastIndexByte(spec, ')')
+	if open < 0 || closing <= open {
+		return 0, "", 0, fmt.Errorf("ARRAY requires ARRAY(SUBTYPE, LEN)")
+	}
+	args := splitTopLevelArgs(spec[open+1 : closing])
+	if len(args) != 2 {
+		return 0, "", 0, fmt.Errorf("ARRAY requires ARRAY(SUBTYPE, LEN)")
+	}
+	elem, perr := ParseType(args[0])
+	if perr != nil {
+		// 非内建类型名按 ENUM 处理，由执行层校验枚举是否存在。
+		elem = TypeEnum
+		enumName = strings.ToLower(args[0])
+	}
+	if !arraySubtypeAllowed(elem) {
+		return 0, "", 0, fmt.Errorf("ARRAY does not support subtype %s", strings.ToUpper(args[0]))
+	}
+	n, aerr := strconv.Atoi(strings.TrimSpace(args[1]))
+	if aerr != nil || n < 1 || n > maxArrayElements {
+		return 0, "", 0, fmt.Errorf("ARRAY length must be 1..%d, got %q", maxArrayElements, args[1])
+	}
+	return elem, enumName, n, nil
+}
+
 func (p *xparser) parseColumnDef() (Column, error) {
 	name, err := p.ident()
 	if err != nil {
@@ -1536,24 +1603,46 @@ func (p *xparser) parseColumnDef() (Column, error) {
 	}
 	full := typeName
 	if p.acceptSym("(") {
-		var args []string
-		for p.cur().kind != tokEOF && !p.sym(")") {
+		// 类型参数里可能还有嵌套括号（ARRAY(VARCHAR(8),5)），按深度收集 token。
+		var raw strings.Builder
+		depth := 0
+		for {
 			t := p.next()
-			args = append(args, t.text)
-			if !p.acceptSym(",") {
-				break
+			if t.kind == tokEOF {
+				return Column{}, fmt.Errorf("unterminated %s type", strings.ToUpper(typeName))
 			}
+			if t.kind == tokSymbol {
+				if t.text == "(" {
+					depth++
+				} else if t.text == ")" {
+					if depth == 0 {
+						break
+					}
+					depth--
+				}
+			}
+			raw.WriteString(tokenSource(t))
 		}
-		p.acceptSym(")")
-		full = typeName + "(" + strings.Join(args, ",") + ")"
-		if len(args) > 0 {
-			if n, err := strconv.Atoi(args[0]); err == nil {
+		full = typeName + "(" + raw.String() + ")"
+		if args := splitTopLevelArgs(raw.String()); len(args) > 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(args[0])); err == nil {
 				col.Length = n
 			}
 		}
 	}
 	if err := checkNemoColumnTypeSpelling(full); err != nil {
 		return Column{}, err
+	}
+	if strings.EqualFold(typeName, "ARRAY") {
+		elem, enumName, n, err := parseArrayTypeSpec(full)
+		if err != nil {
+			return Column{}, err
+		}
+		col.ElemType = elem
+		col.Length = n
+		if enumName != "" {
+			col.EnumName = enumName
+		}
 	}
 	col.Type, err = ParseType(full)
 	if err != nil {
@@ -1850,6 +1939,17 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		}
 		action := xalterAction{Op: "ALTER_COL", Col: strings.ToLower(col)}
 		action.Column = Column{Name: strings.ToLower(col), Type: typ, Length: typeSpecLength(full)}
+		if typ == TypeArray {
+			elem, enumName, n, err := parseArrayTypeSpec(full)
+			if err != nil {
+				return nil, err
+			}
+			action.Column.ElemType = elem
+			action.Column.Length = n
+			if enumName != "" {
+				action.Column.EnumName = enumName
+			}
+		}
 		if p.acceptKw("NOT") {
 			if err := p.expectKw("NULL"); err != nil {
 				return nil, err
@@ -2180,6 +2280,26 @@ func (p *xparser) parsePrimary() (xexpr, error) {
 				return nil, err
 			}
 			return e, nil
+		}
+		if t.text == "[" {
+			// 数组字面量 [1,2,3]：类型由元素推断，暂不支持 PostgreSQL 的强类型写法。
+			items := make([]xexpr, 0, 4)
+			if !p.sym("]") {
+				for {
+					e, err := p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+					items = append(items, e)
+					if !p.acceptSym(",") {
+						break
+					}
+				}
+			}
+			if err := p.expectSym("]"); err != nil {
+				return nil, err
+			}
+			return &arrayExpr{Items: items}, nil
 		}
 	case tokIdent:
 		upper := strings.ToUpper(t.text)

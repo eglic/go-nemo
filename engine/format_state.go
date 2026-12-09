@@ -27,7 +27,7 @@ var (
 )
 
 const (
-	stateFormatVersion = 7
+	stateFormatVersion = 8
 	catalogVersion     = 1
 )
 
@@ -353,6 +353,7 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 				w.u8(0)
 			}
 			w.u32(uint32(c.Length))
+			w.u32(uint32(c.ElemType))
 			w.str(c.Comment)
 			w.str(c.EnumName)
 			w.str(c.CaseMode)
@@ -533,6 +534,9 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 			}
 			if version >= 6 {
 				col.Length = int(r.u32())
+				if version >= 8 {
+					col.ElemType = Type(r.u32())
+				}
 				if col.Comment, err = r.str(); err != nil {
 					return nil, nil, nil, nil, nil, nil, nil, "", err
 				}

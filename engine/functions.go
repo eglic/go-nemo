@@ -450,7 +450,7 @@ func init() {
 		}
 		return StringValue(string(b)), nil
 	})
-	registerBuiltin("string_to_array", func(a []Value) (Value, error) {
+	registerBuiltin("string_split", func(a []Value) (Value, error) {
 		parts := strings.Split(asString(arg(a, 0)), asString(arg(a, 1)))
 		arr := make([]Value, len(parts))
 		for i, p := range parts {
@@ -502,8 +502,7 @@ func init() {
 	registerBuiltin("array_length", func(a []Value) (Value, error) {
 		return IntValue(int64(len(toArray(arg(a, 0))))), nil
 	})
-	registerBuiltin("array_cardinality", builtins["array_length"])
-	registerBuiltin("array_is_empty", func(a []Value) (Value, error) {
+	registerBuiltin("array_empty", func(a []Value) (Value, error) {
 		return BoolValue(len(toArray(arg(a, 0))) == 0), nil
 	})
 	registerBuiltin("array_first", func(a []Value) (Value, error) {
@@ -544,7 +543,7 @@ func init() {
 	registerBuiltin("array_max", func(a []Value) (Value, error) {
 		return minMaxArray(arg(a, 0), true), nil
 	})
-	registerBuiltin("array_distinct", func(a []Value) (Value, error) {
+	registerBuiltin("array_unique", func(a []Value) (Value, error) {
 		arr := toArray(arg(a, 0))
 		seen := map[string]bool{}
 		out := []Value{}
@@ -584,22 +583,21 @@ func init() {
 		}
 		return Value{Kind: TypeArray, Extra: arr[lo:hi]}, nil
 	})
-	registerBuiltin("array_dims", func(a []Value) (Value, error) {
-		return StringValue(fmt.Sprintf("[1:%d]", len(toArray(arg(a, 0))))), nil
-	})
-	registerBuiltin("array_ndims", func(a []Value) (Value, error) {
-		return IntValue(1), nil
-	})
 	registerBuiltin("array_lower", func(a []Value) (Value, error) { return IntValue(1), nil })
 	registerBuiltin("array_upper", func(a []Value) (Value, error) {
 		return IntValue(int64(len(toArray(arg(a, 0))))), nil
 	})
-	registerBuiltin("array_to_string", func(a []Value) (Value, error) {
-		parts := make([]string, 0, len(toArray(arg(a, 0))))
-		for _, v := range toArray(arg(a, 0)) {
+	registerBuiltin("array_join", func(a []Value) (Value, error) {
+		sep := ","
+		if len(a) > 1 {
+			sep = asString(arg(a, 1))
+		}
+		arr := toArray(arg(a, 0))
+		parts := make([]string, 0, len(arr))
+		for _, v := range arr {
 			parts = append(parts, asString(v))
 		}
-		return StringValue(strings.Join(parts, asString(arg(a, 1)))), nil
+		return StringValue(strings.Join(parts, sep)), nil
 	})
 
 	// ---- dict ----

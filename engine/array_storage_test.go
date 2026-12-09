@@ -18,10 +18,10 @@ func TestArraySurvivesStorageRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE a (id INTEGER PRIMARY KEY, arr ARRAY)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE a (id INTEGER PRIMARY KEY, arr ARRAY(BIGINT,128))", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, "INSERT INTO a (id, arr) VALUES (?, string_to_array(?, ','))", []any{1, "a,b,c"}); err != nil {
+	if _, err := db.Exec(ctx, "INSERT INTO a (id, arr) VALUES (?, string_split(?, ','))", []any{1, "1,2,3"}); err != nil {
 		t.Fatal(err)
 	}
 	check := func(db *DB) {
@@ -33,8 +33,8 @@ func TestArraySurvivesStorageRoundTrip(t *testing.T) {
 			t.Fatalf("array_length after storage = %d, want 3", got)
 		}
 		vals, ok := rs.Rows[0][1].Extra.([]Value)
-		if !ok || len(vals) != 3 || vals[0].S != "a" || vals[2].S != "c" {
-			t.Fatalf("stored array = %#v, want [a b c]", rs.Rows[0][1])
+		if !ok || len(vals) != 3 || vals[0].I != 1 || vals[2].I != 3 {
+			t.Fatalf("stored array = %#v, want [1 2 3]", rs.Rows[0][1])
 		}
 	}
 	check(db)
@@ -49,7 +49,7 @@ func TestArraySurvivesStorageRoundTrip(t *testing.T) {
 	defer db.Close()
 	check(db)
 	// 更新后仍完整
-	if _, err := db.Exec(ctx, "UPDATE a SET arr = string_to_array(?, ',') WHERE id = 1", []any{"x,y"}); err != nil {
+	if _, err := db.Exec(ctx, "UPDATE a SET arr = string_split(?, ',') WHERE id = 1", []any{"7,8"}); err != nil {
 		t.Fatal(err)
 	}
 	rs, err := db.Query(ctx, "SELECT array_length(arr) FROM a WHERE id = 1", nil)

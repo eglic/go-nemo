@@ -194,7 +194,7 @@ func ParseType(s string) (Type, error) {
 		return TypeDate, nil
 	case "TIME":
 		return TypeTime, nil
-	case "TIMESTAMP":
+	case "TIMESTAMP", "DTIMESTAMP":
 		return TypeTimestamp, nil
 	case "TIMESTAMPTZ":
 		return TypeTimestampTZ, nil

@@ -154,7 +154,13 @@ func tableDDL(t engine.TableInfo) string {
 		if strings.EqualFold(typ, "ENUM") && c.EnumName != "" {
 			typ = c.EnumName
 		}
-		if c.Length > 0 && (strings.EqualFold(typ, "VARCHAR") || strings.EqualFold(typ, "CHAR")) {
+		if strings.EqualFold(typ, "ARRAY") {
+			elem := c.ElemType
+			if strings.EqualFold(elem, "ENUM") && c.EnumName != "" {
+				elem = c.EnumName
+			}
+			typ = fmt.Sprintf("ARRAY(%s,%d)", elem, c.Length)
+		} else if c.Length > 0 && (strings.EqualFold(typ, "VARCHAR") || strings.EqualFold(typ, "CHAR")) {
 			typ = fmt.Sprintf("%s(%d)", typ, c.Length)
 		}
 		parts := []string{c.Name, typ}

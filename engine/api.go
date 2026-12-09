@@ -24,6 +24,8 @@ type ColumnInfo struct {
 	Comment       string
 	EnumName      string
 	CaseMode      string
+	// ElemType is the ARRAY element subtype name (empty for non-array columns).
+	ElemType string
 }
 
 // TableInfo is a catalog snapshot of one table.
@@ -126,6 +128,7 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 				PrimaryKey: col.PrimaryKey, Unique: col.Unique,
 				AutoIncrement: col.AutoIncrement, HasDefault: col.HasDefault,
 				Default: col.Default.String(), Length: col.Length, Comment: col.Comment, EnumName: col.EnumName, CaseMode: col.CaseMode,
+				ElemType: arrayElemName(col),
 			})
 		}
 		t.mu.RUnlock()
@@ -135,6 +138,14 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	sortStrings(c.ExternalSchemas)
 	sort.Slice(c.Enums, func(i, j int) bool { return c.Enums[i].Name < c.Enums[j].Name })
 	return c, nil
+}
+
+// arrayElemName renders the declared ARRAY element subtype, or "".
+func arrayElemName(c Column) string {
+	if c.ElemType == TypeInvalid || c.ElemType == TypeNull {
+		return ""
+	}
+	return c.ElemType.Name()
 }
 
 func sortStrings(s []string) {

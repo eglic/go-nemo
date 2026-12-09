@@ -74,6 +74,8 @@ type Column struct {
 	Unique        bool   `json:"unique,omitempty"`
 	Default       Value  `json:"default,omitempty"`
 	HasDefault    bool   `json:"has_default,omitempty"`
+	// ElemType is the declared ARRAY element subtype (0 for non-array columns).
+	ElemType Type `json:"elem_type,omitempty"`
 	// Check/RefTable/RefColumn are serialized in the state payload; the
 	// runtime check expression is rebuilt on load.
 	Check     string `json:"check,omitempty"`
