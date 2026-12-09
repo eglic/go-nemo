@@ -207,7 +207,7 @@ SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABL
 | 工具/命令 | 现状 | 说明 |
 | --- | --- | --- |
 | `-c` / `-f` / 交互 SQL | ✅ | 与普通 SQL 相同 |
-| `.tables` | ✅ | 列出 NEMO 表与 main schema 下的 JSON 集合（未标 engine 后缀） |
+| `.tables` | ✅ | 列出 NEMO 表与 main schema 下的 JSON 集合（JSON 条目带 ` (json)` 后缀） |
 | `info` | ✅ | 输出 `json.nm` 大小与 `json_tables` 计数 |
 | `dump --ddl` | ✅ | 输出 `CREATE JSON TABLE ... PROTOTYPE`（保留 VARCHAR(N) 等原始类型拼写）、`ALLOW EXTRA` 与 JSON 路径索引 |
 | `dump --data --table <JSON集合>` | ✅ | 生成 `INSERT INTO <表> ($) VALUES (...)`（不包 `BEGIN`，JSON 集合不支持显式事务） |
