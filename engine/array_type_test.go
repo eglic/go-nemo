@@ -151,6 +151,42 @@ func TestArrayEnumAndLiteral(t *testing.T) {
 	}
 }
 
+// TestArrayNoNesting pins the "arrays are flat" rule: nested array literals and
+// functions that would produce an array element are rejected at runtime.
+func TestArrayNoNesting(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE n (id INTEGER PRIMARY KEY, v ARRAY(BIGINT,4))", nil); err != nil {
+		t.Fatal(err)
+	}
+	cases := []string{
+		"SELECT [[1,2],[3]]",
+		"SELECT array_append([1], [2])",
+		"SELECT array_prepend([2], [1])",
+		"INSERT INTO n (id, v) VALUES (1, [[1]])",
+	}
+	for _, sql := range cases {
+		var err error
+		if strings.HasPrefix(sql, "SELECT") {
+			_, err = db.Query(ctx, sql, nil)
+		} else {
+			_, err = db.Exec(ctx, sql, nil)
+		}
+		if err == nil || !strings.Contains(err.Error(), "nested ARRAY is not supported") {
+			t.Fatalf("%q: err = %v, want nested-array rejection", sql, err)
+		}
+	}
+	// 扁平操作仍然正常
+	rs, err := db.Query(ctx, "SELECT array_concat([1,2],[3])", nil)
+	if err != nil || arrayLen(t, rs, 0) != 3 {
+		t.Fatalf("flat concat = %v (err %v)", rs.Rows, err)
+	}
+}
+
 // TestArrayFunctionSet pins the renamed/removed array function surface.
 func TestArrayFunctionSet(t *testing.T) {
 	db, err := Open(t.TempDir())

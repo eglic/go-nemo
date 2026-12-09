@@ -116,7 +116,7 @@
 
 标量值传给数组函数时按单元素数组处理；文本形式的 `[ ... ]` 会尝试按 JSON 数组解析。
 
-数组字面量用 `[1,2,3]` 写法，元素类型自动推断（整数→BIGINT、混合数值→DOUBLE、字符串→TEXT），不做 PostgreSQL 的强类型标注。元素上限 128，声明列用 `ARRAY(SUBTYPE, LEN)`；`array_cardinality`/`array_dims`/`array_ndims` 已移除，`array_is_empty` 改名 `array_empty`，`array_to_string` 改名 `array_join`，`string_to_array` 改名 `string_split`。
+数组字面量用 `[1,2,3]` 写法，元素类型自动推断（整数→BIGINT、混合数值→DOUBLE、字符串→TEXT），不做 PostgreSQL 的强类型标注；数组是扁平的，不支持嵌套数组。元素上限 128，声明列用 `ARRAY(SUBTYPE, LEN)`；`array_cardinality`/`array_dims`/`array_ndims` 已移除，`array_is_empty` 改名 `array_empty`，`array_to_string` 改名 `array_join`，`string_to_array` 改名 `string_split`。
 
 ### 字典
 

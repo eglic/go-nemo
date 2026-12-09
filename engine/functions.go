@@ -47,6 +47,10 @@ func checkArrayLimit(v Value, depth int) error {
 			return wrapError(ErrorConstraint, ErrConstraint, "ARRAY length %d exceeds maximum %d", len(arr), maxArrayElements)
 		}
 		for _, e := range arr {
+			// 不支持嵌套数组：元素只能是标量。
+			if e.Kind == TypeArray {
+				return wrapError(ErrorConstraint, ErrConstraint, "nested ARRAY is not supported")
+			}
 			if err := checkArrayLimit(e, depth+1); err != nil {
 				return err
 			}

@@ -52,7 +52,7 @@ NEMO 表的声明长度上限（已强制）：`CHAR(N)` N ≤ 512、`VARCHAR(N)
 | 28 | `RANGE` | 无 | 范围文本 |
 | 30 | `POINT` | 无 | 1、2 或 3 维点；坐标按 float64 存储 |
 
-复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；`ARRAY` 必须声明为 `ARRAY(SUBTYPE, LEN)`：SUBTYPE 仅限 `BOOL`、`SMALLINT`/`INTEGER`/`BIGINT`、`REAL`、`DOUBLE`、`DATE`、`TIME`、`TIMESTAMP`（别名 `DTIMESTAMP`）、`ENUM`（用枚举类型名）、`UUID`、`INET`、`CIDR`、`MACADDR`、`POINT`，LEN 为 1..128；`CHAR`/`VARCHAR`/`NUMERIC` 与复杂类型不可作元素类型。字面量 `[1,2,3]` 由元素推断类型；超限在构造与 INSERT/UPDATE 校验时报错；SQL 字面量与通用 `CAST` 支持不完整。`JSON`/`JSONB` 不能出现在普通表列定义中，`INTERVAL` 不能作为表列类型；JSON 表与原型是后续独立能力。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。长文本、长字节与 JSON 文档由 FT/LFS/JSON 表承载，不进入 NEMO 表。
+复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；`ARRAY` 必须声明为 `ARRAY(SUBTYPE, LEN)`：SUBTYPE 仅限 `BOOL`、`SMALLINT`/`INTEGER`/`BIGINT`、`REAL`、`DOUBLE`、`DATE`、`TIME`、`TIMESTAMP`（别名 `DTIMESTAMP`）、`ENUM`（用枚举类型名）、`UUID`、`INET`、`CIDR`、`MACADDR`、`POINT`，LEN 为 1..128；`CHAR`/`VARCHAR`/`NUMERIC` 与复杂类型不可作元素类型。字面量 `[1,2,3]` 由元素推断类型；数组是扁平的，**不支持嵌套数组**（`[[1]]`、`array_append([1],[2])` 均报 `nested ARRAY is not supported`）；超限在构造与 INSERT/UPDATE 校验时报错；SQL 字面量与通用 `CAST` 支持不完整。`JSON`/`JSONB` 不能出现在普通表列定义中，`INTERVAL` 不能作为表列类型；JSON 表与原型是后续独立能力。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。长文本、长字节与 JSON 文档由 FT/LFS/JSON 表承载，不进入 NEMO 表。
 
 
 ### ENUM 类型

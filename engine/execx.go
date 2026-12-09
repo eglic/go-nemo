@@ -1462,9 +1462,12 @@ func inferArrayValue(items []Value) (Value, error) {
 		return Value{Kind: TypeArray, Extra: []Value{}}, nil
 	}
 	kind := TypeInvalid
-	for _, v := range items {
+	for i, v := range items {
 		if v.IsNull() {
 			continue
+		}
+		if v.Kind == TypeArray {
+			return NullValue(), fmt.Errorf("ARRAY element %d: nested ARRAY is not supported", i+1)
 		}
 		k := v.Kind
 		if k == TypeSmallInt || k == TypeInteger || k == TypeBigInt {
@@ -1541,6 +1544,9 @@ func (d *DB) normalizeArrayColumns(table string, cols []Column, row Row) error {
 			if e.IsNull() {
 				out[j] = TypedNull(c.ElemType)
 				continue
+			}
+			if e.Kind == TypeArray {
+				return wrapError(ErrorConstraint, ErrConstraint, "ARRAY element %d: nested ARRAY is not supported", j+1)
 			}
 			if c.ElemType == TypeEnum {
 				v, err := d.enumElementValue(c.EnumName, e.String())
