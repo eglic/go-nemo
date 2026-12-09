@@ -1200,7 +1200,15 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		s.Name = strings.ToLower(name)
 		return s, nil
 	}
-	if p.acceptKw("TABLE") {
+	createTable := p.acceptKw("TABLE")
+	if !createTable && p.acceptKw("NEMO") {
+		// CREATE NEMO TABLE 是默认引擎的显式写法，与 CREATE TABLE 同义。
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		createTable = true
+	}
+	if createTable {
 		s := &xddl{Kind: "CREATE_TABLE"}
 		if p.acceptKw("IF") {
 			if err := p.expectKw("NOT"); err != nil {

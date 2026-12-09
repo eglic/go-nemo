@@ -48,13 +48,14 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 		}
 		addRow(StringOf(TypeText, "metadata"), StringOf(TypeText, "virtual"))
 	case "tables":
-		add(addText("table_schema"), addText("table_name"), addText("table_type"), addText("comment"), addBool("is_external"))
+		add(addText("table_schema"), addText("table_name"), addText("table_type"), addText("comment"), addBool("is_external"), addText("engine"))
 		for _, t := range cat.Tables {
 			schema, base := splitQualified(t.Name)
-			addRow(StringOf(TypeText, schema), StringOf(TypeText, base), StringOf(TypeText, "BASE TABLE"), StringValue(t.Comment), BoolValue(t.External))
+			addRow(StringOf(TypeText, schema), StringOf(TypeText, base), StringOf(TypeText, "BASE TABLE"), StringValue(t.Comment), BoolValue(t.External), StringOf(TypeText, tableEngine(t)))
 		}
 		for _, name := range virtualTableNames() {
-			addRow(StringOf(TypeText, "metadata"), StringValue(name), StringOf(TypeText, "VIEW"), StringValue(""), BoolValue(false))
+			// 虚拟元数据关系不属于任何存储引擎。
+			addRow(StringOf(TypeText, "metadata"), StringValue(name), StringOf(TypeText, "VIEW"), StringValue(""), BoolValue(false), NullValue())
 		}
 	case "columns":
 		add(addText("table_schema"), addText("table_name"), addInt("ordinal_position"), addText("column_name"), addText("data_type"),
@@ -98,6 +99,15 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 		return nil, fmt.Errorf("table %q does not exist", name)
 	}
 	return table, nil
+}
+
+// tableEngine reports the storage engine that owns a catalog table. Only the
+// NEMO engine exists today; external tables are attached SQLite schemas.
+func tableEngine(t TableInfo) string {
+	if t.External {
+		return "sqlite"
+	}
+	return "nemo"
 }
 
 func virtualTableNames() []string {
