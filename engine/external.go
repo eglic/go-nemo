@@ -324,13 +324,6 @@ func (d *DB) externalSchema(name string) bool {
 	return d.externalSchemas[strings.ToLower(name)]
 }
 
-func (d *DB) rejectExternalWrite(table string) error {
-	if d.externalTable(table) {
-		return wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", table)
-	}
-	return nil
-}
-
 func (d *DB) rejectExternalDDL(name string) error {
 	if d.externalTable(name) {
 		return wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", name)

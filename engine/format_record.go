@@ -25,12 +25,10 @@ const (
 	tablePageDataStart = pageHeaderSize + tablePageHdrSize             // 68
 	tablePageLowerInit = legacyPageHeaderStructSize + tablePageHdrSize // 72
 
-	recordFlagDeleted                   = 1 << 0
 	recordFlagHasNulls                  = 1 << 1
 	recordFlagHasVarlen                 = 1 << 2
 	recordFlagVarlenOffsetsIncludeNulls = 1 << 3
 
-	slotFlagEmpty   = 0
 	slotFlagLive    = 1 << 0
 	slotFlagDeleted = 1 << 1
 )
@@ -100,11 +98,6 @@ func newTupleLayout(types []Type) TupleLayout {
 		}
 	}
 	return l
-}
-
-// RecordSerializer mirrors nemo::storage::RecordSerializer.
-func serializeRecord(values []Value, layout TupleLayout) ([]byte, error) {
-	return serializeRecordWithID(values, layout, 0)
 }
 
 // serializeRecordWithID stores the stable logical row id in the record header

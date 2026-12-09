@@ -4,7 +4,6 @@ package engine
 
 import (
 	"fmt"
-	"sort"
 )
 
 // The free page bitmap mirrors nemo::storage::DiskManager's NFR1 chain:
@@ -108,23 +107,6 @@ func (pf *PagedFile) pushFree(id uint64) {
 	// The page is still on disk until reuse overwrites it, but no reader
 	// should observe the old chain through the cache after it is freed.
 	pf.cache.drop(id)
-}
-
-// releasePage returns a page to the free set. Metadata pages and page 0 are
-// rejected, matching legacy disk manager::deallocate_page.
-func (pf *PagedFile) releasePage(id uint64) error {
-	if id == 0 {
-		return fmt.Errorf("cannot free page 0")
-	}
-	p, err := pf.readPage(id)
-	if err != nil {
-		return err
-	}
-	if p.header().PageType == PageFreeSpace {
-		return fmt.Errorf("cannot free bitmap page %d", id)
-	}
-	pf.pushFree(id)
-	return nil
 }
 
 // releasePages releases a chain of table/metadata pages.
@@ -294,10 +276,3 @@ func (pf *PagedFile) persistFreeBitmap() error {
 
 // freePageCount is used by tests and diagnostics.
 func (pf *PagedFile) freePageCount() int { return len(pf.freePages) }
-
-// sortedFreePages returns the free set in stable order for assertions.
-func (pf *PagedFile) sortedFreePages() []uint64 {
-	out := append([]uint64(nil), pf.freePages...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
-}

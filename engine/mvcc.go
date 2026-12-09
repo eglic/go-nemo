@@ -26,18 +26,6 @@ type rowVersion struct {
 	end   uint64
 }
 
-func (v *rowVersion) materialize(loader func(uint64) (Row, error), id uint64) error {
-	if v.row != nil {
-		return nil
-	}
-	row, err := loader(id)
-	if err != nil {
-		return err
-	}
-	v.row = row
-	return nil
-}
-
 // rowVersionStore holds the history of every logical row of one table.
 type rowVersionStore struct {
 	mu     sync.RWMutex
@@ -154,21 +142,6 @@ func (s *rowVersionStore) visibleIDs(ts uint64) []uint64 {
 	return ids
 }
 
-// latest returns the current (uncommitted-snapshot-independent) value.
-func (s *rowVersionStore) latest(id uint64) (Row, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	chain := s.chains[id]
-	if len(chain) == 0 {
-		return nil, false
-	}
-	v := chain[len(chain)-1]
-	if v.end != 0 {
-		return nil, false
-	}
-	return s.resolveRow(v, id)
-}
-
 // materializeCurrent loads a disk-backed current version into memory. It must
 // run before persist rewrites the row's disk page, so old snapshots keep the
 // superseded value after commit.
@@ -259,30 +232,9 @@ func (s *rowVersionStore) countChains() int {
 	return len(s.chains)
 }
 
-// rowIDs mirrors Table.Rows by logical row id. It is cloned into private
-// transaction views so a row keeps its identity across UPDATE and DELETE.
-func (t *Table) ensureRowIDs() {
-	if len(t.RowIDs) != len(t.Rows) {
-		t.RowIDs = make([]uint64, len(t.Rows))
-	}
-	store := t.versionStore()
-	for _, id := range t.RowIDs {
-		if id > store.nextID {
-			store.nextID = id
-		}
-	}
-	for i, id := range t.RowIDs {
-		if id == 0 {
-			id = store.allocID()
-			t.RowIDs[i] = id
-			store.seed(id, t.Rows[i])
-		}
-	}
-}
-
 // ensureRowIDsDisk assigns logical ids using the physical handle array and
-// seeds one disk-backed version per row. Unlike ensureRowIDs it never reads or
-// clones row values, so Open stays O(handles) rather than O(rows).
+// seeds one disk-backed version per row. It never reads or clones row values,
+// so Open stays O(handles) rather than O(rows).
 func (t *Table) ensureRowIDsDisk() {
 	if len(t.RowIDs) != len(t.RecordIDs) {
 		t.RowIDs = make([]uint64, len(t.RecordIDs))
@@ -536,10 +488,6 @@ func (a *activeSnapshots) remove(txID uint64) {
 	a.mu.Lock()
 	delete(a.txns, txID)
 	a.mu.Unlock()
-}
-
-func (a *activeSnapshots) minimum(current uint64) uint64 {
-	return a.minimumExcept(current, 0)
 }
 
 // minimumExcept computes the oldest snapshot while ignoring one transaction.

@@ -5,7 +5,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -317,17 +316,4 @@ func sqliteArg(v Value) (any, error) {
 	default:
 		return nil, fmt.Errorf("unsupported external SQLite predicate value %s", v.Kind)
 	}
-}
-
-func externalLimitInt(v any) (int64, bool) {
-	switch x := v.(type) {
-	case int64:
-		return x, true
-	case int:
-		return int64(x), true
-	case string:
-		n, err := strconv.ParseInt(x, 10, 64)
-		return n, err == nil
-	}
-	return 0, false
 }

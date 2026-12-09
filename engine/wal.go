@@ -31,7 +31,6 @@ const (
 	walSegVersion     uint32 = 1
 	walMaxSegmentSize        = 256 << 20
 
-	walTypeInvalid         uint8 = 0
 	walTypeTxnBegin        uint8 = 1
 	walTypeTxnCommit       uint8 = 2
 	walTypeTxnAbort        uint8 = 3

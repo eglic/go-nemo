@@ -488,35 +488,6 @@ func (d *DB) computeDeltasLocked(views map[string]*Table, snapshotTS uint64, che
 	return deltas, nil
 }
 
-func (d *DB) publishViews(views map[string]*Table, snapshotTS uint64, checkConflicts bool) (uint64, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return 0, wrapError(ErrorInvalid, ErrInvalid, "database is closed")
-	}
-	if d.readOnly {
-		return 0, wrapError(ErrorReadOnly, ErrReadOnly, "database is read-only")
-	}
-	deltas, err := d.computeDeltasLocked(views, snapshotTS, checkConflicts)
-	if err != nil {
-		return 0, err
-	}
-	ts := atomic.AddUint64(&d.publishTS, 1)
-	d.installDeltasLocked(deltas, ts)
-	min := d.active.minimum(ts)
-	for name := range deltas {
-		d.tables[name].versionStore().gc(min)
-	}
-	return ts, nil
-}
-
-// applyViews is retained as the internal hook used by crash-recovery tests:
-// it publishes a view without a transaction commit record.
-func (d *DB) applyViews(views map[string]*Table) error {
-	_, err := d.publishViews(views, 0, false)
-	return err
-}
-
 // advanceCommitTS marks a timestamp committed and moves the visibility
 // watermark across the contiguous committed prefix. Commits that finish out
 // of order cannot expose a still-open transaction's row versions.
