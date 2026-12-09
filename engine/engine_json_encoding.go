@@ -763,7 +763,7 @@ func jsonNodeFromValue(v Value) (*jsonNode, error) {
 		return n, nil
 	}
 	switch v.Kind {
-	case TypeJSON:
+	case TypeJSONB:
 		return parseJSONDocument([]byte(v.S))
 	case TypeDict, TypeArray:
 		return valueToNode(v)

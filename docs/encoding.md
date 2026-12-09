@@ -238,8 +238,7 @@ NULL 由外层包装/位图表示；`serializeValue` 不写 NULL。
 | TIMESTAMP / TIMESTAMPTZ | i64（epoch 微秒） |
 | INTERVAL | i64 months + i64 days + i64 micros |
 | UUID | 16 字节 |
-| JSON | 递归 JSON 节点编码（`writeJSONNode`） |
-| JSONB | 文本字节（内部 JSON 表用） |
+| JSONB | 文档节点编码（v2 二进制文档；`JSON` 是其别名，不再有文本 JSON 类型） |
 | ARRAY | u32 count + u16 `0xffff` + u16 elemType + count×(u16 kind + u32 len + payload) |
 | DICT | u32 count + count×(u32 keyLen + key + u16 kind + u32 len + payload)，key 排序 |
 | ENUM | u32 id + u32 labelLen + label |

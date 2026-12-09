@@ -278,9 +278,12 @@ func toDriverValue(v engine.Value) (sqldriver.Value, error) {
 	case engine.TypeNumeric:
 		// v.F is zero for scaled integers; the string is the exact value.
 		return v.String(), nil
-	case engine.TypeChar, engine.TypeVarChar, engine.TypeText, engine.TypeJSON,
-		engine.TypeJSONB, engine.TypeBit, engine.TypeVarBit, engine.TypeInet,
-		engine.TypeCidr, engine.TypeMacAddr, engine.TypeRange:
+	case engine.TypeJSONB:
+		// JSONB values carry a document node; hand the JSON text to database/sql.
+		return v.String(), nil
+	case engine.TypeChar, engine.TypeVarChar, engine.TypeText, engine.TypeBit,
+		engine.TypeVarBit, engine.TypeInet, engine.TypeCidr, engine.TypeMacAddr,
+		engine.TypeRange:
 		return v.S, nil
 	case engine.TypeBool:
 		return v.I != 0, nil

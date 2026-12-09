@@ -117,7 +117,7 @@ func jsonValueForField(n *jsonNode, t Type) Value {
 	case jsonTagDouble:
 		return FloatValue(n.f)
 	case jsonTagString:
-		if t == TypeJSONB || t == TypeJSON || t == TypeInvalid || t == TypeNull {
+		if t == TypeJSONB || t == TypeInvalid || t == TypeNull {
 			return JSONBValue(n)
 		}
 		return StringValue(n.s)
@@ -131,12 +131,12 @@ func valueToJSONNode(v Value, colType Type) (*jsonNode, error) {
 		return &jsonNode{tag: jsonTagNull}, nil
 	}
 	if n, ok := jsonbNode(v); ok {
-		if colType != TypeJSONB && colType != TypeJSON {
+		if colType != TypeJSONB {
 			return nil, fmt.Errorf("cannot store JSONB in %s field", colType.Name())
 		}
 		return n, nil
 	}
-	if v.Kind == TypeJSON {
+	if v.Kind == TypeJSONB {
 		return parseJSONDocument([]byte(v.S))
 	}
 	if v.Kind == TypeJSONB {
@@ -155,7 +155,7 @@ func valueToJSONNode(v Value, colType Type) (*jsonNode, error) {
 	case TypeNumeric:
 		return &jsonNode{tag: jsonTagDouble, f: numericFloat(v)}, nil
 	case TypeChar, TypeVarChar, TypeText, TypeBit, TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
-		if colType == TypeJSONB || colType == TypeJSON {
+		if colType == TypeJSONB {
 			if node, err := parseJSONDocument([]byte(v.S)); err == nil {
 				return node, nil
 			}
@@ -264,7 +264,7 @@ func (d *DB) jsonTableFromDocs(c *jsonCollection, docs []jsonDocRow) (*Table, er
 	cols := make([]Column, 0, len(def.Fields)+2)
 	for _, f := range def.Fields {
 		t := f.Type
-		if len(f.Children) > 0 || f.ObjectArray || t == TypeJSON || t == TypeJSONB {
+		if len(f.Children) > 0 || f.ObjectArray || t == TypeJSONB {
 			t = TypeJSONB
 		}
 		if t == TypeInvalid || t == TypeNull {
@@ -304,7 +304,7 @@ func jsonFieldValue(node *jsonNode, f JSONFieldDef) Value {
 
 func jsonColumnType(f JSONFieldDef) Type {
 	t := f.Type
-	if len(f.Children) > 0 || f.ObjectArray || t == TypeJSON || t == TypeJSONB {
+	if len(f.Children) > 0 || f.ObjectArray || t == TypeJSONB {
 		return TypeJSONB
 	}
 	if t == TypeInvalid || t == TypeNull {

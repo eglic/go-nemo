@@ -6,7 +6,6 @@ package engine
 
 import (
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -76,16 +75,6 @@ func serializeValue(v Value) ([]byte, error) {
 		put(iv.Microseconds)
 	case TypeUUID:
 		b = append(b, v.B...)
-	case TypeJSON:
-		var node any
-		var err error
-		if err = json.Unmarshal([]byte(v.S), &node); err != nil {
-			return nil, err
-		}
-		b, err = writeJSONNode(node)
-		if err != nil {
-			return nil, err
-		}
 	case TypeJSONB:
 		if node, ok := jsonbNode(v); ok {
 			payload, err := encodeJSONDocument(node)
@@ -258,22 +247,6 @@ func deserializeValue(b []byte, t Type) (Value, error) {
 			*coords[i] = math.Float64frombits(binary.LittleEndian.Uint64(p[i*8:]))
 		}
 		return Value{Kind: TypePoint, Extra: pt}, nil
-	case TypeJSON:
-		if len(b) == 0 {
-			return NullValue(), fmt.Errorf("buffer too small for JSON")
-		}
-		if b[0] > 5 {
-			return StringOf(t, string(b)), nil
-		}
-		node, _, err := readJSONNode(b, 0)
-		if err != nil {
-			return NullValue(), err
-		}
-		raw, err := json.Marshal(node)
-		if err != nil {
-			return NullValue(), err
-		}
-		return StringOf(t, string(raw)), nil
 	case TypeArray:
 		p, err := take(4)
 		if err != nil {
@@ -361,143 +334,5 @@ func deserializeValue(b []byte, t Type) (Value, error) {
 		return Value{Kind: t, Extra: EnumValue{ID: id, Label: string(label)}}, nil
 	default:
 		return NullValue(), fmt.Errorf("deserialization not implemented for %s", t)
-	}
-}
-
-// JSON node type tags match nemo::types::JsonNode::Type.
-func writeJSONNode(node any) ([]byte, error) {
-	var out []byte
-	switch x := node.(type) {
-	case nil:
-		out = append(out, 0)
-	case bool:
-		out = append(out, 1)
-		if x {
-			out = append(out, 1)
-		} else {
-			out = append(out, 0)
-		}
-	case float64:
-		out = append(out, 2)
-		out = binary.LittleEndian.AppendUint64(out, math.Float64bits(x))
-	case string:
-		out = append(out, 3)
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(x)))
-		out = append(out, []byte(x)...)
-	case []any:
-		out = append(out, 4)
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(x)))
-		for _, item := range x {
-			b, err := writeJSONNode(item)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, b...)
-		}
-	case map[string]any:
-		out = append(out, 5)
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(x)))
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			out = binary.LittleEndian.AppendUint32(out, uint32(len(k)))
-			out = append(out, []byte(k)...)
-			b, err := writeJSONNode(x[k])
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, b...)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported JSON node %T", node)
-	}
-	return out, nil
-}
-
-func readJSONNode(b []byte, off int) (any, int, error) {
-	if off >= len(b) {
-		return nil, off, fmt.Errorf("buffer too small for JSON node")
-	}
-	tag := b[off]
-	off++
-	switch tag {
-	case 0:
-		return nil, off, nil
-	case 1:
-		if off >= len(b) {
-			return nil, off, fmt.Errorf("buffer too small for JSON boolean")
-		}
-		v := b[off] != 0
-		off++
-		return v, off, nil
-	case 2:
-		if off+8 > len(b) {
-			return nil, off, fmt.Errorf("buffer too small for JSON number")
-		}
-		v := math.Float64frombits(binary.LittleEndian.Uint64(b[off:]))
-		off += 8
-		if v == math.Trunc(v) && v >= math.MinInt64 && v <= math.MaxInt64 {
-			return int64(v), off, nil
-		}
-		return v, off, nil
-	case 3:
-		if off+4 > len(b) {
-			return nil, off, fmt.Errorf("buffer too small for JSON string")
-		}
-		n := binary.LittleEndian.Uint32(b[off:])
-		off += 4
-		if off+int(n) > len(b) {
-			return nil, off, fmt.Errorf("buffer too small for JSON string")
-		}
-		s := string(b[off : off+int(n)])
-		off += int(n)
-		return s, off, nil
-	case 4:
-		if off+4 > len(b) {
-			return nil, off, fmt.Errorf("buffer too small for JSON array")
-		}
-		n := binary.LittleEndian.Uint32(b[off:])
-		off += 4
-		arr := make([]any, 0, n)
-		for i := uint32(0); i < n; i++ {
-			v, next, err := readJSONNode(b, off)
-			if err != nil {
-				return nil, off, err
-			}
-			arr = append(arr, v)
-			off = next
-		}
-		return arr, off, nil
-	case 5:
-		if off+4 > len(b) {
-			return nil, off, fmt.Errorf("buffer too small for JSON object")
-		}
-		n := binary.LittleEndian.Uint32(b[off:])
-		off += 4
-		m := make(map[string]any, n)
-		for i := uint32(0); i < n; i++ {
-			if off+4 > len(b) {
-				return nil, off, fmt.Errorf("buffer too small for JSON key")
-			}
-			ln := binary.LittleEndian.Uint32(b[off:])
-			off += 4
-			if off+int(ln) > len(b) {
-				return nil, off, fmt.Errorf("buffer too small for JSON key")
-			}
-			k := string(b[off : off+int(ln)])
-			off += int(ln)
-			v, next, err := readJSONNode(b, off)
-			if err != nil {
-				return nil, off, err
-			}
-			m[k] = v
-			off = next
-		}
-		return m, off, nil
-	default:
-		return nil, off, fmt.Errorf("invalid JSON node type %d", tag)
 	}
 }

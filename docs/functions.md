@@ -153,10 +153,9 @@ JSON 值在 SQL 里是**二进制 JSONB**（不是文本）：函数返回 JSONB
 | `MD5(text)` / `SHA1(text)` | 十六进制哈希 |
 | `PASSWD(text)` | 使用 `@@password_salt` 的带盐 SHA-256 摘要 |
 
-### JSON 与 JSONB
+### JSONB
 
-普通表不能使用 JSON/JSONB 列；JSON 文档请使用 JSON TABLE。以下函数可用于表达式和
-JSON TABLE 的 `$` 文档；参数接受 JSONB 值、JSON 文本或 ARRAY/DICT。
+只有一种 JSON 值类型 JSONB（二进制文档节点），`JSON` 关键字只是它的别名，不存在"传统文本 JSON"类型。普通表不能使用 JSON/JSONB 列；JSON 文档请使用 JSON TABLE。以下函数可用于表达式和 JSON TABLE 的 `$` 文档；参数接受 JSONB 值、JSON 文本或 ARRAY/DICT。
 
 | 函数 | 参数 | 返回 | 说明 |
 | --- | --- | --- | --- |

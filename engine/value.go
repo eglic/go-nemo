@@ -35,8 +35,7 @@ const (
 	TypeTimestampTZ Type = 15
 	TypeInterval    Type = 16
 	TypeUUID        Type = 17
-	TypeJSON        Type = 18
-	TypeJSONB       Type = 19
+	TypeJSONB      Type = 19
 	TypeDict        Type = 20
 	TypeArray       Type = 21
 	TypeEnum        Type = 22
@@ -96,8 +95,6 @@ func (t Type) Name() string {
 		return "INTERVAL"
 	case TypeUUID:
 		return "UUID"
-	case TypeJSON:
-		return "JSON"
 	case TypeJSONB:
 		return "JSONB"
 	case TypeDict:
@@ -131,7 +128,7 @@ func (t Type) String() string { return t.Name() }
 func (t Type) IsVariableLength() bool {
 	switch t {
 	case TypeNumeric, TypeChar, TypeVarChar, TypeText, TypeBytea,
-		TypeJSON, TypeJSONB, TypeDict, TypeArray, TypeEnum,
+		TypeJSONB, TypeDict, TypeArray, TypeEnum,
 		TypeBit, TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		return true
 	default:
@@ -203,7 +200,7 @@ func ParseType(s string) (Type, error) {
 	case "UUID":
 		return TypeUUID, nil
 	case "JSON":
-		return TypeJSON, nil
+		return TypeJSONB, nil
 	case "JSONB":
 		return TypeJSONB, nil
 	case "DICT":
@@ -340,7 +337,7 @@ func (v Value) String() string {
 		return strconv.FormatFloat(v.F, 'g', -1, 64)
 	case TypeNumeric:
 		return formatDecimal(v.I, v.Scale)
-	case TypeText, TypeVarChar, TypeChar, TypeJSON, TypeBit,
+	case TypeText, TypeVarChar, TypeChar, TypeBit,
 		TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		return v.S
 	case TypeBytea, TypeUUID:
@@ -709,7 +706,14 @@ func (v Value) castTo(t Type, explicit bool) (Value, error) {
 	if v.Kind == t {
 		return v, nil
 	}
-	if v.Kind == TypeJSONB && t != TypeJSON && t != TypeJSONB {
+	if t == TypeJSONB && explicit {
+		node, err := parseJSONDocument([]byte(v.String()))
+		if err != nil {
+			return Value{}, err
+		}
+		return JSONBValue(node), nil
+	}
+	if v.Kind == TypeJSONB && t != TypeJSONB {
 		if !explicit {
 			return Value{}, fmt.Errorf("cannot store JSONB in %s; use CAST(... AS TEXT) for text", t.Name())
 		}
@@ -819,7 +823,7 @@ func equalValues(a, b Value) bool {
 		}
 		return numericFloat(a) == numericFloat(b)
 	}
-	if (a.Kind == TypeJSONB || a.Kind == TypeJSON) && (b.Kind == TypeJSONB || b.Kind == TypeJSON) {
+	if a.Kind == TypeJSONB && b.Kind == TypeJSONB {
 		return a.String() == b.String()
 	}
 	if isTextKind(a.Kind) && isTextKind(b.Kind) {
@@ -840,7 +844,7 @@ func equalValues(a, b Value) bool {
 		pa, _ := a.Extra.(PointValue)
 		pb, _ := b.Extra.(PointValue)
 		return pa == pb
-	case TypeText, TypeVarChar, TypeChar, TypeJSON, TypeJSONB, TypeBit,
+	case TypeText, TypeVarChar, TypeChar, TypeJSONB, TypeBit,
 		TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		return a.S == b.S
 	default:
@@ -850,7 +854,7 @@ func equalValues(a, b Value) bool {
 
 func isTextKind(t Type) bool {
 	switch t {
-	case TypeChar, TypeVarChar, TypeText, TypeJSON, TypeJSONB:
+	case TypeChar, TypeVarChar, TypeText, TypeJSONB:
 		return true
 	}
 	return false
@@ -903,7 +907,7 @@ func compareValues(a, b Value) int {
 		}
 		return 0
 	}
-	if (a.Kind == TypeJSONB || a.Kind == TypeJSON) && (b.Kind == TypeJSONB || b.Kind == TypeJSON) {
+	if a.Kind == TypeJSONB && b.Kind == TypeJSONB {
 		x, y := a.String(), b.String()
 		if x < y {
 			return -1

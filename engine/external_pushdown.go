@@ -309,7 +309,7 @@ func sqliteArg(v Value) (any, error) {
 		return v.F, nil
 	case TypeNumeric:
 		return v.String(), nil
-	case TypeText, TypeVarChar, TypeChar, TypeJSON, TypeJSONB:
+	case TypeText, TypeVarChar, TypeChar, TypeJSONB:
 		return v.S, nil
 	case TypeBytea, TypeUUID:
 		return v.B, nil

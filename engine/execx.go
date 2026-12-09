@@ -532,7 +532,7 @@ func tableColumnTypeError(t Type) error {
 	switch t {
 	case TypeText:
 		return nemoColumnTypeError(t.Name())
-	case TypeJSON, TypeJSONB:
+	case TypeJSONB:
 		return nemoColumnTypeError(t.Name())
 	case TypeInterval:
 		return fmt.Errorf("INTERVAL is expression-only and cannot be a table column")
