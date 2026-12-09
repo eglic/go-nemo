@@ -132,7 +132,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | `COMMENT ON TABLE/COLUMN` | 持久化表/列注释 |
 | `VACUUM` | 接受，实际执行刷新 |
 
-列类型说明：NEMO 表只收短类型。`TEXT` 请改用 FT 表、`BLOB` 用 LFS 引擎、`JSON`/`JSONB` 用 JSON 表；`ALTER TABLE ... ADD COLUMN` 与 `ALTER COLUMN ... TYPE` 同样拒绝。`CREATE JSON TABLE` 原型字段不受此限制。声明长度上限：`CHAR(N)` N ≤ 512、`VARCHAR(N)` N ≤ 1024 码点、`BYTEA(N)` N ≤ 512 字节，超限在 DDL 阶段直接拒绝。
+列类型说明：NEMO 表只收短类型。`TEXT` 请改用 FT 表、`BLOB` 用 LFS 引擎、`JSON`/`JSONB` 用 JSON 表；`ALTER TABLE ... ADD COLUMN` 与 `ALTER COLUMN ... TYPE` 同样拒绝。`CREATE JSON TABLE` 原型字段不受此限制。声明长度上限：`CHAR(N)` N ≤ 512、`VARCHAR(N)` N ≤ 1024 码点、`BYTEA(N)` N ≤ 512 字节，超限在 DDL 阶段直接拒绝。`ARRAY(SUBTYPE, LEN)` 只接受标量子类型（见[类型参考](types.md)），LEN 为 1..128。
 
 列级约束说明：
 
@@ -187,7 +187,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 
 | 形式 | 说明 |
 | --- | --- |
-| 字面量 | 数字、单引号字符串、`TRUE`、`FALSE`、`NULL` |
+| 字面量 | 数字、单引号字符串、`TRUE`、`FALSE`、`NULL`；数组字面量 `[1,2,3]`（元素类型自动推断） |
 | 参数 | `?` 位置参数，按出现顺序绑定 |
 | 列引用 | `col`、`table.col`（表别名或裸表名）；不支持 `schema.table.col` |
 | 算术 | `+`、`-`、`*`、`/`、`%`、字符串连接 `||` |

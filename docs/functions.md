@@ -89,7 +89,7 @@
 | `hex_encode` | 文本 | TEXT | UTF-8 字节转 hex |
 | `hex_decode` | 文本 | TEXT | hex 转文本，失败报错 |
 | `base64_encode`、`base64_decode` | 文本 | TEXT | Base64 编解码 |
-| `string_to_array` | 文本, 分隔符 | ARRAY | 按分隔符切分；结果超过 128 个元素报错 |
+| `string_split` | 文本, 分隔符 | ARRAY | 按分隔符切分；结果超过 128 个元素报错 |
 | `bit_and`、`bit_or`、`bit_xor` | 整数, 整数 | BIGINT | 按位运算 |
 | `bit_not` | 整数 | BIGINT | 按位取反 |
 
@@ -101,22 +101,22 @@
 | `array_concat` | 数组, 数组 | ARRAY | 拼接 |
 | `array_contains` | 数组, 值 | BOOLEAN | 是否包含 |
 | `array_get` | 数组, 序号 | 任意 | 1 基索引，越界返回 NULL |
-| `array_length`、`array_cardinality` | 数组 | BIGINT | 元素数 |
-| `array_is_empty` | 数组 | BOOLEAN | 是否为空 |
+| `array_length` | 数组 | BIGINT | 元素数 |
+| `array_empty` | 数组 | BOOLEAN | 是否为空 |
 | `array_first`、`array_last` | 数组 | 任意 | 首尾元素 |
 | `array_sum`、`array_avg` | 数组 | DOUBLE | 数值求和、均值 |
 | `array_min`、`array_max` | 数组 | 任意 | 最小、最大元素 |
-| `array_distinct` | 数组 | ARRAY | 按字符串键去重 |
+| `array_unique` | 数组 | ARRAY | 按字符串键去重（保序） |
 | `array_sort` | 数组 | ARRAY | 按比较器排序 |
 | `array_reverse` | 数组 | ARRAY | 反转 |
 | `array_slice` | 数组, 起始, 结束 | ARRAY | 1 基、闭区间 |
-| `array_dims` | 数组 | TEXT | 形如 `[1:n]` |
-| `array_ndims` | 数组 | BIGINT | 固定返回 1 |
 | `array_lower`、`array_upper` | 数组 | BIGINT | 固定返回 1 与元素数 |
-| `array_to_string` | 数组, 分隔符 | TEXT | 元素拼接 |
+| `array_join` | 数组[, 分隔符] | TEXT | 元素拼接，分隔符缺省 `,` |
 | `array_to_json` | 数组 | TEXT | JSON 文本 |
 
 标量值传给数组函数时按单元素数组处理；文本形式的 `[ ... ]` 会尝试按 JSON 数组解析。
+
+数组字面量用 `[1,2,3]` 写法，元素类型自动推断（整数→BIGINT、混合数值→DOUBLE、字符串→TEXT），不做 PostgreSQL 的强类型标注。元素上限 128，声明列用 `ARRAY(SUBTYPE, LEN)`；`array_cardinality`/`array_dims`/`array_ndims` 已移除，`array_is_empty` 改名 `array_empty`，`array_to_string` 改名 `array_join`，`string_to_array` 改名 `string_split`。
 
 ### 字典
 
@@ -215,7 +215,7 @@
 - `DISTINCT` 聚合参数未生效。
 - `json_contains` 是序列化文本的子串匹配，不是结构化包含。
 - `bit_count` 统计字符 `1`，不是整数的二进制位。
-- `array_distinct`、`json_contains` 等基于字符串表示，复合值和类型差异可能产生非预期结果。
+- `array_unique`、`json_contains` 等基于字符串表示，复合值和类型差异可能产生非预期结果。
 - `date_part` 使用 UTC；时间列的文本转换与 ISO 字面量支持不完整。
 - 函数参数数量通常不做严格校验，缺参可能返回 NULL。
 
