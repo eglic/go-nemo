@@ -202,22 +202,18 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 
 ## JSON 表（JSON 引擎）在 CLI 下的现状
 
-SQL 层面 JSON 表完全可用：`-c`/`-f` 里直接 `CREATE JSON TABLE`、`INSERT ... $`、`SELECT $`、`UPDATE/DELETE`、`JSON_TABLE`、`CREATE INDEX ... ($.path)`、`WHERE __version = n` 的 CAS 都可以。
-
-需要注意的特别之处：
+SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABLE`、`INSERT ... $`、`SELECT $`、`UPDATE/DELETE`、`JSON_TABLE`、`CREATE INDEX ... ($.path)`、`WHERE __version = n` 的 CAS。JSONB 结果按 JSON 文本输出。
 
 | 工具/命令 | 现状 | 说明 |
 | --- | --- | --- |
-| `-c` / `-f` / 交互 SQL | ✅ | 与普通 SQL 相同；JSONB 结果按 JSON 文本输出 |
-| `.tables` | ⚠ 只列 NEMO 表 | JSON 集合用 `SELECT table_name FROM metadata.tables WHERE engine = 'json'` |
-| `.schemas` / `.enums` / `.sequences` | ✅ | 元数据来自 NEMO catalog；JSON 集合不参与 schema |
-| `info` | ⚠ | `tables:` 计数不含 JSON 集合；`data.nm` 大小不包含 `json.nm` |
-| `dump --ddl` | ❌ 不含 JSON 表 | 目前遍历 NEMO catalog；JSON 原型尚未生成 DDL |
-| `dump --data --table <JSON集合>` | ❌ 报 table does not exist | 数据导出走 NEMO catalog，需用 `SELECT $ FROM ...` 手工导出 |
-| `archive` / `extract` | ❌ 只打包 `data.nm` | **JSON 数据不在备份里**；`json.nm` 未纳入 archive 成员 |
-| `vacuum` | ⚠ 仅 NEMO | JSON 引擎的压缩靠关闭时自动 Compact 或引擎内置 `Compact()` |
-| `load` / `extract` | 依赖 dump SQL | JSON 表无法从当前 dump 恢复 |
+| `-c` / `-f` / 交互 SQL | ✅ | 与普通 SQL 相同 |
+| `.tables` | ✅ | 列出 NEMO 表与 main schema 下的 JSON 集合（未标 engine 后缀） |
+| `info` | ✅ | 输出 `json.nm` 大小与 `json_tables` 计数 |
+| `dump --ddl` | ✅ | 输出 `CREATE JSON TABLE ... PROTOTYPE`（保留 VARCHAR(N) 等原始类型拼写）、`ALLOW EXTRA` 与 JSON 路径索引 |
+| `dump --data --table <JSON集合>` | ✅ | 生成 `INSERT INTO <表> ($) VALUES (...)`（不包 `BEGIN`，JSON 集合不支持显式事务） |
+| `archive` / `extract` | ✅ | 归档成员包含 `json.nm`，格式版本 3；v2 旧归档仍可解 |
+| `vacuum` | ✅ | NEMO vacuum 后顺带对 JSON 集合执行 Compact |
+| `dump --data --format csv` | ⚠ | 走 `Scan`，列为“原型字段 + `$`”，适合查看；不保证 CSV 能原样回灌 |
+| 备份 | ✅ | `archive` 已包含 JSON 数据；停机复制整个目录仍然最稳 |
 
-因此当前**备份 JSON 数据**的可靠做法是：停机后直接复制整个数据库目录（含 `json.nm`），不要只依赖 `archive`；SQL 恢复需自行导出 `SELECT $` 再 `INSERT INTO ... ($) VALUES (...)`。
-
-规划中的 CLI 适配：`.tables` 标注 engine、`info` 统计 `json.nm` 与 JSON 集合数、`dump --ddl` 输出 `CREATE JSON TABLE ... PROTOTYPE`、`dump --data` 用 `$` 文档生成 INSERT、`archive` 纳入 `json.nm`（归档格式版本升级）。
+已知取舍：JSON 数据 dump 使用 `$` 文档（`__id`/`__version` 恢复后重置，文档里的业务 id 字段保留）；JSON DDL dump 只覆盖原型与索引，不输出 NEMO 的 ENUM/SEQUENCE（JSON 原型不依赖它们）。

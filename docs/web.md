@@ -73,12 +73,14 @@ Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `h
 
 | 页面/能力 | 现状 | 说明 |
 | --- | --- | --- |
-| 查询页 `/query`、`/api/query` | ✅ 完全可用 | JSON 集合的 DDL/DML/JSON_TABLE/CAS 都能执行；JSONB 结果按 JSON 文本展示 |
-| 首页统计 | ⚠ | 表数来自 NEMO catalog，不含 JSON 集合 |
-| 模式页 `/db/main` | ❌ 不列 JSON 集合 | 表列表来自 NEMO catalog |
-| 表页 `/db/main/<集合>` | ❌ 404 | 表页走 `DB.Scan`（只认 NEMO 表）；JSON 集合只能从查询页访问 |
+| 查询页 `/query`、`/api/query` | ✅ | JSON 集合的 DDL/DML/JSON_TABLE/CAS 都能执行；JSONB 结果按 JSON 文本展示 |
+| 首页统计 | ✅ | 表计数包含 JSON 集合 |
+| 模式页 `/db/main` | ✅ | 列出 JSON 集合，带“JSON 引擎”徽标 |
+| 表页 `/db/main/<集合>` | ✅ | 列来自原型（嵌套/对象数组显示为 JSONB，另加 `$` 完整文档列），数据分页可看文档 |
 | 帮助页 `/help` | ✅ | 已包含 CREATE JSON TABLE 示例 |
-| `--readonly` | ❌ JSON 集合不可读 | JSON 引擎当前不支持只读打开（恢复需要重写页），因此只读 Web 里查询 JSON 集合会报错 |
-| 历史/排序/分页 | ✅ | 查询历史对所有 SQL 一视同仁 |
+| `--readonly` | ❌ | JSON 引擎暂不支持只读打开；只读 Web 不列 JSON 集合，查询会报错 |
+| 索引展示 | ⚠ | 表页当前不列 JSON 路径索引（可用 `metadata.indexes`/查询页查看） |
+| JSON 单元格美化 | ⚠ | 数据以文本展示，尚无“格式化/折叠”查看器 |
 
-规划中的 Web 适配：模式页与首页列出 JSON 集合（engine 标记）、表页对 JSON 集合走 `SELECT * FROM <集合>` 分页、`--readonly` 支持只读打开 JSON 引擎（或在只读模式下明确提示不可用）。
+规划中的 Web 适配：`--readonly` 支持只读打开 JSON 引擎（WAL 非空时明确拒绝）；表页展示 JSON 索引；
+数据表格对 `$`/JSONB 单元格提供 pretty/折叠弹层。
