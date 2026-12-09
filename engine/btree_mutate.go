@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+// Incremental B+ tree mutation. The bulk builder (btreeBuild) can only build a
+// tree from scratch; JSON documents and path indexes insert/delete single keys,
+// so this file adds btreePut/btreeRemove on the same page format.
+//
+// Invariants kept here:
+//   - internal entry key is a lower bound of its child subtree (it may be stale
+//     after deletes, which is still a valid lower bound and keeps lookups
+//     correct; inserts update it so new smallest keys stay routable).
+//   - leaves are chained through next/prev; split stitches the chain.
+//   - deletes never merge pages (an emptied leaf stays linked). Callers that
+//     care about space rebuild with btreeBuild at checkpoint time.
+//     ponytail: 只做分裂、不做合并；删除多的树靠 checkpoint 期重建压缩。
+
+import (
+	"sort"
+)
+
+// btreePut inserts key with values. replace=true replaces the value list
+// (id -> DocRef); replace=false unions the values (multikey path index).
+func (pf *PagedFile) btreePut(root uint64, key string, values []uint64, replace bool) (uint64, error) {
+	if len(key) > btreeMaxKeyLen {
+		return root, wrapError(ErrorInvalid, ErrInvalid, "B+ tree key too long (%d bytes)", len(key))
+	}
+	vals := append([]uint64(nil), values...)
+	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+	vals = uniqueIDs(vals)
+	if len(vals) > btreeMaxRowIDs {
+		return root, wrapError(ErrorInvalid, ErrInvalid, "B+ tree entry has too many values (%d)", len(vals))
+	}
+	if root == 0 {
+		leaf := &btreeNode{kind: btreeLeaf, root: true, next: invalidPageID, prev: invalidPageID}
+		leaf.entries = append(leaf.entries, btreeEntry{key: key, rowIDs: vals})
+		id, _, err := pf.allocatePage()
+		if err != nil {
+			return 0, err
+		}
+		leaf.id = id
+		p, err := pf.readPage(id)
+		if err != nil {
+			return 0, err
+		}
+		if err := btreeWriteNode(p, leaf); err != nil {
+			pf.releasePages([]uint64{id})
+			return 0, err
+		}
+		if err := pf.writePageDirty(id, p); err != nil {
+			pf.releasePages([]uint64{id})
+			return 0, err
+		}
+		return id, nil
+	}
+
+	leftFirst, sepKey, rightID, split, err := pf.btreeInsertInto(root, key, vals, replace)
+	if err != nil {
+		return root, err
+	}
+	if !split {
+		return root, nil
+	}
+	// Root split: two children, new internal root. Children lose the root flag.
+	if err := pf.btreeSetRoot(root, false); err != nil {
+		return root, err
+	}
+	if err := pf.btreeSetRoot(rightID, false); err != nil {
+		return root, err
+	}
+	newRoot := &btreeNode{kind: btreeInternal, root: true}
+	newRoot.entries = append(newRoot.entries,
+		btreeEntry{key: leftFirst, child: root},
+		btreeEntry{key: sepKey, child: rightID})
+	id, _, err := pf.allocatePage()
+	if err != nil {
+		return root, err
+	}
+	newRoot.id = id
+	p, err := pf.readPage(id)
+	if err != nil {
+		return root, err
+	}
+	if err := btreeWriteNode(p, newRoot); err != nil {
+		pf.releasePages([]uint64{id})
+		return root, err
+	}
+	if err := pf.writePageDirty(id, p); err != nil {
+		pf.releasePages([]uint64{id})
+		return root, err
+	}
+	return id, nil
+}
+
+// btreeInsertInto descends into id and writes the mutated page(s). It returns
+// the node's first key (so the parent can keep lower bounds fresh) and, on
+// split, the promoted separator key plus the new right sibling page id.
+func (pf *PagedFile) btreeInsertInto(id uint64, key string, values []uint64, replace bool) (firstKey, sepKey string, rightID uint64, split bool, err error) {
+	p, err := pf.readPage(id)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	node, err := btreeNodeFromPage(p)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	if node.kind == btreeLeaf {
+		pos := sort.Search(len(node.entries), func(i int) bool { return node.entries[i].key >= key })
+		if pos < len(node.entries) && node.entries[pos].key == key {
+			if replace {
+				node.entries[pos].rowIDs = values
+			} else {
+				merged := append(append([]uint64(nil), node.entries[pos].rowIDs...), values...)
+				sort.Slice(merged, func(i, j int) bool { return merged[i] < merged[j] })
+				node.entries[pos].rowIDs = uniqueIDs(merged)
+				if len(node.entries[pos].rowIDs) > btreeMaxRowIDs {
+					return "", "", 0, false, wrapError(ErrorInvalid, ErrInvalid, "B+ tree entry has too many values")
+				}
+			}
+		} else {
+			node.entries = append(node.entries, btreeEntry{})
+			copy(node.entries[pos+1:], node.entries[pos:])
+			node.entries[pos] = btreeEntry{key: key, rowIDs: values}
+		}
+		if btreeNodeFits(node) {
+			if err := btreeWriteNode(p, node); err != nil {
+				return "", "", 0, false, err
+			}
+			if err := pf.writePageDirty(id, p); err != nil {
+				return "", "", 0, false, err
+			}
+			return node.entries[0].key, "", 0, false, nil
+		}
+		// Split leaf roughly in half; stitch the sibling chain.
+		mid := len(node.entries) / 2
+		right := &btreeNode{kind: btreeLeaf, next: node.next, prev: id, id: 0}
+		right.entries = append(right.entries, node.entries[mid:]...)
+		node.entries = node.entries[:mid]
+		node.next = 0
+		rid, rp, err := pf.allocatePage()
+		if err != nil {
+			return "", "", 0, false, err
+		}
+		right.id = rid
+		node.next = rid
+		if err := btreeWriteNode(p, node); err != nil {
+			pf.releasePages([]uint64{rid})
+			return "", "", 0, false, err
+		}
+		if err := btreeWriteNode(rp, right); err != nil {
+			pf.releasePages([]uint64{rid})
+			return "", "", 0, false, err
+		}
+		// Old next leaf now points back to the new right sibling.
+		if validPageID(right.next) {
+			if np, err := pf.readPage(right.next); err == nil {
+				if nn, err := btreeNodeFromPage(np); err == nil && nn.prev == id {
+					nn.prev = rid
+					if err := btreeWriteNode(np, nn); err == nil {
+						_ = pf.writePageDirty(right.next, np)
+					}
+				}
+			}
+		}
+		if err := pf.writePageDirty(id, p); err != nil {
+			return "", "", 0, false, err
+		}
+		if err := pf.writePageDirty(rid, rp); err != nil {
+			return "", "", 0, false, err
+		}
+		return node.entries[0].key, right.entries[0].key, rid, true, nil
+	}
+
+	// Internal: route to the rightmost child whose lower bound <= key.
+	idx := 0
+	for i := range node.entries {
+		if node.entries[i].key <= key {
+			idx = i
+		}
+	}
+	childFirst, childSep, childRight, childSplit, err := pf.btreeInsertInto(node.entries[idx].child, key, values, replace)
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	node.entries[idx].key = childFirst
+	if childSplit {
+		ins := idx + 1
+		node.entries = append(node.entries, btreeEntry{})
+		copy(node.entries[ins+1:], node.entries[ins:])
+		node.entries[ins] = btreeEntry{key: childSep, child: childRight}
+	}
+	if btreeNodeFits(node) {
+		if err := btreeWriteNode(p, node); err != nil {
+			return "", "", 0, false, err
+		}
+		if err := pf.writePageDirty(id, p); err != nil {
+			return "", "", 0, false, err
+		}
+		return node.entries[0].key, "", 0, false, nil
+	}
+	// Split internal node; promote a copy of the right half's first key.
+	mid := len(node.entries) / 2
+	right := &btreeNode{kind: btreeInternal}
+	right.entries = append(right.entries, node.entries[mid:]...)
+	node.entries = node.entries[:mid]
+	rid, rp, err := pf.allocatePage()
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	right.id = rid
+	if err := btreeWriteNode(p, node); err != nil {
+		pf.releasePages([]uint64{rid})
+		return "", "", 0, false, err
+	}
+	if err := btreeWriteNode(rp, right); err != nil {
+		pf.releasePages([]uint64{rid})
+		return "", "", 0, false, err
+	}
+	if err := pf.writePageDirty(id, p); err != nil {
+		return "", "", 0, false, err
+	}
+	if err := pf.writePageDirty(rid, rp); err != nil {
+		return "", "", 0, false, err
+	}
+	return node.entries[0].key, right.entries[0].key, rid, true, nil
+}
+
+// btreeRemove deletes key (values empty) or removes the given values from the
+// key's list. An emptied leaf stays linked; an emptied root leaf releases its
+// page and returns root 0.
+func (pf *PagedFile) btreeRemove(root uint64, key string, values []uint64) (uint64, error) {
+	if root == 0 {
+		return 0, nil
+	}
+	leaf, err := pf.btreeFindLeaf(root, key)
+	if err != nil {
+		return root, err
+	}
+	pos := sort.Search(len(leaf.entries), func(i int) bool { return leaf.entries[i].key >= key })
+	if pos >= len(leaf.entries) || leaf.entries[pos].key != key {
+		return root, nil
+	}
+	if len(values) == 0 {
+		leaf.entries = append(leaf.entries[:pos], leaf.entries[pos+1:]...)
+	} else {
+		remove := make(map[uint64]bool, len(values))
+		for _, v := range values {
+			remove[v] = true
+		}
+		kept := leaf.entries[pos].rowIDs[:0]
+		for _, id := range leaf.entries[pos].rowIDs {
+			if !remove[id] {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == 0 {
+			leaf.entries = append(leaf.entries[:pos], leaf.entries[pos+1:]...)
+		} else {
+			leaf.entries[pos].rowIDs = kept
+		}
+	}
+	p, err := pf.readPage(leaf.id)
+	if err != nil {
+		return root, err
+	}
+	if err := btreeWriteNode(p, leaf); err != nil {
+		return root, err
+	}
+	if err := pf.writePageDirty(leaf.id, p); err != nil {
+		return root, err
+	}
+	if leaf.root && len(leaf.entries) == 0 {
+		pf.releasePages([]uint64{leaf.id})
+		return 0, nil
+	}
+	return root, nil
+}
+
+// btreeSetRoot rewrites one page's root flag.
+func (pf *PagedFile) btreeSetRoot(id uint64, root bool) error {
+	p, err := pf.readPage(id)
+	if err != nil {
+		return err
+	}
+	node, err := btreeNodeFromPage(p)
+	if err != nil {
+		return err
+	}
+	if node.root == root {
+		return nil
+	}
+	node.root = root
+	if err := btreeWriteNode(p, node); err != nil {
+		return err
+	}
+	return pf.writePageDirty(id, p)
+}
+
+// btreeNodeFits reports whether a node still fits one page.
+func btreeNodeFits(n *btreeNode) bool {
+	scratch := newPage(n.id)
+	return btreeWriteNode(scratch, n) == nil
+}
+
+func uniqueIDs(ids []uint64) []uint64 {
+	if len(ids) < 2 {
+		return ids
+	}
+	out := ids[:1]
+	for _, id := range ids[1:] {
+		if id != out[len(out)-1] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
