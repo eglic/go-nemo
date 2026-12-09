@@ -32,7 +32,7 @@ func TestJSONCompactRebuildsTrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := seedCompactDocs(t, j, 100)
-	if err := j.CreateIndex("c", "i_n", "$.n"); err != nil {
+	if err := j.CreateIndex("c", "i_n", "$.n", false); err != nil {
 		t.Fatal(err)
 	}
 	deleted, err := j.DeleteDocuments("c", ids[:80], 0)
@@ -70,7 +70,7 @@ func TestJSONCloseCompactsDeletionHeavy(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := seedCompactDocs(t, j, 100)
-	if err := j.CreateIndex("c", "i_n", "$.n"); err != nil {
+	if err := j.CreateIndex("c", "i_n", "$.n", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := j.DeleteDocuments("c", ids[:80], 0); err != nil {

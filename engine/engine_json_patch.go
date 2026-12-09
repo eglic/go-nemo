@@ -73,6 +73,13 @@ func (j *jsonEngine) patchDocLocked(c *jsonCollection, id uint64, updates map[st
 	if expectedVersion != 0 && ref.version != expectedVersion {
 		return false, false, nil
 	}
+	compressed, err := j.pf.docHasCompressedChunk(ref.chunkRoot)
+	if err != nil {
+		return false, false, err
+	}
+	if compressed {
+		return false, true, nil // 压缩块不能原地补丁，回退整文档重写
+	}
 	payload, err := j.pf.readJSONDoc(id, ref)
 	if err != nil {
 		return false, false, err
@@ -93,6 +100,26 @@ func (j *jsonEngine) patchDocLocked(c *jsonCollection, id uint64, updates map[st
 		// ponytail: 不跨 chunk 才原地改；跨块或变长就整文档重写。
 		if span.start/jsonChunkCapacity != (span.end-1)/jsonChunkCapacity {
 			return false, true, nil
+		}
+	}
+	// 原地补丁也要维护路径索引（含唯一约束）：先做唯一预检查，再删旧值/插新值。
+	if len(c.Indexes) > 0 {
+		oldDoc, err := decodeJSONDocument(payload)
+		if err != nil {
+			return false, false, err
+		}
+		newDoc, err := decodeJSONDocument(patchedPayload)
+		if err != nil {
+			return false, false, err
+		}
+		if err := j.checkUniqueConflicts(c, id, newDoc); err != nil {
+			return false, false, err
+		}
+		if err := j.indexDocRemove(c, id, oldDoc); err != nil {
+			return false, false, err
+		}
+		if err := j.indexDocAdd(c, id, newDoc); err != nil {
+			return false, false, err
 		}
 	}
 	newRef := jsonDocRef{

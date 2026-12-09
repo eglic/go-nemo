@@ -24,7 +24,7 @@ var (
 	errJSONCASDecline = fmt.Errorf("json in-place patch declined")
 )
 
-const jsonCatalogVersion uint32 = 2
+const jsonCatalogVersion uint32 = 3
 
 // jsonCollection is one JSON table: prototype text plus its document tree.
 type jsonCollection struct {
@@ -278,6 +278,11 @@ func encodeJSONCatalog(cols map[string]*jsonCollection) ([]byte, error) {
 			w.str(idx.Name)
 			w.str(idx.Path)
 			w.u64(idx.Root)
+			if idx.Unique {
+				w.u8(1)
+			} else {
+				w.u8(0)
+			}
 		}
 	}
 	return w.b, nil
@@ -286,7 +291,7 @@ func encodeJSONCatalog(cols map[string]*jsonCollection) ([]byte, error) {
 func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 	r := &binReader{b: data}
 	version := r.u32()
-	if version != 1 && version != jsonCatalogVersion {
+	if version != 1 && version != 2 && version != jsonCatalogVersion {
 		return nil, fmt.Errorf("unsupported JSON catalog version %d", version)
 	}
 	count := r.u32()
@@ -313,6 +318,9 @@ func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 					return nil, err
 				}
 				idx.Root = r.u64()
+				if version >= 3 {
+					idx.Unique = r.u8() != 0
+				}
 				c.Indexes = append(c.Indexes, idx)
 			}
 		}
@@ -439,6 +447,18 @@ func (j *jsonEngine) insertLocked(c *jsonCollection, payload []byte) (uint64, er
 		id = 1
 	}
 	c.NextDocID = id + 1
+	var newDoc *jsonNode
+	if len(c.Indexes) > 0 {
+		var err error
+		newDoc, err = decodeJSONDocument(payload)
+		if err != nil {
+			return 0, err
+		}
+		// 唯一约束在写入前检查，避免报错后文档已落树。
+		if err := j.checkUniqueConflicts(c, id, newDoc); err != nil {
+			return 0, err
+		}
+	}
 	root, err := j.pf.writeJSONDoc(id, payload)
 	if err != nil {
 		return 0, err
@@ -451,11 +471,7 @@ func (j *jsonEngine) insertLocked(c *jsonCollection, payload []byte) (uint64, er
 	}
 	c.DocRoot = newRoot
 	if len(c.Indexes) > 0 {
-		doc, err := decodeJSONDocument(payload)
-		if err != nil {
-			return 0, err
-		}
-		if err := j.indexDocAdd(c, id, doc); err != nil {
+		if err := j.indexDocAdd(c, id, newDoc); err != nil {
 			return 0, err
 		}
 	}
@@ -482,6 +498,17 @@ func (j *jsonEngine) replaceLocked(c *jsonCollection, id uint64, payload []byte,
 			}
 		}
 	}
+	var newDoc *jsonNode
+	if len(c.Indexes) > 0 {
+		var err error
+		newDoc, err = decodeJSONDocument(payload)
+		if err != nil {
+			return 0, false, err
+		}
+		if err := j.checkUniqueConflicts(c, id, newDoc); err != nil {
+			return 0, false, err
+		}
+	}
 	root, err := j.pf.writeJSONDoc(id, payload)
 	if err != nil {
 		return 0, false, err
@@ -494,16 +521,12 @@ func (j *jsonEngine) replaceLocked(c *jsonCollection, id uint64, payload []byte,
 	}
 	c.DocRoot = newRoot
 	if len(c.Indexes) > 0 {
-		doc, err := decodeJSONDocument(payload)
-		if err != nil {
-			return 0, false, err
-		}
 		if oldDoc != nil {
 			if err := j.indexDocRemove(c, id, oldDoc); err != nil {
 				return 0, false, err
 			}
 		}
-		if err := j.indexDocAdd(c, id, doc); err != nil {
+		if err := j.indexDocAdd(c, id, newDoc); err != nil {
 			return 0, false, err
 		}
 	}

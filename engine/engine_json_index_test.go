@@ -68,7 +68,7 @@ func TestJSONIndexMaintenance(t *testing.T) {
 	}
 	// 插入后建索引 → 回填
 	for _, def := range [][2]string{{"i_user", "$.user_id"}, {"i_tags", "$.tags[*]"}, {"i_size", "$.view.size"}} {
-		if err := j.CreateIndex("c", def[0], def[1]); err != nil {
+		if err := j.CreateIndex("c", def[0], def[1], false); err != nil {
 			t.Fatalf("create %s: %v", def[0], err)
 		}
 	}
@@ -380,13 +380,34 @@ func TestJSONIndexRangePlanner(t *testing.T) {
 		t.Fatalf("equality 42 = %v", got)
 	}
 
-	// 字符串字面量等值不下推；字符串与数值不相等，只有字符串文档命中
+	// 字符串等值现在也下推（等值不跨类型：只有字符串 "7" 命中）
 	before := observed
 	got = collect("SELECT id FROM c WHERE num = '7' ORDER BY id")
 	if len(got) != 1 || got[0] != 101 {
 		t.Fatalf("string equality = %v", got)
 	}
-	if observed != before {
-		t.Fatal("string equality should not use the index")
+	if observed == before {
+		t.Fatal("string equality did not use the index")
+	}
+
+	// 字符串范围：与全扫结果对比（索引候选是安全超集，WHERE 复核）
+	stringRangeSQL := "SELECT id FROM c WHERE num > '95' ORDER BY id"
+	got = collect(stringRangeSQL)
+	before = observed
+	got = collect(stringRangeSQL)
+	if observed == before {
+		t.Fatal("string range did not use the index")
+	}
+	if _, err := db.Exec(ctx, "DROP INDEX i_num", nil); err != nil {
+		t.Fatal(err)
+	}
+	full := collect(stringRangeSQL)
+	if len(got) != len(full) {
+		t.Fatalf("string range indexed=%v full=%v", got, full)
+	}
+	for i := range full {
+		if got[i] != full[i] {
+			t.Fatalf("string range indexed=%v full=%v", got, full)
+		}
 	}
 }

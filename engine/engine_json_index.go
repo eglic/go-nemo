@@ -29,9 +29,10 @@ const (
 )
 
 type jsonIndex struct {
-	Name string
-	Path string
-	Root uint64
+	Name   string
+	Path   string
+	Root   uint64
+	Unique bool
 }
 
 type jsonPathSeg struct {
@@ -206,6 +207,41 @@ func (j *jsonEngine) indexDocEntries(c *jsonCollection, idx *jsonIndex, docID ui
 	return out, nil
 }
 
+// uniqueValueIDs returns doc ids stored under the same indexed value (keys are
+// value bytes + 8-byte docID, so compare by prefix).
+func (j *jsonEngine) uniqueValueIDs(idx *jsonIndex, key []byte) ([]uint64, error) {
+	if idx.Root == 0 || len(key) < 9 {
+		return nil, nil
+	}
+	return j.pf.btreePrefix(idx.Root, key[:len(key)-8])
+}
+
+// checkUniqueConflicts rejects new index entries that collide with another doc.
+func (j *jsonEngine) checkUniqueConflicts(c *jsonCollection, docID uint64, doc *jsonNode) error {
+	for i := range c.Indexes {
+		idx := &c.Indexes[i]
+		if !idx.Unique {
+			continue
+		}
+		keys, err := j.indexDocEntries(c, idx, docID, doc)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			existing, err := j.uniqueValueIDs(idx, key)
+			if err != nil {
+				return err
+			}
+			for _, id := range existing {
+				if id != docID {
+					return wrapError(ErrorConstraint, ErrConstraint, "duplicate key for unique JSON index %q", idx.Name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (j *jsonEngine) indexDocAdd(c *jsonCollection, docID uint64, doc *jsonNode) error {
 	for i := range c.Indexes {
 		idx := &c.Indexes[i]
@@ -214,6 +250,17 @@ func (j *jsonEngine) indexDocAdd(c *jsonCollection, docID uint64, doc *jsonNode)
 			return err
 		}
 		for _, key := range keys {
+			if idx.Unique {
+				existing, err := j.uniqueValueIDs(idx, key)
+				if err != nil {
+					return err
+				}
+				for _, id := range existing {
+					if id != docID {
+						return wrapError(ErrorConstraint, ErrConstraint, "duplicate key for unique JSON index %q", idx.Name)
+					}
+				}
+			}
 			root, err := j.pf.btreePut(idx.Root, string(key), []uint64{docID}, false)
 			if err != nil {
 				return err
@@ -243,7 +290,7 @@ func (j *jsonEngine) indexDocRemove(c *jsonCollection, docID uint64, doc *jsonNo
 }
 
 // CreateIndex builds an index from existing documents and stores its metadata.
-func (j *jsonEngine) CreateIndex(coll, name, path string) error {
+func (j *jsonEngine) CreateIndex(coll, name, path string, unique bool) error {
 	if _, err := parseJSONIndexPath(path); err != nil {
 		return err
 	}
@@ -257,10 +304,11 @@ func (j *jsonEngine) CreateIndex(coll, name, path string) error {
 				return wrapError(ErrorAlreadyExists, ErrAlreadyExists, "JSON index %q already exists", name)
 			}
 		}
-		idx := jsonIndex{Name: name, Path: path}
+		idx := jsonIndex{Name: name, Path: path, Unique: unique}
 		if err := j.forEachDoc(c, func(docID uint64, doc *jsonNode) error {
 			return j.indexDocAddTo(c, &idx, docID, doc)
 		}); err != nil {
+			j.pf.btreeReleaseTree(idx.Root)
 			return err
 		}
 		c.Indexes = append(c.Indexes, idx)
@@ -275,6 +323,17 @@ func (j *jsonEngine) indexDocAddTo(c *jsonCollection, idx *jsonIndex, docID uint
 		return err
 	}
 	for _, key := range keys {
+		if idx.Unique {
+			existing, err := j.uniqueValueIDs(idx, key)
+			if err != nil {
+				return err
+			}
+			for _, id := range existing {
+				if id != docID {
+					return wrapError(ErrorConstraint, ErrConstraint, "duplicate key for unique JSON index %q", idx.Name)
+				}
+			}
+		}
 		root, err := j.pf.btreePut(idx.Root, string(key), []uint64{docID}, false)
 		if err != nil {
 			return err
@@ -385,6 +444,9 @@ func (j *jsonEngine) LookupIndexRange(coll, indexName string, node *jsonNode, op
 	if idx == nil {
 		return nil, wrapError(ErrorNotFound, ErrNotFound, "JSON index %q does not exist", indexName)
 	}
+	if node.tag == jsonTagString {
+		return j.lookupStringRange(idx, node.s, op)
+	}
 	if node.tag != jsonTagInt && node.tag != jsonTagDouble {
 		return nil, nil
 	}
@@ -459,4 +521,67 @@ func (j *jsonEngine) forEachDoc(c *jsonCollection, fn func(docID uint64, doc *js
 		}
 		return fn(docID, doc)
 	})
+}
+
+// lookupStringRange scans string-tag entries by text order. Other scalar types
+// (bool/number) are candidates because cross-type comparisons use their text
+// form; the SQL WHERE pass rechecks them.
+func (j *jsonEngine) lookupStringRange(idx *jsonIndex, want, op string) ([]uint64, error) {
+	ids, err := j.scanIndexValues(idx.Root, func(value []byte, _ uint64) (bool, bool) {
+		if len(value) == 0 {
+			return false, false
+		}
+		if value[0] != jsonIndexTagString {
+			// null 与任何值比较都是 NULL，跳过；bool/number 按文本可能命中。
+			return value[0] != jsonIndexTagNull, false
+		}
+		cmp := bytesCompare(value[1:], []byte(want))
+		switch op {
+		case ">":
+			return cmp > 0, false
+		case ">=":
+			return cmp >= 0, false
+		case "<":
+			return cmp < 0, cmp >= 0
+		case "<=":
+			return cmp <= 0, cmp > 0
+		}
+		return false, true
+	})
+	return ids, err
+}
+
+// scanIndexValues walks leaf entries in key order.
+func (j *jsonEngine) scanIndexValues(root uint64, fn func(value []byte, docID uint64) (collect bool, stop bool)) ([]uint64, error) {
+	if root == 0 {
+		return nil, nil
+	}
+	node, err := j.pf.btreeFirstLeaf(root)
+	if err != nil {
+		return nil, err
+	}
+	var ids []uint64
+	for node != nil {
+		for _, e := range node.entries {
+			value, docID := splitJSONIndexKey([]byte(e.key))
+			collect, stop := fn(value, docID)
+			if collect {
+				ids = append(ids, docID)
+			}
+			if stop {
+				return ids, nil
+			}
+		}
+		if !validPageID(node.next) {
+			break
+		}
+		p, err := j.pf.readPage(node.next)
+		if err != nil {
+			return nil, err
+		}
+		if node, err = btreeNodeFromPage(p); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
 }

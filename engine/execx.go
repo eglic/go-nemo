@@ -1026,7 +1026,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		return Result{}, d.Flush()
 	case "CREATE_INDEX":
 		if eng, c, ok := d.jsonCollection(s.Extra); ok {
-			return Result{}, eng.CreateIndex(c.Name, s.Name, s.NewName)
+			return Result{}, eng.CreateIndex(c.Name, s.Name, s.NewName, s.Unique)
 		}
 		d.mu.Lock()
 		_, exists := d.indexes[s.Name]

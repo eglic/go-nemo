@@ -150,10 +150,6 @@ func (d *DB) jsonIndexCandidates(s *xselect, args []any) map[string]map[uint64]b
 		if err != nil || node == nil {
 			continue
 		}
-		// 字符串等值不下推：数值列可能按文本比较相等，索引无法低成本穷举。
-		if node.tag == jsonTagString {
-			continue
-		}
 		ids, err := eng.LookupIndex(c.Name, idx.Name, node)
 		if err != nil {
 			continue
@@ -180,7 +176,10 @@ func (d *DB) jsonIndexCandidates(s *xselect, args []any) map[string]map[uint64]b
 			continue
 		}
 		node, err := valueToJSONNode(v, TypeText)
-		if err != nil || node == nil || (node.tag != jsonTagInt && node.tag != jsonTagDouble) {
+		if err != nil || node == nil {
+			continue
+		}
+		if node.tag != jsonTagInt && node.tag != jsonTagDouble && node.tag != jsonTagString {
 			continue
 		}
 		ids, err := eng.LookupIndexRange(c.Name, idx.Name, node, cmp.op)
