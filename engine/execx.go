@@ -448,10 +448,26 @@ func (d *DB) normalizeEnums(cols []Column, row Row) error {
 	return nil
 }
 
+// nemoColumnTypeError 是 NEMO 表引擎对"长内容类型"的统一拒绝文案：
+// 这些类型属于专用引擎，不能出现在 NEMO 表的列定义里。
+func nemoColumnTypeError(name string) error {
+	switch strings.ToUpper(name) {
+	case "TEXT":
+		return fmt.Errorf("NEMO 引擎不支持列类型 TEXT：长文本请改用 FT 表")
+	case "BLOB":
+		return fmt.Errorf("NEMO 引擎不支持列类型 BLOB：长字节请改用 LFS 引擎")
+	case "JSON", "JSONB":
+		return fmt.Errorf("NEMO 引擎不支持列类型 %s：JSON 文档请改用 JSON 表", strings.ToUpper(name))
+	}
+	return nil
+}
+
 func tableColumnTypeError(t Type) error {
 	switch t {
+	case TypeText:
+		return nemoColumnTypeError(t.Name())
 	case TypeJSON, TypeJSONB:
-		return fmt.Errorf("%s is only available inside JSON tables", t)
+		return nemoColumnTypeError(t.Name())
 	case TypeInterval:
 		return fmt.Errorf("INTERVAL is expression-only and cannot be a table column")
 	}

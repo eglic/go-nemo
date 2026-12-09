@@ -16,7 +16,7 @@ func indexDB(t *testing.T, dir string) *DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	for _, sql := range []string{
-		"CREATE TABLE ix (id INTEGER PRIMARY KEY, email TEXT UNIQUE, score INTEGER)",
+		"CREATE TABLE ix (id INTEGER PRIMARY KEY, email VARCHAR(1024) UNIQUE, score INTEGER)",
 		"INSERT INTO ix VALUES (1, 'a@x', 10)",
 		"INSERT INTO ix VALUES (2, 'b@x', 20)",
 		"INSERT INTO ix VALUES (3, NULL, 30)",

@@ -58,7 +58,7 @@ func TestCaseModeColumns(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE x (lower_name VARCHAR(16) LOWER, upper_code TEXT UPPER)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE x (lower_name VARCHAR(16) LOWER, upper_code VARCHAR(1024) UPPER)", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO x VALUES ('AbC', 'xyZ')", nil); err != nil {
@@ -90,7 +90,7 @@ func TestShowTablesAndDescribe(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE t (id BIGINT PRIMARY KEY AUTOINCREMENT, name VARCHAR(10) COMMENT 'n', code TEXT UPPER)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id BIGINT PRIMARY KEY AUTOINCREMENT, name VARCHAR(10) COMMENT 'n', code VARCHAR(1024) UPPER)", nil); err != nil {
 		t.Fatal(err)
 	}
 	rs, err := db.Query(ctx, "SHOW TABLES", nil)

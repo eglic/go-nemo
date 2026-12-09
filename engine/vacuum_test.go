@@ -19,7 +19,7 @@ func TestVACUUMReclaimsPages(t *testing.T) {
 	}
 	defer db.Close()
 
-	p0Exec(t, db, "CREATE TABLE vac (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE vac (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 500; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO vac VALUES (%d, '%s')", i, "padding-to-occupy-page-space"))
 	}
@@ -61,7 +61,7 @@ func TestVACUUMDataIntegrity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p0Exec(t, db, "CREATE TABLE vd (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE vd (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 200; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO vd VALUES (%d, 'row%d')", i, i))
 	}

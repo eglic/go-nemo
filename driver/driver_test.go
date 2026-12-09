@@ -18,7 +18,7 @@ func TestDatabaseSQLDriver(t *testing.T) {
 	if err := db.Ping(); err != nil {
 		t.Fatalf("ping: %v", err)
 	}
-	if _, err := db.Exec("CREATE TABLE t (id INT, name TEXT, score DOUBLE, ok BOOL)"); err != nil {
+	if _, err := db.Exec("CREATE TABLE t (id INT, name VARCHAR(1024), score DOUBLE, ok BOOL)"); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	if _, err := db.Exec("INSERT INTO t VALUES (?, ?, ?, ?)", 1, "alice", 9.5, true); err != nil {

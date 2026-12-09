@@ -24,7 +24,7 @@ func BenchmarkAutocommitInsert(b *testing.B) {
 				_ = db.Close()
 			}()
 			ctx := context.Background()
-			if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+			if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 				b.Fatal(err)
 			}
 			tx, err := db.Begin()
@@ -64,7 +64,7 @@ func BenchmarkAutocommitUpdate(b *testing.B) {
 				_ = db.Close()
 			}()
 			ctx := context.Background()
-			if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+			if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 				b.Fatal(err)
 			}
 			tx, err := db.Begin()
@@ -105,7 +105,7 @@ func BenchmarkIndexedAutocommitInsert(b *testing.B) {
 				_ = db.Close()
 			}()
 			ctx := context.Background()
-			if _, err := db.Exec(ctx, "CREATE TABLE ix (id INTEGER, v TEXT)", nil); err != nil {
+			if _, err := db.Exec(ctx, "CREATE TABLE ix (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 				b.Fatal(err)
 			}
 			if _, err := db.Exec(ctx, "CREATE INDEX ix_v ON ix(v)", nil); err != nil {
@@ -146,7 +146,7 @@ func BenchmarkCheckpoint10k(b *testing.B) {
 		_ = db.Close()
 	}()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE c (id INTEGER, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE c (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 		b.Fatal(err)
 	}
 	tx, err := db.Begin()

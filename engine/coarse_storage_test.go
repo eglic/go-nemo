@@ -20,7 +20,7 @@ func TestCoarseStorageResidentBounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if _, err := db.Exec(context.Background(), "CREATE TABLE big (id INTEGER PRIMARY KEY, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(context.Background(), "CREATE TABLE big (id INTEGER PRIMARY KEY, v VARCHAR(1024))", nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	const n = 400
@@ -116,7 +116,7 @@ func TestCoarseStorageWindowEvicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(context.Background(), "CREATE TABLE ev (id INTEGER PRIMARY KEY, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(context.Background(), "CREATE TABLE ev (id INTEGER PRIMARY KEY, v VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 60; i++ {

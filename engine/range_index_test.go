@@ -16,7 +16,7 @@ func rangeIndexDB(t *testing.T, indexed bool) *DB {
 		t.Fatalf("open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(context.Background(), "CREATE TABLE r (id INTEGER, score INTEGER, name TEXT)", nil); err != nil {
+	if _, err := db.Exec(context.Background(), "CREATE TABLE r (id INTEGER, score INTEGER, name VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	rows := []string{

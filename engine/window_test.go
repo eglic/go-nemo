@@ -16,7 +16,7 @@ func windowDB(t *testing.T) *DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	for _, sql := range []string{
-		"CREATE TABLE w (id INTEGER, grp TEXT, val INTEGER)",
+		"CREATE TABLE w (id INTEGER, grp VARCHAR(1024), val INTEGER)",
 		"INSERT INTO w VALUES (1, 'a', 10)",
 		"INSERT INTO w VALUES (2, 'a', 20)",
 		"INSERT INTO w VALUES (3, 'a', 20)",

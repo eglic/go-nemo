@@ -32,7 +32,7 @@ func TestRealCastViewProjectionAndCompositeLiterals(t *testing.T) {
 	}
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE products (id INT, title TEXT, price REAL, active BOOL)")
+	mustExec(t, db, "CREATE TABLE products (id INT, title VARCHAR(1024), price REAL, active BOOL)")
 	mustExec(t, db, "INSERT INTO products VALUES (1, 'Phone', 800.0, true)")
 	mustExec(t, db, "CREATE VIEW live_products AS SELECT id, title, price FROM products WHERE active = true")
 
@@ -57,15 +57,15 @@ func TestSetOperationsAndSavepoints(t *testing.T) {
 	}
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE a (item TEXT)")
-	mustExec(t, db, "CREATE TABLE b (item TEXT)")
+	mustExec(t, db, "CREATE TABLE a (item VARCHAR(1024))")
+	mustExec(t, db, "CREATE TABLE b (item VARCHAR(1024))")
 	mustExec(t, db, "INSERT INTO a VALUES ('x')")
 	mustExec(t, db, "INSERT INTO b VALUES ('y')")
 	if rs := mustQuery(t, db, "SELECT item FROM a UNION ALL SELECT item FROM b"); len(rs.Rows) != 2 {
 		t.Fatalf("UNION ALL returned %d rows", len(rs.Rows))
 	}
 
-	mustExec(t, db, "CREATE TABLE accounts (id INT PRIMARY KEY, name TEXT)")
+	mustExec(t, db, "CREATE TABLE accounts (id INT PRIMARY KEY, name VARCHAR(1024))")
 	mustExec(t, db, "INSERT INTO accounts VALUES (1, 'Alice')")
 	mustExec(t, db, "INSERT INTO accounts VALUES (2, 'Bob')")
 	tx, err := db.Begin()
@@ -99,7 +99,7 @@ func TestUpsertReturning(t *testing.T) {
 	}
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE accounts (id INT PRIMARY KEY, email TEXT, balance DOUBLE)")
+	mustExec(t, db, "CREATE TABLE accounts (id INT PRIMARY KEY, email VARCHAR(1024), balance DOUBLE)")
 	mustExec(t, db, "INSERT INTO accounts VALUES (10, 'alice@example.com', 500.0)")
 	rs := mustQuery(t, db, "INSERT INTO accounts VALUES (10, 'alice@newdomain.com', 750.0) ON CONFLICT (id) DO UPDATE SET balance = EXCLUDED.balance, email = EXCLUDED.email RETURNING id, email, balance")
 	if len(rs.Rows) != 1 || len(rs.Rows[0]) != 3 {
@@ -117,7 +117,7 @@ func TestMultiRowInsert(t *testing.T) {
 	}
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE m (id INTEGER, name TEXT)")
+	mustExec(t, db, "CREATE TABLE m (id INTEGER, name VARCHAR(1024))")
 	rs := mustQuery(t, db, "INSERT INTO m VALUES (1, 'a'), (2, 'b'), (3, 'c') RETURNING id, name")
 	if len(rs.Rows) != 3 {
 		t.Fatalf("multi-row RETURNING returned %d rows, want 3", len(rs.Rows))
@@ -146,7 +146,7 @@ func TestLikeAnchoredWildcards(t *testing.T) {
 	}
 	defer db.Close()
 
-	mustExec(t, db, "CREATE TABLE names (name TEXT)")
+	mustExec(t, db, "CREATE TABLE names (name VARCHAR(1024))")
 	for _, name := range []string{"alpha", "beta", "gamma"} {
 		mustExec(t, db, "INSERT INTO names VALUES ('"+name+"')")
 	}

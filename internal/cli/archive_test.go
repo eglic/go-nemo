@@ -19,7 +19,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 	dbArg := filepath.Join(dir, "src")
 	archive := filepath.Join(dir, "out.nmz")
 
-	if code := runCLIInput(ctx, []string{"--create", dbArg}, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT UNIQUE, score INTEGER CHECK (score > 0))"); code != exitOK {
+	if code := runCLIInput(ctx, []string{"--create", dbArg}, "CREATE TABLE t (id INTEGER PRIMARY KEY, name VARCHAR(1024) UNIQUE, score INTEGER CHECK (score > 0))"); code != exitOK {
 		t.Fatalf("create db = %d", code)
 	}
 	if code := runCLI(ctx, []string{"-c", "INSERT INTO t VALUES (1, 'alice', 7); INSERT INTO t VALUES (2, 'bob', 9)", dbArg}); code != exitOK {

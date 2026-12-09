@@ -19,7 +19,7 @@ func TestUniqueConflictAfterBulkInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	p0Exec(t, db, "CREATE TABLE c (id INTEGER PRIMARY KEY, u TEXT UNIQUE)")
+	p0Exec(t, db, "CREATE TABLE c (id INTEGER PRIMARY KEY, u VARCHAR(1024) UNIQUE)")
 
 	tx, err := db.Begin()
 	if err != nil {

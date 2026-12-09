@@ -13,7 +13,7 @@ import (
 
 func TestEngineCatalog(t *testing.T) {
 	db := semDB(t)
-	semMustExec(t, db, "CREATE TABLE api (id INTEGER PRIMARY KEY, v TEXT NOT NULL)")
+	semMustExec(t, db, "CREATE TABLE api (id INTEGER PRIMARY KEY, v VARCHAR(1024) NOT NULL)")
 	semMustExec(t, db, "CREATE UNIQUE INDEX api_v ON api(v)")
 	semMustExec(t, db, "CREATE VIEW api_view AS SELECT id FROM api")
 	c, err := db.Catalog(context.Background())
@@ -45,7 +45,7 @@ func TestEngineCatalog(t *testing.T) {
 
 func TestEngineScan(t *testing.T) {
 	db := semDB(t)
-	semMustExec(t, db, "CREATE TABLE sc (id INTEGER, v TEXT)")
+	semMustExec(t, db, "CREATE TABLE sc (id INTEGER, v VARCHAR(1024))")
 	semMustExec(t, db, "INSERT INTO sc VALUES (1, 'a'), (2, 'b')")
 	sc, err := db.Scan(context.Background(), "sc")
 	if err != nil {
@@ -82,7 +82,7 @@ func TestEngineScan(t *testing.T) {
 
 func TestEngineInsertRows(t *testing.T) {
 	db := semDB(t)
-	semMustExec(t, db, "CREATE TABLE ir (id INTEGER PRIMARY KEY, v TEXT NOT NULL)")
+	semMustExec(t, db, "CREATE TABLE ir (id INTEGER PRIMARY KEY, v VARCHAR(1024) NOT NULL)")
 	res, err := db.InsertRows(context.Background(), "ir", []string{"id", "v"}, []Row{
 		{IntValue(1), StringValue("a")},
 		{IntValue(2), StringValue("b")},
@@ -106,7 +106,7 @@ func TestEngineInsertRows(t *testing.T) {
 }
 
 func TestSplitStatements(t *testing.T) {
-	sql := "CREATE TABLE s (v TEXT); -- comment with ;\n" +
+	sql := "CREATE TABLE s (v VARCHAR(1024)); -- comment with ;\n" +
 		"INSERT INTO s VALUES ('a;b'); /* block ; */\n" +
 		"SELECT v FROM s WHERE v = $$x;y$$;"
 	parts, err := SplitStatements(sql)

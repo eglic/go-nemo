@@ -79,7 +79,7 @@ func TestNoopFlushProducesNoPageWrites(t *testing.T) {
 	defer db.Close()
 
 	for _, sql := range []string{
-		"CREATE TABLE cnt (id INTEGER, v TEXT)",
+		"CREATE TABLE cnt (id INTEGER, v VARCHAR(1024))",
 		"INSERT INTO cnt VALUES (1, 'a')",
 		"INSERT INTO cnt VALUES (2, 'b')",
 	} {
@@ -139,7 +139,7 @@ func TestDirtyWriteRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p0Exec(t, db, "CREATE TABLE rec (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE rec (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 20; i++ {
 		p0Exec(t, db, "INSERT INTO rec VALUES ("+itoa(uint64(i))+", 'v')")
 	}

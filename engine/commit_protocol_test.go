@@ -198,7 +198,7 @@ func TestTruncateClearsMVCCState(t *testing.T) {
 	defer db.Close()
 	ctx := context.Background()
 	for _, q := range []string{
-		"CREATE TABLE t (id INTEGER, v TEXT)",
+		"CREATE TABLE t (id INTEGER, v VARCHAR(1024))",
 		"INSERT INTO t VALUES (1, 'a')",
 		"INSERT INTO t VALUES (2, 'b')",
 		"TRUNCATE TABLE t",

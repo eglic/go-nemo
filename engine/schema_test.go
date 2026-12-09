@@ -29,7 +29,7 @@ func schemaExec(t *testing.T, db *DB, sql string) {
 func TestSchemaCreateAndQualifiedTable(t *testing.T) {
 	db, _ := schemaDB(t)
 	schemaExec(t, db, "CREATE SCHEMA analytics")
-	schemaExec(t, db, "CREATE TABLE analytics.events (id INTEGER, label TEXT)")
+	schemaExec(t, db, "CREATE TABLE analytics.events (id INTEGER, label VARCHAR(1024))")
 	schemaExec(t, db, "INSERT INTO analytics.events VALUES (1, 'click')")
 
 	rs, err := db.Query(context.Background(), "SELECT id, label FROM analytics.events", nil)

@@ -79,7 +79,7 @@ func TestP1ArithmeticMinus(t *testing.T) {
 
 func TestP1NotPredicatesAndIsBoolean(t *testing.T) {
 	db := p1DB(t)
-	p1Exec(t, db, "CREATE TABLE p1 (id INTEGER, name TEXT, score DOUBLE, flag BOOL)")
+	p1Exec(t, db, "CREATE TABLE p1 (id INTEGER, name VARCHAR(1024), score DOUBLE, flag BOOL)")
 	p1Exec(t, db, "INSERT INTO p1 VALUES (1, 'alpha', 1.5, TRUE)")
 	p1Exec(t, db, "INSERT INTO p1 VALUES (2, 'beta', 3.5, FALSE)")
 	p1Exec(t, db, "INSERT INTO p1 VALUES (3, NULL, NULL, NULL)")
@@ -110,7 +110,7 @@ func TestP1NullComparison(t *testing.T) {
 
 func TestP1OrderByNonProjected(t *testing.T) {
 	db := p1DB(t)
-	p1Exec(t, db, "CREATE TABLE p1 (id INTEGER, name TEXT, score DOUBLE)")
+	p1Exec(t, db, "CREATE TABLE p1 (id INTEGER, name VARCHAR(1024), score DOUBLE)")
 	p1Exec(t, db, "INSERT INTO p1 VALUES (1, 'alpha', 1.5)")
 	p1Exec(t, db, "INSERT INTO p1 VALUES (2, 'beta', 3.5)")
 	p1Exec(t, db, "INSERT INTO p1 VALUES (3, NULL, NULL)")

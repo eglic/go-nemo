@@ -78,7 +78,7 @@ func TestEmptyInputAggregates(t *testing.T) {
 
 func TestNotNullConstraints(t *testing.T) {
 	db := semDB(t)
-	semMustExec(t, db, "CREATE TABLE n (id INTEGER PRIMARY KEY, req TEXT NOT NULL, opt TEXT)")
+	semMustExec(t, db, "CREATE TABLE n (id INTEGER PRIMARY KEY, req VARCHAR(1024) NOT NULL, opt VARCHAR(1024))")
 	if err := semExec(t, db, "INSERT INTO n (id, opt) VALUES (1, 'x')"); err == nil || !strings.Contains(err.Error(), "NOT NULL") {
 		t.Fatalf("missing NOT NULL column: err = %v", err)
 	}
@@ -138,7 +138,7 @@ func TestConstraintsSurviveReopen(t *testing.T) {
 
 func TestILIKE(t *testing.T) {
 	db := semDB(t)
-	semMustExec(t, db, "CREATE TABLE s (name TEXT)")
+	semMustExec(t, db, "CREATE TABLE s (name VARCHAR(1024))")
 	semMustExec(t, db, "INSERT INTO s VALUES ('Alpha'), ('beta'), ('GAMMA')")
 	if got := semScalar(t, db, "SELECT COUNT(*) FROM s WHERE name ILIKE 'a%'"); got != "1" {
 		t.Fatalf("ILIKE count = %q, want 1", got)
@@ -155,13 +155,13 @@ func TestAlterColumnType(t *testing.T) {
 	db := semDB(t)
 	semMustExec(t, db, "CREATE TABLE a (v INTEGER)")
 	semMustExec(t, db, "INSERT INTO a VALUES (1), (2)")
-	semMustExec(t, db, "ALTER TABLE a ALTER COLUMN v TYPE TEXT")
+	semMustExec(t, db, "ALTER TABLE a ALTER COLUMN v TYPE VARCHAR(8)")
 	if got := semScalar(t, db, "SELECT v FROM a ORDER BY v LIMIT 1"); got != "1" {
 		t.Fatalf("value after ALTER = %q, want 1", got)
 	}
 	rs := semQuery(t, db, "SELECT v FROM a ORDER BY v")
-	if len(rs.Rows) != 2 || rs.Rows[0][0].Kind != TypeText {
-		t.Fatalf("value kind after ALTER = %+v, want TEXT", rs.Rows)
+	if len(rs.Rows) != 2 || rs.Rows[0][0].Kind != TypeVarChar {
+		t.Fatalf("value kind after ALTER = %+v, want VARCHAR", rs.Rows)
 	}
 	semMustExec(t, db, "INSERT INTO a VALUES ('abc')")
 	if err := semExec(t, db, "ALTER TABLE a ALTER COLUMN v TYPE INTEGER"); err == nil {
@@ -174,7 +174,7 @@ func TestAlterColumnType(t *testing.T) {
 
 func TestExplainStatement(t *testing.T) {
 	db := semDB(t)
-	semMustExec(t, db, "CREATE TABLE x (id INTEGER, v TEXT)")
+	semMustExec(t, db, "CREATE TABLE x (id INTEGER, v VARCHAR(1024))")
 	rs := semQuery(t, db, "EXPLAIN SELECT id FROM x WHERE id > 1 ORDER BY id")
 	if len(rs.Columns) != 1 || rs.Columns[0] != "QUERY PLAN" {
 		t.Fatalf("columns = %v", rs.Columns)

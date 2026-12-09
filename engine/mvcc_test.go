@@ -51,7 +51,7 @@ func txExec(t *testing.T, tx *Tx, sql string) {
 
 func TestMVCCSnapshotIsolation(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 
 	reader := beginTx(t, db)
@@ -76,7 +76,7 @@ func TestMVCCSnapshotIsolation(t *testing.T) {
 
 func TestMVCCReadOwnWrites(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 
 	tx := beginTx(t, db)
@@ -98,7 +98,7 @@ func TestMVCCReadOwnWrites(t *testing.T) {
 
 func TestMVCCConcurrentDifferentRowsNoLostUpdate(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'a'), (2, 'b')")
 
 	t1 := beginTx(t, db)
@@ -124,7 +124,7 @@ func TestMVCCConcurrentDifferentRowsNoLostUpdate(t *testing.T) {
 
 func TestMVCCWriteWriteConflict(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 
 	t1 := beginTx(t, db)
@@ -144,7 +144,7 @@ func TestMVCCWriteWriteConflict(t *testing.T) {
 
 func TestMVCCSnapshotSurvivesDeleteAndInsert(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'a')")
 
 	reader := beginTx(t, db)
@@ -173,7 +173,7 @@ func TestMVCCSnapshotSurvivesDeleteAndInsert(t *testing.T) {
 
 func TestMVCCLongReaderDoesNotBlockWriter(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 
 	reader := beginTx(t, db)
@@ -212,7 +212,7 @@ func TestMVCCLongReaderDoesNotBlockWriter(t *testing.T) {
 
 func TestMVCCConcurrentInsertAndRead(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 
 	const n = 60
 	errs := make(chan error, n)

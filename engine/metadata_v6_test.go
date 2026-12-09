@@ -17,8 +17,8 @@ func TestV6CommentsLengthAndCompositeUnique(t *testing.T) {
 	ctx := context.Background()
 	if _, err := db.Exec(ctx, `CREATE TABLE t (
 		id INTEGER,
-		a TEXT,
-		b TEXT,
+		a VARCHAR(1024),
+		b VARCHAR(1024),
 		short VARCHAR(3) COMMENT 'short text',
 		UNIQUE (a, b)
 	) COMMENT='test table'`, nil); err != nil {
@@ -82,7 +82,7 @@ func TestV6CompositePrimaryKeyAndCheckpoint(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE c (a INT, b INT, v TEXT, PRIMARY KEY (a,b))", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE c (a INT, b INT, v VARCHAR(1024), PRIMARY KEY (a,b))", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO c VALUES (1,1,'x'), (1,2,'y')", nil); err != nil {

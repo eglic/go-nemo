@@ -14,7 +14,7 @@ import (
 // from a different row layout and return the wrong rows.
 func TestStatementSnapshotAcrossIndexProbe(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c')")
 	p0Exec(t, db, "CREATE INDEX idx_t_id ON t(id)")
 
@@ -56,8 +56,8 @@ func TestStatementSnapshotAcrossIndexProbe(t *testing.T) {
 // inputs of a JOIN. Both inputs must come from the same snapshot.
 func TestStatementSnapshotAcrossJoin(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE a (id INTEGER, v TEXT)")
-	p0Exec(t, db, "CREATE TABLE b (id INTEGER, w TEXT)")
+	p0Exec(t, db, "CREATE TABLE a (id INTEGER, v VARCHAR(1024))")
+	p0Exec(t, db, "CREATE TABLE b (id INTEGER, w VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO a VALUES (1, 'old')")
 	p0Exec(t, db, "INSERT INTO b VALUES (1, 'right')")
 
@@ -93,7 +93,7 @@ func TestStatementSnapshotAcrossJoin(t *testing.T) {
 // TestVersionChainGCAfterDelete verifies deleted rows release their chains.
 func TestVersionChainGCAfterDelete(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 100; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO t VALUES (%d, 'v%d')", i, i))
 	}
@@ -114,7 +114,7 @@ func TestVersionChainGCAfterDelete(t *testing.T) {
 // versions it can still see, and they are collected once the reader ends.
 func TestVersionChainGCPreservesActiveSnapshot(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 
 	db.mu.RLock()

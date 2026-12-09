@@ -15,7 +15,7 @@ func TestMetadataVirtualTables(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE t (id INT PRIMARY KEY, name TEXT COMMENT 'n')", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(1024) COMMENT 'n')", nil); err != nil {
 		t.Fatal(err)
 	}
 	rs, err := db.Query(ctx, "SELECT table_schema, table_name FROM metadata.tables WHERE table_name = 't'", nil)
@@ -64,7 +64,7 @@ func TestPasswordSaltMaskAndPasswd(t *testing.T) {
 	if len(salt) != 16 || strings.Contains(salt, "*") {
 		t.Fatalf("salt = %q", salt)
 	}
-	if _, err := db.Exec(ctx, "CREATE TABLE u (name TEXT, passwd TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE u (name VARCHAR(1024), passwd VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO u VALUES ('eglic', PASSWD('123456'))", nil); err != nil {

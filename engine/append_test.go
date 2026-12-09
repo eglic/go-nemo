@@ -18,7 +18,7 @@ func TestFastAppendPreservesExistingRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := db.Begin()
@@ -70,7 +70,7 @@ func TestFastAppendIndexedTable(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "CREATE INDEX idx_w_id ON w(id)", nil); err != nil {
@@ -101,7 +101,7 @@ func TestSparseInsertFallsBackForInsertSelect(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
@@ -126,7 +126,7 @@ func TestSparseUpdateDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := db.Begin()
@@ -180,7 +180,7 @@ func TestSparseReturning(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE r (id INTEGER, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE r (id INTEGER, v VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {

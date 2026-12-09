@@ -21,7 +21,7 @@ func benchmarkDB(b *testing.B, rows int) *DB {
 	b.Cleanup(func() { _ = db.Close() })
 
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE bench (id INTEGER, name TEXT, value DOUBLE)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE bench (id INTEGER, name VARCHAR(1024), value DOUBLE)", nil); err != nil {
 		b.Fatalf("create: %v", err)
 	}
 	tx, err := db.Begin()

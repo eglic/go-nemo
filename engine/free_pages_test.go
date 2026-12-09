@@ -19,7 +19,7 @@ func TestFreePageReuseAfterDrop(t *testing.T) {
 	defer db.Close()
 
 	// Build a table large enough to span several pages.
-	p0Exec(t, db, "CREATE TABLE big (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE big (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 400; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO big VALUES (%d, '%s')", i, "padding-value-to-consume-space"))
 	}
@@ -39,7 +39,7 @@ func TestFreePageReuseAfterDrop(t *testing.T) {
 	}
 
 	// Creating and populating a similar table must reuse freed pages.
-	p0Exec(t, db, "CREATE TABLE big2 (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE big2 (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 400; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO big2 VALUES (%d, '%s')", i, "padding-value-to-consume-space"))
 	}
@@ -60,7 +60,7 @@ func TestFreeBitmapSurvivesReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p0Exec(t, db, "CREATE TABLE tmp (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE tmp (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 200; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO tmp VALUES (%d, 'x')", i))
 	}
@@ -91,7 +91,7 @@ func TestTruncateReusesPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	p0Exec(t, db, "CREATE TABLE cyc (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE cyc (id INTEGER, v VARCHAR(1024))")
 	for i := 1; i <= 200; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO cyc VALUES (%d, 'x')", i))
 	}

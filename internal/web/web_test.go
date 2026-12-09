@@ -23,7 +23,7 @@ func testServer(t *testing.T) (*Server, func()) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY, v VARCHAR(1024))", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (1, 'a'), (2, 'b')", nil); err != nil {

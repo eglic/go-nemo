@@ -55,7 +55,7 @@ func p0Scalar(t *testing.T, db *DB, sql string) string {
 
 func TestP0UpdateRollback(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 	tx, err := db.Begin()
 	if err != nil {
@@ -74,7 +74,7 @@ func TestP0UpdateRollback(t *testing.T) {
 
 func TestP0UpdateDirtyRead(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 	tx, err := db.Begin()
 	if err != nil {
@@ -113,7 +113,7 @@ func TestP0DeleteRollback(t *testing.T) {
 
 func TestP0MultiRowInsertAtomic(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'a')")
 	_, err := db.Exec(context.Background(), "INSERT INTO t VALUES (2, 'b'), (1, 'dup')", nil)
 	if err == nil {
@@ -168,7 +168,7 @@ func TestP0TransactionIDNoCrashWithAutocommit(t *testing.T) {
 
 func TestP0ConcurrentAutoIncAndFlushNoDeadlock(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, v VARCHAR(1024))")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -190,7 +190,7 @@ func TestP0ConcurrentAutoIncAndFlushNoDeadlock(t *testing.T) {
 
 func TestP0ConcurrentReadWriteNoRace(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	for i := 0; i < 20; i++ {
 		p0Exec(t, db, fmt.Sprintf("INSERT INTO t VALUES (%d, 'v')", i))
 	}
@@ -284,7 +284,7 @@ func TestP0HeaderPageIsWALLogged(t *testing.T) {
 
 func TestP0SavepointUpdateRollback(t *testing.T) {
 	db := p0DB(t)
-	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v TEXT)")
+	p0Exec(t, db, "CREATE TABLE t (id INTEGER, v VARCHAR(1024))")
 	p0Exec(t, db, "INSERT INTO t VALUES (1, 'old')")
 	tx, err := db.Begin()
 	if err != nil {

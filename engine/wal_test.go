@@ -59,7 +59,7 @@ func TestCheckpointRecoveryKeepsCommittedRows(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, q := range []string{
-		"CREATE TABLE t (id INTEGER, name TEXT)",
+		"CREATE TABLE t (id INTEGER, name VARCHAR(1024))",
 		"INSERT INTO t VALUES (1, 'redo')",
 		"INSERT INTO t VALUES (2, 'checkpoint')",
 	} {

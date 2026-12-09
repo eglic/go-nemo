@@ -16,7 +16,7 @@ func TestNoJSONSidecars(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE p (id INTEGER PRIMARY KEY, v TEXT UNIQUE, n INTEGER CHECK (n > 0))", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE p (id INTEGER PRIMARY KEY, v VARCHAR(1024) UNIQUE, n INTEGER CHECK (n > 0))", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "CREATE INDEX idx_p_v ON p(v)", nil); err != nil {

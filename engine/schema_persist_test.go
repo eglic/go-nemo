@@ -18,7 +18,7 @@ func TestSchemaFlagsPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE s (id INTEGER PRIMARY KEY, email TEXT UNIQUE, tag TEXT NOT NULL DEFAULT 'x', n INTEGER DEFAULT 7)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE s (id INTEGER PRIMARY KEY, email VARCHAR(1024) UNIQUE, tag VARCHAR(1024) NOT NULL DEFAULT 'x', n INTEGER DEFAULT 7)", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO s (id, email) VALUES (1, 'a')", nil); err != nil {

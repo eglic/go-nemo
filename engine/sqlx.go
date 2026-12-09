@@ -1552,6 +1552,9 @@ func (p *xparser) parseColumnDef() (Column, error) {
 			}
 		}
 	}
+	if err := checkNemoColumnTypeSpelling(full); err != nil {
+		return Column{}, err
+	}
 	col.Type, err = ParseType(full)
 	if err != nil {
 		if strings.ToUpper(typeName) == "ENUM" {
@@ -1838,6 +1841,9 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := checkNemoColumnTypeSpelling(full); err != nil {
+			return nil, err
+		}
 		typ, err := ParseType(full)
 		if err != nil {
 			return nil, err
@@ -1886,6 +1892,21 @@ func parseExprOnly(sql string) (xexpr, error) {
 		return nil, fmt.Errorf("unexpected trailing token %q", p.cur().text)
 	}
 	return e, nil
+}
+
+// checkNemoColumnTypeSpelling rejects the long-payload spellings at parse
+// time. BLOB maps to TypeBytea, so the executor cannot tell it apart from the
+// allowed short BYTEA; the written type name is the only place to区分 them.
+func checkNemoColumnTypeSpelling(typeSpec string) error {
+	name := typeSpec
+	if i := strings.IndexByte(name, '('); i >= 0 {
+		name = name[:i]
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "text", "blob", "json", "jsonb":
+		return nemoColumnTypeError(name)
+	}
+	return nil
 }
 
 func (p *xparser) parseTypeSpec() (string, error) {

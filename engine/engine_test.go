@@ -16,7 +16,7 @@ func TestCRUDTransactionAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if _, err := db.Exec(ctx, "CREATE TABLE users (id INT, name TEXT)", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE users (id INT, name VARCHAR(1024))", nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO users VALUES (?, ?)", []any{int64(1), "alice"}); err != nil {

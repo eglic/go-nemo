@@ -158,7 +158,7 @@ func TestBTreeUsedForCommittedQueries(t *testing.T) {
 	}
 	defer db.Close()
 	for _, sql := range []string{
-		"CREATE TABLE bt (id INTEGER PRIMARY KEY, v TEXT)",
+		"CREATE TABLE bt (id INTEGER PRIMARY KEY, v VARCHAR(1024))",
 		"CREATE INDEX bt_v ON bt(v)",
 		"INSERT INTO bt VALUES (1, 'alpha')",
 		"INSERT INTO bt VALUES (2, 'beta')",
@@ -195,7 +195,7 @@ func TestVersionLogSurvivesReopen(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	for _, sql := range []string{
-		"CREATE TABLE vl (id INTEGER PRIMARY KEY, v TEXT)",
+		"CREATE TABLE vl (id INTEGER PRIMARY KEY, v VARCHAR(1024))",
 		"INSERT INTO vl VALUES (1, 'a')",
 		"INSERT INTO vl VALUES (2, 'b')",
 	} {
