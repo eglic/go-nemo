@@ -55,3 +55,11 @@ func (d *DB) jsonCollectionsIfAny() []*jsonCollection {
 	}
 	return out
 }
+
+// hasNemoTable reports whether name belongs to the NEMO table engine.
+func (d *DB) hasNemoTable(name string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	_, ok := d.tables[name]
+	return ok
+}

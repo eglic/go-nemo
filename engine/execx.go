@@ -553,85 +553,49 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 	}
 	switch s.Kind {
 	case "ALTER_JSON_TABLE":
-		d.mu.Lock()
-		t := d.tables[s.Name]
-		if t == nil || t.JSON == nil {
-			d.mu.Unlock()
+		eng, c, ok := d.jsonCollection(s.Name)
+		if !ok {
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "JSON table %q does not exist", s.Name)
 		}
 		f := s.JSONAddField
 		if f == nil {
-			d.mu.Unlock()
 			return Result{}, fmt.Errorf("missing prototype field")
 		}
-		for _, old := range t.JSON.Fields {
-			if old.Name == f.Name {
-				d.mu.Unlock()
+		def, err := parseJSONPrototype(c.Prototype)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, oldField := range def.Fields {
+			if oldField.Name == f.Name {
 				return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "prototype field %q already exists", f.Name)
 			}
 		}
-		t.JSON.Fields = append(t.JSON.Fields, *f)
-		t.Cols = append(t.Cols, Column{Name: f.Name, Type: f.Type, Nullable: !f.Required,
-			EnumName: f.EnumName, HasDefault: f.HasDefault, Default: f.Default})
-		d.mu.Unlock()
-		return Result{}, d.Flush()
+		def.Fields = append(def.Fields, *f)
+		data, err := marshalJSONPrototype(def)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{}, eng.SetPrototype(c.Name, string(data))
 	case "CREATE_JSON_TABLE":
-		d.mu.Lock()
-		if _, exists := d.tables[s.Name]; exists {
-			d.mu.Unlock()
+		d.mu.RLock()
+		_, nemoExists := d.tables[s.Name]
+		d.mu.RUnlock()
+		if nemoExists {
 			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "table %q already exists", s.Name)
 		}
-		t := &Table{Name: s.Name, JSON: &JSONTableDef{Key: s.JSONKey, AllowExtra: s.AllowExtra, Fields: append([]JSONFieldDef(nil), s.JSONFields...)}}
-		seen := map[string]bool{}
-		for _, f := range s.JSONFields {
-			if seen[f.Name] {
-				d.mu.Unlock()
-				return Result{}, fmt.Errorf("duplicate prototype field %q", f.Name)
-			}
-			seen[f.Name] = true
-			c := Column{Name: f.Name, Type: f.Type, Nullable: !f.Required, EnumName: f.EnumName, HasDefault: f.HasDefault, Default: f.Default}
-			if f.Key {
-				c.Nullable = false
-				c.PrimaryKey = true
-			}
-			if f.Type == TypeJSONB && f.EnumName == "" {
-				// nested object / object-array placeholder
-			}
-			t.Cols = append(t.Cols, c)
+		eng, err := d.JSONEngine()
+		if err != nil {
+			return Result{}, err
 		}
-		t.Cols = append(t.Cols, Column{Name: "$", Type: TypeJSONB, Nullable: true})
-		for i := range t.JSON.Fields {
-			f := &t.JSON.Fields[i]
-			if !f.ObjectArray {
-				continue
-			}
-			childName := s.Name + "__" + f.Name
-			ft := t.JSON.Fields
-			_ = ft
-			var keyType Type = TypeText
-			for _, pf := range t.JSON.Fields {
-				if pf.Name == t.JSON.Key {
-					keyType = pf.Type
-				}
-			}
-			child := &Table{Name: childName, Cols: []Column{
-				{Name: "__parent", Type: keyType, Nullable: false},
-				{Name: "__ordinal", Type: TypeInteger, Nullable: false},
-			}}
-			for _, cf := range f.Children {
-				child.Cols = append(child.Cols, Column{Name: cf.Name, Type: cf.Type, Nullable: !cf.Required})
-			}
-			f.ChildTable = childName
-			d.tables[childName] = child
-			d.bindTableLoader(child)
+		if _, exists := eng.collections[s.Name]; exists {
+			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "JSON table %q already exists", s.Name)
 		}
-		d.tables[s.Name] = t
-		d.bindTableLoader(t)
-		d.indexes[hiddenUniqueIndexName(s.Name, s.JSONKey)] = &IndexMeta{
-			Name: hiddenUniqueIndexName(s.Name, s.JSONKey), Table: s.Name, Column: s.JSONKey, Unique: true,
+		def := JSONTableDef{Key: s.JSONKey, AllowExtra: s.AllowExtra, Fields: s.JSONFields}
+		data, err := marshalJSONPrototype(&def)
+		if err != nil {
+			return Result{}, err
 		}
-		d.mu.Unlock()
-		return Result{}, d.Flush()
+		return Result{}, eng.CreateCollection(s.Name, data)
 	case "CREATE_ENUM":
 		if len(s.EnumValues) == 0 {
 			return Result{}, fmt.Errorf("ENUM %q must have at least one value", s.Name)
@@ -790,6 +754,11 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		d.mu.Unlock()
 		return Result{}, d.Flush()
 	case "DROP_TABLE":
+		if !d.hasNemoTable(s.Name) {
+			if eng, c, ok := d.jsonCollection(s.Name); ok {
+				return Result{}, eng.DropCollection(c.Name)
+			}
+		}
 		d.mu.Lock()
 		old, ok := d.tables[s.Name]
 		if ok {
@@ -1079,6 +1048,12 @@ func zeroForType(t Type) Value {
 // ---- INSERT / UPDATE / DELETE ----------------------------------------------
 
 func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
+	if eng, c, ok := d.jsonCollection(s.Table); ok {
+		if tx != nil {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "JSON collections do not support explicit transactions")
+		}
+		return d.jsonInsertSQL(eng, c, s, args)
+	}
 	var t *Table
 	var err error
 	if tx == nil && d.canSparseInsert(s) {
@@ -1199,9 +1174,6 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			return d.insertAbort(tx, err)
 		}
 		if err := d.normalizeArrayColumns(s.Table, cols, row); err != nil {
-			return d.insertAbort(tx, err)
-		}
-		if err := d.ensureJSONDoc(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
 		normalizeCases(cols, row)
@@ -1684,6 +1656,12 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
+	if eng, c, ok := d.jsonCollection(s.Table); ok {
+		if tx != nil {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "JSON collections do not support explicit transactions")
+		}
+		return d.jsonUpdateSQL(eng, c, s, args)
+	}
 	var t *Table
 	var err error
 	if tx == nil && d.canSparseMutate(s.Table) {
@@ -1750,10 +1728,6 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			return d.dmlAbort(tx, err)
 		}
 		if err := d.normalizeEnums(t.Cols, next); err != nil {
-			t.mu.Unlock()
-			return d.dmlAbort(tx, err)
-		}
-		if err := d.ensureJSONDoc(s.Table, t.Cols, next); err != nil {
 			t.mu.Unlock()
 			return d.dmlAbort(tx, err)
 		}
@@ -1856,6 +1830,12 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
+	if eng, c, ok := d.jsonCollection(s.Table); ok {
+		if tx != nil {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "JSON collections do not support explicit transactions")
+		}
+		return d.jsonDeleteSQL(eng, c, s, args)
+	}
 	var t *Table
 	var err error
 	if tx == nil && d.canSparseMutate(s.Table) {
@@ -2169,6 +2149,9 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	}
 	if strings.HasPrefix(name, "metadata.") {
 		return d.virtualTable(name)
+	}
+	if eng, c, ok := d.jsonCollection(name); ok {
+		return d.jsonVirtualTable(eng, c)
 	}
 	if d.readHook != nil {
 		d.readHook(name)

@@ -280,6 +280,18 @@ func (j *jsonEngine) DropCollection(name string) error {
 	})
 }
 
+// SetPrototype replaces a collection prototype (ALTER JSON TABLE).
+func (j *jsonEngine) SetPrototype(name, prototype string) error {
+	return j.commit(func() error {
+		c, err := j.Collection(name)
+		if err != nil {
+			return err
+		}
+		c.Prototype = prototype
+		return j.persistCatalog()
+	})
+}
+
 func (j *jsonEngine) Collection(name string) (*jsonCollection, error) {
 	c, ok := j.collections[name]
 	if !ok {
