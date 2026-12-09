@@ -87,7 +87,15 @@ func serializeValue(v Value) ([]byte, error) {
 			return nil, err
 		}
 	case TypeJSONB:
-		b = append(b, []byte(v.S)...)
+		if node, ok := jsonbNode(v); ok {
+			payload, err := encodeJSONDocument(node)
+			if err != nil {
+				return nil, err
+			}
+			b = append(b, payload...)
+		} else {
+			b = append(b, []byte(v.S)...)
+		}
 	case TypeArray:
 		arr := arrayValues(v)
 		put(uint32(len(arr)))
@@ -204,7 +212,13 @@ func deserializeValue(b []byte, t Type) (Value, error) {
 			return NullValue(), err
 		}
 		return Value{Kind: t, I: int64(binary.LittleEndian.Uint64(p)), Scale: p[8]}, nil
-	case TypeChar, TypeVarChar, TypeText, TypeJSONB, TypeBit, TypeVarBit,
+	case TypeJSONB:
+		if node, err := decodeJSONDocument(b); err == nil {
+			return JSONBValue(node), nil
+		}
+		// 兼容旧数据：文本形态的 JSONB
+		return StringOf(TypeJSONB, string(b)), nil
+	case TypeChar, TypeVarChar, TypeText, TypeBit, TypeVarBit,
 		TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		return StringOf(t, string(b)), nil
 	case TypeBytea:

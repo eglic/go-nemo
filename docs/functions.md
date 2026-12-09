@@ -135,15 +135,19 @@
 
 ### JSON 对象/数组修改与口令
 
+JSON 值在 SQL 里是**二进制 JSONB**（不是文本）：函数返回 JSONB，只有结果渲染或显式
+`CAST(... AS TEXT)` 时才序列化。因此 `json_object_set(...)` 不能直接写进 `VARCHAR`
+或标量列（报 `cannot store JSONB in ...`），需要 `CAST(... AS TEXT)` 或存进 JSON 集合。
+
 | 函数 | 说明 |
 | --- | --- |
-| `json_new_object()` | 空 JSON 对象 |
-| `json_object_set(json,key,value)` | 设置对象字段 |
-| `json_object_unset(json,key)` | 删除对象字段 |
-| `json_new_array()` | 空 JSON 数组 |
-| `json_array_push(json,value)` | 追加元素，返回数组 |
-| `json_array_pop(json)` | 删除末元素，返回数组 |
-| `json_array_shift(json)` | 删除首元素，返回数组 |
+| `json_new_object()` | 空 JSON 对象（JSONB） |
+| `json_object_set(json,key,value)` | 设置对象字段，返回 JSONB |
+| `json_object_unset(json,key)` | 删除对象字段，返回 JSONB |
+| `json_new_array()` | 空 JSON 数组（JSONB） |
+| `json_array_push(json,value)` | 追加元素，返回 JSONB |
+| `json_array_pop(json)` | 删除末元素，返回 JSONB |
+| `json_array_shift(json)` | 删除首元素，返回 JSONB |
 | `nss_cipher_generate([len])` | 默认 12 位随机大小写字母/数字，4..64 |
 | `nss_cipher_evaluate(str)` | 估算猜测熵 E（bit，两位小数） |
 | `MD5(text)` / `SHA1(text)` | 十六进制哈希 |
@@ -151,25 +155,27 @@
 
 ### JSON 与 JSONB
 
-普通表不能使用 JSON/JSONB 列；JSON 文档请使用 JSON TABLE。以下函数仍可用于表达式和 JSON TABLE 的 `$` 文档。
+普通表不能使用 JSON/JSONB 列；JSON 文档请使用 JSON TABLE。以下函数可用于表达式和
+JSON TABLE 的 `$` 文档；参数接受 JSONB 值、JSON 文本或 ARRAY/DICT。
 
 | 函数 | 参数 | 返回 | 说明 |
 | --- | --- | --- | --- |
-| `json_to_dict`、`json_to_array` | 文本 | DICT、ARRAY | JSON 解析 |
-| `json_valid` | 文本 | BOOLEAN | 是否为合法 JSON |
-| `json_length` | JSON | BIGINT | 数组/对象元素数，标量为 0 |
-| `json_keys`、`json_values` | JSON | ARRAY | 对象键或值，按键排序 |
-| `json_extract`、`json_value` | JSON, 路径 | 任意 | 点路径取值 |
-| `json_get_text`、`json_get_int`、`json_get_float`、`json_get_bool` | JSON, 路径 | 指定类型 | 类型化取值 |
-| `json_typeof` | JSON | TEXT | null、boolean、number、string、array、object |
-| `json_pretty` | JSON | TEXT | 缩进格式化 |
-| `json_contains` | JSON, 文本 | BOOLEAN | 在序列化结果中做子串匹配，语义较弱 |
-| `json_exists` | JSON, 路径 | BOOLEAN | 路径是否存在 |
-| `json_insert`、`json_set` | JSON, 路径, 值 | TEXT | 写入或覆盖 |
-| `json_remove` | JSON, 路径 | TEXT | 删除路径 |
+| `json_to_dict`、`json_to_array` | JSONB/文本 | DICT、ARRAY | JSON 解析为复合值 |
+| `array_to_json`、`dict_to_json` | ARRAY/DICT | JSONB | 复合值转 JSONB |
+| `json_valid` | JSONB/文本 | BOOLEAN | 是否为合法 JSON |
+| `json_length` | JSONB/文本 | BIGINT | 数组/对象元素数，标量为 0 |
+| `json_keys`、`json_values` | JSONB/文本 | ARRAY | 对象键/值，按文档内顺序 |
+| `json_extract`、`json_value` | JSONB/文本, 路径 | 任意 | 路径取值；标量返回类型值，复合返回 JSONB |
+| `json_get_text`、`json_get_int`、`json_get_float`、`json_get_bool` | JSONB/文本, 路径 | 指定类型 | 类型化取值 |
+| `json_typeof` | JSONB/文本 | TEXT | null、boolean、number、string、array、object |
+| `json_pretty` | JSONB/文本 | TEXT | 缩进格式化 |
+| `json_contains` | JSONB/文本, 文本 | BOOLEAN | 序列化结果子串匹配，语义较弱 |
+| `json_exists` | JSONB/文本, 路径 | BOOLEAN | 路径是否存在 |
+| `json_insert`、`json_set` | JSONB/文本, 路径, 值 | JSONB | 写入或覆盖；值参数保留原类型，文本按 JSON 字符串 |
+| `json_remove` | JSONB/文本, 路径 | JSONB | 删除路径 |
 | `jsonb_extract`、`jsonb_contains`、`jsonb_set` | 同 JSON 版本 | 同 JSON 版本 | JSONB 别名 |
 
-路径以 `.` 分段，可省略前导 `$`；数组下标写成 `.0`、`.1`，不支持 `[0]` 形式。路径越界或字段缺失返回 NULL。
+路径写法：`$.a.b`、`$[0]`、`$.items[1].sku`（前导 `$` 可省略）；字段缺失或下标越界返回 NULL。
 
 ### 时间
 

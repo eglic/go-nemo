@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -662,201 +661,8 @@ func init() {
 		}
 		return Value{Kind: TypeDict, Extra: m}, nil
 	})
-	registerBuiltin("array_to_json", func(a []Value) (Value, error) {
-		return toJSONablePipe(a)
-	})
-	registerBuiltin("dict_to_json", func(a []Value) (Value, error) {
-		b, err := json.Marshal(toJSONable(arg(a, 0)))
-		if err != nil {
-			return NullValue(), err
-		}
-		return StringValue(string(b)), nil
-	})
-	registerBuiltin("json_to_dict", func(a []Value) (Value, error) {
-		var m map[string]any
-		if err := json.Unmarshal([]byte(asString(arg(a, 0))), &m); err != nil {
-			return NullValue(), err
-		}
-		out := map[string]Value{}
-		for k, v := range m {
-			out[k] = fromJSONable(v)
-		}
-		return Value{Kind: TypeDict, Extra: out}, nil
-	})
-	registerBuiltin("json_to_array", func(a []Value) (Value, error) {
-		var list []any
-		if err := json.Unmarshal([]byte(asString(arg(a, 0))), &list); err != nil {
-			return NullValue(), err
-		}
-		out := make([]Value, len(list))
-		for i, v := range list {
-			out[i] = fromJSONable(v)
-		}
-		return Value{Kind: TypeArray, Extra: out}, nil
-	})
-
 	// ---- JSON ----
-	registerBuiltin("json_valid", func(a []Value) (Value, error) {
-		var v any
-		return BoolValue(json.Unmarshal([]byte(asString(arg(a, 0))), &v) == nil), nil
-	})
-	registerBuiltin("json_length", func(a []Value) (Value, error) {
-		v, err := parseJSON(arg(a, 0))
-		if err != nil {
-			return NullValue(), err
-		}
-		switch x := v.(type) {
-		case []any:
-			return IntValue(int64(len(x))), nil
-		case map[string]any:
-			return IntValue(int64(len(x))), nil
-		default:
-			return IntValue(0), nil
-		}
-	})
-	registerBuiltin("json_keys", func(a []Value) (Value, error) {
-		v, err := parseJSON(arg(a, 0))
-		if err != nil {
-			return NullValue(), err
-		}
-		keys := []string{}
-		if m, ok := v.(map[string]any); ok {
-			keys = sortedAnyKeys(m)
-		}
-		arr := make([]Value, len(keys))
-		for i, k := range keys {
-			arr[i] = StringValue(k)
-		}
-		return Value{Kind: TypeArray, Extra: arr}, nil
-	})
-	registerBuiltin("json_values", func(a []Value) (Value, error) {
-		v, err := parseJSON(arg(a, 0))
-		if err != nil {
-			return NullValue(), err
-		}
-		arr := []Value{}
-		if m, ok := v.(map[string]any); ok {
-			for _, k := range sortedAnyKeys(m) {
-				arr = append(arr, fromJSONable(m[k]))
-			}
-		}
-		return Value{Kind: TypeArray, Extra: arr}, nil
-	})
-	registerBuiltin("json_extract", func(a []Value) (Value, error) {
-		return jsonPath(arg(a, 0), asString(arg(a, 1)))
-	})
-	registerBuiltin("json_value", builtins["json_extract"])
-	registerBuiltin("json_get_text", func(a []Value) (Value, error) {
-		v, err := jsonPath(arg(a, 0), asString(arg(a, 1)))
-		if err != nil {
-			return NullValue(), err
-		}
-		return StringValue(asString(v)), nil
-	})
-	registerBuiltin("json_get_int", func(a []Value) (Value, error) {
-		v, err := jsonPath(arg(a, 0), asString(arg(a, 1)))
-		if err != nil {
-			return NullValue(), err
-		}
-		return IntValue(asInt(v)), nil
-	})
-	registerBuiltin("json_get_float", func(a []Value) (Value, error) {
-		v, err := jsonPath(arg(a, 0), asString(arg(a, 1)))
-		if err != nil {
-			return NullValue(), err
-		}
-		return FloatValue(asFloat(v)), nil
-	})
-	registerBuiltin("json_get_bool", func(a []Value) (Value, error) {
-		v, err := jsonPath(arg(a, 0), asString(arg(a, 1)))
-		if err != nil {
-			return NullValue(), err
-		}
-		return BoolValue(truthy(v)), nil
-	})
-	registerBuiltin("json_typeof", func(a []Value) (Value, error) {
-		v, err := parseJSON(arg(a, 0))
-		if err != nil {
-			return NullValue(), err
-		}
-		switch v.(type) {
-		case nil:
-			return StringValue("null"), nil
-		case bool:
-			return StringValue("boolean"), nil
-		case float64, int64:
-			return StringValue("number"), nil
-		case string:
-			return StringValue("string"), nil
-		case []any:
-			return StringValue("array"), nil
-		default:
-			return StringValue("object"), nil
-		}
-	})
-	registerBuiltin("json_pretty", func(a []Value) (Value, error) {
-		v, err := parseJSON(arg(a, 0))
-		if err != nil {
-			return NullValue(), err
-		}
-		b, err := json.MarshalIndent(v, "", "  ")
-		if err != nil {
-			return NullValue(), err
-		}
-		return StringValue(string(b)), nil
-	})
-	registerBuiltin("json_contains", func(a []Value) (Value, error) {
-		v, err := parseJSON(arg(a, 0))
-		if err != nil {
-			return NullValue(), err
-		}
-		raw, _ := json.Marshal(v)
-		needle := asString(arg(a, 1))
-		return BoolValue(strings.Contains(string(raw), strings.Trim(needle, "\""))), nil
-	})
-	registerBuiltin("json_exists", func(a []Value) (Value, error) {
-		v, err := jsonPath(arg(a, 0), asString(arg(a, 1)))
-		return BoolValue(err == nil && !v.IsNull()), nil
-	})
-	registerBuiltin("json_insert", func(a []Value) (Value, error) {
-		return jsonSet(arg(a, 0), asString(arg(a, 1)), arg(a, 2))
-	})
-	registerBuiltin("json_set", func(a []Value) (Value, error) {
-		return jsonSet(arg(a, 0), asString(arg(a, 1)), arg(a, 2))
-	})
-	registerBuiltin("json_remove", func(a []Value) (Value, error) {
-		v, err := parseJSON(arg(a, 0))
-		if err != nil {
-			return NullValue(), err
-		}
-		setJSONPath(v, asString(arg(a, 1)), nil, true)
-		b, _ := json.Marshal(v)
-		return StringValue(string(b)), nil
-	})
-	registerBuiltin("json_new_object", func(a []Value) (Value, error) {
-		return StringOf(TypeJSONB, "{}"), nil
-	})
-	registerBuiltin("json_object_set", func(a []Value) (Value, error) {
-		return jsonObjectSet(arg(a, 0), asString(arg(a, 1)), arg(a, 2), false)
-	})
-	registerBuiltin("json_object_unset", func(a []Value) (Value, error) {
-		return jsonObjectSet(arg(a, 0), asString(arg(a, 1)), NullValue(), true)
-	})
-	registerBuiltin("json_new_array", func(a []Value) (Value, error) {
-		return StringOf(TypeJSONB, "[]"), nil
-	})
-	registerBuiltin("json_array_push", func(a []Value) (Value, error) {
-		return jsonArrayMutate(arg(a, 0), arg(a, 1), "push")
-	})
-	registerBuiltin("json_array_pop", func(a []Value) (Value, error) {
-		return jsonArrayMutate(arg(a, 0), NullValue(), "pop")
-	})
-	registerBuiltin("json_array_shift", func(a []Value) (Value, error) {
-		return jsonArrayMutate(arg(a, 0), NullValue(), "shift")
-	})
-	registerBuiltin("jsonb_extract", builtins["json_extract"])
-	registerBuiltin("jsonb_contains", builtins["json_contains"])
-	registerBuiltin("jsonb_set", builtins["json_set"])
+	registerJSONBuiltins(builtins)
 
 	registerBuiltin("nss_cipher_generate", func(a []Value) (Value, error) {
 		n := cipherDefaultLength
@@ -1001,16 +807,8 @@ func toArray(v Value) []Value {
 	if a := arrayValues(v); a != nil {
 		return a
 	}
-	s := strings.TrimSpace(v.String())
-	if strings.HasPrefix(s, "[") {
-		var list []any
-		if json.Unmarshal([]byte(s), &list) == nil {
-			out := make([]Value, len(list))
-			for i, e := range list {
-				out[i] = fromJSONable(e)
-			}
-			return out
-		}
+	if node, err := jsonNodeFromValue(v); err == nil && node.tag == jsonTagArray {
+		return jsonNodeToValues(node)
 	}
 	if v.Kind == TypeArray {
 		return nil
@@ -1041,16 +839,8 @@ func toDict(v Value) map[string]Value {
 	if m, ok := v.Extra.(map[string]Value); ok {
 		return m
 	}
-	s := strings.TrimSpace(v.String())
-	if strings.HasPrefix(s, "{") {
-		var raw map[string]any
-		if json.Unmarshal([]byte(s), &raw) == nil {
-			out := make(map[string]Value, len(raw))
-			for k, e := range raw {
-				out[k] = fromJSONable(e)
-			}
-			return out
-		}
+	if node, err := jsonNodeFromValue(v); err == nil && node.tag == jsonTagObject {
+		return jsonNodeToDict(node)
 	}
 	return map[string]Value{}
 }
@@ -1072,180 +862,6 @@ func sortedDictKeys(m map[string]Value) []string {
 	return keys
 }
 
-func sortedAnyKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-func toJSONable(v Value) any {
-	if v.IsNull() {
-		return nil
-	}
-	switch v.Kind {
-	case TypeBoolean:
-		return v.I != 0
-	case TypeSmallInt, TypeInteger, TypeBigInt, TypeDate, TypeTime, TypeTimestamp, TypeTimestampTZ:
-		return v.I
-	case TypeReal, TypeDouble:
-		return v.F
-	case TypeArray:
-		out := []any{}
-		for _, e := range toArray(v) {
-			out = append(out, toJSONable(e))
-		}
-		return out
-	case TypeDict:
-		out := map[string]any{}
-		for k, e := range toDict(v) {
-			out[k] = toJSONable(e)
-		}
-		return out
-	case TypeJSON, TypeJSONB:
-		var x any
-		if json.Unmarshal([]byte(v.S), &x) == nil {
-			return x
-		}
-	}
-	return v.String()
-}
-
-func fromJSONable(v any) Value {
-	switch x := v.(type) {
-	case nil:
-		return NullValue()
-	case bool:
-		return BoolValue(x)
-	case float64:
-		return FloatValue(x)
-	case string:
-		return StringValue(x)
-	case []any:
-		arr := make([]Value, len(x))
-		for i, e := range x {
-			arr[i] = fromJSONable(e)
-		}
-		return Value{Kind: TypeArray, Extra: arr}
-	case map[string]any:
-		m := map[string]Value{}
-		for k, e := range x {
-			m[k] = fromJSONable(e)
-		}
-		return Value{Kind: TypeDict, Extra: m}
-	default:
-		return StringValue(fmt.Sprint(v))
-	}
-}
-
-func parseJSON(v Value) (any, error) {
-	if v.Kind == TypeArray || v.Kind == TypeDict {
-		return toJSONable(v), nil
-	}
-	var out any
-	if err := json.Unmarshal([]byte(asString(v)), &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func jsonPath(v Value, path string) (Value, error) {
-	root, err := parseJSON(v)
-	if err != nil {
-		return NullValue(), err
-	}
-	cur := root
-	for _, part := range strings.Split(strings.TrimPrefix(path, "$"), ".") {
-		if part == "" {
-			continue
-		}
-		switch x := cur.(type) {
-		case map[string]any:
-			cur = x[part]
-		case []any:
-			i, err := strconv.Atoi(part)
-			if err != nil || i < 0 || i >= len(x) {
-				return NullValue(), nil
-			}
-			cur = x[i]
-		default:
-			return NullValue(), nil
-		}
-	}
-	return fromJSONable(cur), nil
-}
-
-func jsonSet(v Value, path string, value Value) (Value, error) {
-	root, err := parseJSON(v)
-	if err != nil {
-		return NullValue(), err
-	}
-	if !setJSONPath(root, path, toJSONable(value), false) {
-		return NullValue(), nil
-	}
-	b, err := json.Marshal(root)
-	if err != nil {
-		return NullValue(), err
-	}
-	return StringValue(string(b)), nil
-}
-
-func setJSONPath(root any, path string, value any, remove bool) bool {
-	parts := []string{}
-	for _, p := range strings.Split(strings.TrimPrefix(path, "$"), ".") {
-		if p != "" {
-			parts = append(parts, p)
-		}
-	}
-	if len(parts) == 0 {
-		return false
-	}
-	cur := root
-	for _, p := range parts[:len(parts)-1] {
-		switch x := cur.(type) {
-		case map[string]any:
-			next, ok := x[p]
-			if !ok {
-				next = map[string]any{}
-				x[p] = next
-			}
-			cur = next
-		case []any:
-			i, err := strconv.Atoi(p)
-			if err != nil || i < 0 || i >= len(x) {
-				return false
-			}
-			cur = x[i]
-		default:
-			return false
-		}
-	}
-	last := parts[len(parts)-1]
-	switch x := cur.(type) {
-	case map[string]any:
-		if remove {
-			delete(x, last)
-		} else {
-			x[last] = value
-		}
-		return true
-	case []any:
-		i, err := strconv.Atoi(last)
-		if err != nil || i < 0 || i >= len(x) {
-			return false
-		}
-		if remove {
-			x = append(x[:i], x[i+1:]...)
-			return true
-		}
-		x[i] = value
-		return true
-	}
-	return false
-}
-
 func rangeBound(v Value, which int) Value {
 	s := strings.Trim(asString(v), "[]()")
 	parts := strings.Split(s, ",")
@@ -1255,16 +871,6 @@ func rangeBound(v Value, which int) Value {
 	return StringValue(strings.TrimSpace(parts[which]))
 }
 
-func toJSONablePipe(a []Value) (Value, error) {
-	b, err := json.Marshal(toJSONable(arg(a, 0)))
-	if err != nil {
-		return NullValue(), err
-	}
-	return StringValue(string(b)), nil
-}
-
-// FunctionNames returns the registered scalar/aggregate function names in
-// stable order for documentation and web help.
 func FunctionNames() []string {
 	names := make([]string, 0, len(builtins))
 	for name := range builtins {
@@ -1272,53 +878,4 @@ func FunctionNames() []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-func jsonObjectSet(v Value, key string, val Value, remove bool) (Value, error) {
-	root, err := parseJSON(v)
-	if err != nil {
-		return NullValue(), err
-	}
-	m, ok := root.(map[string]any)
-	if !ok {
-		return NullValue(), fmt.Errorf("JSON object expected")
-	}
-	if remove {
-		delete(m, key)
-	} else {
-		m[key] = toJSONable(val)
-	}
-	b, err := json.Marshal(m)
-	if err != nil {
-		return NullValue(), err
-	}
-	return StringOf(TypeJSONB, string(b)), nil
-}
-
-func jsonArrayMutate(v Value, val Value, op string) (Value, error) {
-	root, err := parseJSON(v)
-	if err != nil {
-		return NullValue(), err
-	}
-	arr, ok := root.([]any)
-	if !ok {
-		return NullValue(), fmt.Errorf("JSON array expected")
-	}
-	switch op {
-	case "push":
-		arr = append(arr, toJSONable(val))
-	case "pop":
-		if len(arr) > 0 {
-			arr = arr[:len(arr)-1]
-		}
-	case "shift":
-		if len(arr) > 0 {
-			arr = arr[1:]
-		}
-	}
-	b, err := json.Marshal(arr)
-	if err != nil {
-		return NullValue(), err
-	}
-	return StringOf(TypeJSONB, string(b)), nil
 }

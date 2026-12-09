@@ -714,3 +714,105 @@ func jsonBuildPatchSpans(payload []byte, updates []jsonPatchUpdate) ([]byte, []j
 	}
 	return out, spans, nil
 }
+
+// JSONBValue wraps a binary document node as a first-class value.
+func JSONBValue(node *jsonNode) Value {
+	if node == nil {
+		return TypedNull(TypeJSONB)
+	}
+	return Value{Kind: TypeJSONB, Extra: node}
+}
+
+// jsonbNode unwraps a JSONB value carrying a document node.
+func jsonbNode(v Value) (*jsonNode, bool) {
+	if v.Kind != TypeJSONB {
+		return nil, false
+	}
+	n, ok := v.Extra.(*jsonNode)
+	return n, ok
+}
+
+// cloneJSONNode deep-copies a document node (values are treated as immutable
+// by callers, but functions mutate copies).
+func cloneJSONNode(n *jsonNode) *jsonNode {
+	if n == nil {
+		return nil
+	}
+	out := &jsonNode{tag: n.tag, i: n.i, f: n.f, s: n.s, depth: n.depth}
+	if n.arr != nil {
+		out.arr = make([]*jsonNode, len(n.arr))
+		for i, item := range n.arr {
+			out.arr[i] = cloneJSONNode(item)
+		}
+	}
+	if n.obj != nil {
+		out.obj = make([]jsonField, len(n.obj))
+		for i, f := range n.obj {
+			out.obj[i] = jsonField{key: f.key, value: cloneJSONNode(f.value)}
+		}
+	}
+	return out
+}
+
+// jsonNodeFromValue converts a SQL value to a JSONB node.
+func jsonNodeFromValue(v Value) (*jsonNode, error) {
+	if v.IsNull() {
+		return &jsonNode{tag: jsonTagNull}, nil
+	}
+	if n, ok := jsonbNode(v); ok {
+		return n, nil
+	}
+	switch v.Kind {
+	case TypeJSON:
+		return parseJSONDocument([]byte(v.S))
+	case TypeDict, TypeArray:
+		return valueToNode(v)
+	case TypeBoolean:
+		if v.I != 0 {
+			return &jsonNode{tag: jsonTagTrue}, nil
+		}
+		return &jsonNode{tag: jsonTagFalse}, nil
+	case TypeSmallInt, TypeInteger, TypeBigInt, TypeDate, TypeTime, TypeTimestamp, TypeTimestampTZ:
+		return &jsonNode{tag: jsonTagInt, i: v.I}, nil
+	case TypeReal, TypeDouble:
+		return &jsonNode{tag: jsonTagDouble, f: v.F}, nil
+	case TypeNumeric:
+		return &jsonNode{tag: jsonTagDouble, f: numericFloat(v)}, nil
+	case TypeChar, TypeVarChar, TypeText, TypeBit, TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
+		return parseJSONDocument([]byte(v.S))
+	}
+	return &jsonNode{tag: jsonTagString, s: v.String()}, nil
+}
+
+// valueToNode converts DICT/ARRAY/scalar values to nodes.
+func valueToNode(v Value) (*jsonNode, error) {
+	if v.IsNull() {
+		return &jsonNode{tag: jsonTagNull}, nil
+	}
+	if v.Kind == TypeDict {
+		m, _ := v.Extra.(map[string]Value)
+		keys := sortedKeys(m)
+		node := &jsonNode{tag: jsonTagObject}
+		for _, k := range keys {
+			child, err := valueToNode(m[k])
+			if err != nil {
+				return nil, err
+			}
+			node.obj = append(node.obj, jsonField{key: k, value: child})
+		}
+		return node, nil
+	}
+	if v.Kind == TypeArray {
+		items := arrayValues(v)
+		node := &jsonNode{tag: jsonTagArray}
+		for _, item := range items {
+			child, err := valueToNode(item)
+			if err != nil {
+				return nil, err
+			}
+			node.arr = append(node.arr, child)
+		}
+		return node, nil
+	}
+	return jsonNodeFromValue(v)
+}

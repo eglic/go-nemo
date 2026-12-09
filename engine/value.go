@@ -321,6 +321,11 @@ func (v Value) String() string {
 		return "NULL"
 	}
 	switch v.Kind {
+	case TypeJSONB:
+		if n, ok := jsonbNode(v); ok {
+			return jsonNodeText(n)
+		}
+		return v.S
 	case TypeBoolean:
 		if v.I != 0 {
 			return "true"
@@ -335,7 +340,7 @@ func (v Value) String() string {
 		return strconv.FormatFloat(v.F, 'g', -1, 64)
 	case TypeNumeric:
 		return formatDecimal(v.I, v.Scale)
-	case TypeText, TypeVarChar, TypeChar, TypeJSON, TypeJSONB, TypeBit,
+	case TypeText, TypeVarChar, TypeChar, TypeJSON, TypeBit,
 		TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		return v.S
 	case TypeBytea, TypeUUID:
@@ -691,12 +696,26 @@ func numericArithmetic(op string, l, r Value) (Value, error) {
 }
 
 // CastTo coerce a value to the column's declared type, mirroring TypeCast.
-func (v Value) CastTo(t Type) (Value, error) {
+func (v Value) CastTo(t Type) (Value, error) { return v.castTo(t, false) }
+
+// CastExplicit is the CAST(... AS type) path: it allows JSONB -> TEXT while
+// implicit column coercion rejects storing JSONB in text columns.
+func (v Value) CastExplicit(t Type) (Value, error) { return v.castTo(t, true) }
+
+func (v Value) castTo(t Type, explicit bool) (Value, error) {
 	if v.IsNull() {
 		return TypedNull(t), nil
 	}
 	if v.Kind == t {
 		return v, nil
+	}
+	if v.Kind == TypeJSONB && t != TypeJSON && t != TypeJSONB {
+		if !explicit {
+			return Value{}, fmt.Errorf("cannot store JSONB in %s; use CAST(... AS TEXT) for text", t.Name())
+		}
+		if t == TypeText || t == TypeVarChar || t == TypeChar {
+			return StringOf(t, v.String()), nil
+		}
 	}
 	switch t {
 	case TypeBoolean:
@@ -800,6 +819,9 @@ func equalValues(a, b Value) bool {
 		}
 		return numericFloat(a) == numericFloat(b)
 	}
+	if (a.Kind == TypeJSONB || a.Kind == TypeJSON) && (b.Kind == TypeJSONB || b.Kind == TypeJSON) {
+		return a.String() == b.String()
+	}
 	if isTextKind(a.Kind) && isTextKind(b.Kind) {
 		return a.S == b.S
 	}
@@ -881,6 +903,16 @@ func compareValues(a, b Value) int {
 		}
 		return 0
 	}
+	if (a.Kind == TypeJSONB || a.Kind == TypeJSON) && (b.Kind == TypeJSONB || b.Kind == TypeJSON) {
+		x, y := a.String(), b.String()
+		if x < y {
+			return -1
+		}
+		if x > y {
+			return 1
+		}
+		return 0
+	}
 	sx, sy := a.String(), b.String()
 	if sx < sy {
 		return -1
@@ -894,6 +926,10 @@ func compareValues(a, b Value) int {
 func cloneValue(v Value) Value {
 	if v.B != nil {
 		v.B = append([]byte(nil), v.B...)
+	}
+	if n, ok := v.Extra.(*jsonNode); ok {
+		v.Extra = cloneJSONNode(n)
+		return v
 	}
 	if v.Extra != nil {
 		switch x := v.Extra.(type) {

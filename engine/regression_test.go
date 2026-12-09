@@ -45,7 +45,7 @@ func TestRealCastViewProjectionAndCompositeLiterals(t *testing.T) {
 	}
 
 	rs = mustQuery(t, db, `SELECT array_length('[1, 2, 3, 4, 5]'), dict_get('{"x": 100}', 'x')`)
-	if len(rs.Rows) != 1 || rs.Rows[0][0].I != 5 || rs.Rows[0][1].F != 100 {
+	if len(rs.Rows) != 1 || rs.Rows[0][0].I != 5 || valueNumber(rs.Rows[0][1]) != 100 {
 		t.Fatalf("composite literal functions mismatch: %+v", rs.Rows)
 	}
 }

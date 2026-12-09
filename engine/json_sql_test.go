@@ -46,10 +46,10 @@ func TestJSONCollectionSQL(t *testing.T) {
 	if rs.Rows[0][0].I != 1 || !rs.Rows[0][1].IsNull() {
 		t.Fatalf("row1 = %v", rs.Rows[0])
 	}
-	if rs.Rows[1][0].I != 2 || rs.Rows[1][1].S != `{"size":5}` {
+	if rs.Rows[1][0].I != 2 || rs.Rows[1][1].String() != `{"size":5}` {
 		t.Fatalf("row2 = %v", rs.Rows[1])
 	}
-	if got := rs.Rows[1][2].S; !strings.Contains(got, `"user_id":2`) || !strings.Contains(got, `"view":{"size":5}`) {
+	if got := rs.Rows[1][2].String(); !strings.Contains(got, `"user_id":2`) || !strings.Contains(got, `"view":{"size":5}`) {
 		t.Fatalf("$ document = %q", got)
 	}
 	// 嵌套路径投影（$ 列文本 + jsonPathValue）
@@ -65,7 +65,7 @@ func TestJSONCollectionSQL(t *testing.T) {
 	}
 	// WHERE 过滤
 	rs, err = db.Query(ctx, "SELECT $ FROM user_setting WHERE user_id = 2", nil)
-	if err != nil || len(rs.Rows) != 1 || !strings.Contains(rs.Rows[0][0].S, `"size":5`) {
+	if err != nil || len(rs.Rows) != 1 || !strings.Contains(rs.Rows[0][0].String(), `"size":5`) {
 		t.Fatalf("where filter = %v (err %v)", rs.Rows, err)
 	}
 	// UPDATE 顶层字段
@@ -80,7 +80,7 @@ func TestJSONCollectionSQL(t *testing.T) {
 	if err != nil || len(rs.Rows) != 2 {
 		t.Fatalf("after update: %v (err %v)", rs.Rows, err)
 	}
-	if rs.Rows[0][0].I != 1 || rs.Rows[0][1].S != `{"size":9}` || rs.Rows[1][0].I != 3 {
+	if rs.Rows[0][0].I != 1 || rs.Rows[0][1].String() != `{"size":9}` || rs.Rows[1][0].I != 3 {
 		t.Fatalf("after update rows = %v", rs.Rows)
 	}
 	// DELETE
@@ -130,7 +130,7 @@ func TestJSONCollectionSQLReopen(t *testing.T) {
 	}
 	defer db.Close()
 	rs, err := db.Query(ctx, "SELECT id, $ FROM c", nil)
-	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 7 || !strings.Contains(rs.Rows[0][1].S, `"name":"n"`) {
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 7 || !strings.Contains(rs.Rows[0][1].String(), `"name":"n"`) {
 		t.Fatalf("reopen rows = %v (err %v)", rs.Rows, err)
 	}
 }

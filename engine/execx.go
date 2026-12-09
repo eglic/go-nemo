@@ -3072,6 +3072,16 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 			if !ok || base.IsNull() {
 				return NullValue(), nil
 			}
+			if node, isNode := jsonbNode(base); isNode {
+				segs, err := jsonPathSegments(x.Name)
+				if err != nil {
+					return NullValue(), err
+				}
+				if found, ok := nodeFollowPath(node, segs); ok {
+					return jsonNodeScalarValue(found), nil
+				}
+				return NullValue(), nil
+			}
 			v, err := jsonPathValue(base.S, strings.Split(strings.TrimPrefix(x.Name, "$."), "."))
 			if err != nil {
 				return NullValue(), err
@@ -3108,7 +3118,7 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		if err != nil {
 			return NullValue(), err
 		}
-		return v.CastTo(x.T)
+		return v.CastExplicit(x.T)
 	case *arrayExpr:
 		items := make([]Value, len(x.Items))
 		for i, it := range x.Items {

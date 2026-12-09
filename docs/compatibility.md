@@ -61,3 +61,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-09 | 0.4 | JSON 引擎 P1：`json.nm` + `J*.wal`、文档编解码 v1、chunk/DocRef、集合目录 JSC1、CRUD 与 SQL 表面；`CREATE JSON TABLE` 不再创建 NEMO 隐藏子表 |
 | 2026-12-09 | 0.4 | JSON 路径索引（`CREATE INDEX ... ON coll ($.path)`）与等值规划器下推；JSC1 目录 v2 |
 | 2026-12-09 | 0.4 | JSON 文档编码 v2（32B 标量槽、字符串余量）与原地 patch；v1 文档只读兼容 |
+| 2026-12-09 | 0.4 | JSONB 成为一等二进制值：JSON 函数不再做文本往返；JSONB 不能隐式写入文本/标量列（显式 CAST 除外） |

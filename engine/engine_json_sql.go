@@ -102,7 +102,7 @@ func jsonValueForField(n *jsonNode, t Type) Value {
 		return TypedNull(t)
 	}
 	if n.tag == jsonTagArray || n.tag == jsonTagObject {
-		return StringOf(TypeJSONB, jsonNodeText(n))
+		return JSONBValue(n)
 	}
 	switch n.tag {
 	case jsonTagTrue:
@@ -117,7 +117,10 @@ func jsonValueForField(n *jsonNode, t Type) Value {
 	case jsonTagDouble:
 		return FloatValue(n.f)
 	case jsonTagString:
-		return StringOf(TypeJSONB, n.s)
+		if t == TypeJSONB || t == TypeJSON || t == TypeInvalid || t == TypeNull {
+			return JSONBValue(n)
+		}
+		return StringValue(n.s)
 	}
 	return NullValue()
 }
@@ -127,8 +130,17 @@ func valueToJSONNode(v Value, colType Type) (*jsonNode, error) {
 	if v.IsNull() {
 		return &jsonNode{tag: jsonTagNull}, nil
 	}
-	if v.Kind == TypeJSON || v.Kind == TypeJSONB {
-		return parseJSONDocument([]byte(v.String()))
+	if n, ok := jsonbNode(v); ok {
+		if colType != TypeJSONB && colType != TypeJSON {
+			return nil, fmt.Errorf("cannot store JSONB in %s field", colType.Name())
+		}
+		return n, nil
+	}
+	if v.Kind == TypeJSON {
+		return parseJSONDocument([]byte(v.S))
+	}
+	if v.Kind == TypeJSONB {
+		return parseJSONDocument([]byte(v.S))
 	}
 	switch v.Kind {
 	case TypeBoolean:
@@ -268,7 +280,7 @@ func (d *DB) jsonTableFromDocs(c *jsonCollection, docs []jsonDocRow) (*Table, er
 		for _, f := range def.Fields {
 			row = append(row, jsonFieldValue(entry.doc, f))
 		}
-		row = append(row, StringOf(TypeJSONB, jsonNodeText(entry.doc)))
+		row = append(row, JSONBValue(entry.doc))
 		row = append(row, IntValue(int64(entry.id)))
 		table.Rows = append(table.Rows, row)
 		table.Flags = append(table.Flags, flagCommitted)
@@ -326,7 +338,7 @@ func (d *DB) jsonInsertSQL(eng *jsonEngine, c *jsonCollection, s *xinsert, args 
 				return Result{}, err
 			}
 			if col == "$" {
-				node, err := parseJSONDocument([]byte(v.String()))
+				node, err := jsonNodeFromValue(v)
 				if err != nil {
 					return Result{}, err
 				}
@@ -492,7 +504,7 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 				return Result{}, err
 			}
 			if set.Col == "$" {
-				node, err := parseJSONDocument([]byte(v.String()))
+				node, err := jsonNodeFromValue(v)
 				if err != nil {
 					return Result{}, err
 				}
