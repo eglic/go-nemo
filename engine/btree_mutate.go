@@ -19,15 +19,26 @@ import (
 	"sort"
 )
 
-// btreePut inserts key with values. replace=true replaces the value list
-// (id -> DocRef); replace=false unions the values (multikey path index).
+// btreePut inserts key with sorted unique values (multikey path index ids).
 func (pf *PagedFile) btreePut(root uint64, key string, values []uint64, replace bool) (uint64, error) {
+	return pf.btreePutWith(root, key, values, replace, true)
+}
+
+// btreePutRaw stores values verbatim (id -> DocRef tuples are not id lists and
+// must not be sorted). unions still sort, since they carry document ids.
+func (pf *PagedFile) btreePutRaw(root uint64, key string, values []uint64, replace bool) (uint64, error) {
+	return pf.btreePutWith(root, key, values, replace, false)
+}
+
+func (pf *PagedFile) btreePutWith(root uint64, key string, values []uint64, replace, sortValues bool) (uint64, error) {
 	if len(key) > btreeMaxKeyLen {
 		return root, wrapError(ErrorInvalid, ErrInvalid, "B+ tree key too long (%d bytes)", len(key))
 	}
 	vals := append([]uint64(nil), values...)
-	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
-	vals = uniqueIDs(vals)
+	if sortValues {
+		sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+		vals = uniqueIDs(vals)
+	}
 	if len(vals) > btreeMaxRowIDs {
 		return root, wrapError(ErrorInvalid, ErrInvalid, "B+ tree entry has too many values (%d)", len(vals))
 	}
@@ -54,7 +65,7 @@ func (pf *PagedFile) btreePut(root uint64, key string, values []uint64, replace 
 		return id, nil
 	}
 
-	leftFirst, sepKey, rightID, split, err := pf.btreeInsertInto(root, key, vals, replace)
+	leftFirst, sepKey, rightID, split, err := pf.btreeInsertInto(root, key, vals, replace, sortValues)
 	if err != nil {
 		return root, err
 	}
@@ -95,7 +106,7 @@ func (pf *PagedFile) btreePut(root uint64, key string, values []uint64, replace 
 // btreeInsertInto descends into id and writes the mutated page(s). It returns
 // the node's first key (so the parent can keep lower bounds fresh) and, on
 // split, the promoted separator key plus the new right sibling page id.
-func (pf *PagedFile) btreeInsertInto(id uint64, key string, values []uint64, replace bool) (firstKey, sepKey string, rightID uint64, split bool, err error) {
+func (pf *PagedFile) btreeInsertInto(id uint64, key string, values []uint64, replace, sortValues bool) (firstKey, sepKey string, rightID uint64, split bool, err error) {
 	p, err := pf.readPage(id)
 	if err != nil {
 		return "", "", 0, false, err
@@ -178,7 +189,7 @@ func (pf *PagedFile) btreeInsertInto(id uint64, key string, values []uint64, rep
 			idx = i
 		}
 	}
-	childFirst, childSep, childRight, childSplit, err := pf.btreeInsertInto(node.entries[idx].child, key, values, replace)
+	childFirst, childSep, childRight, childSplit, err := pf.btreeInsertInto(node.entries[idx].child, key, values, replace, sortValues)
 	if err != nil {
 		return "", "", 0, false, err
 	}
