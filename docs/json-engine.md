@@ -339,22 +339,19 @@ API 下用独立基准跑，而不是放进 CI。
 | 类型 | JSONB 一等二进制值；`JSON` 为别名；CAST 文本↔JSONB；拒绝 JSONB 隐式写入文本/标量列 |
 | 只读打开 | ✅ `OpenOptions{ReadOnly:true}` 下以只读页文件打开 `json.nm`，不建 WAL/不写页；J WAL 非空时拒绝并提示先可写恢复 |
 
-### 部分完成 / 已知缺口
+### 尚未完成 / 已知限制
 
-| 项 | 现状 | 影响 |
+| 项 | 现状 | 影响 / 计划 |
 | :-- | :-- | :-- |
-| 原型校验 | ✅ 已覆盖 `$` 插入、列方式插入、整文档 UPDATE、嵌套对象与 OBJECT ARRAY；REQUIRED/默认值/ALLOW EXTRA/标量类型均校验；嵌套层级不限制额外字段 | 新的嵌套原型严格校验；旧目录里未解析子字段的原型保持不透明 JSONB |
-| `metadata.columns` | ✅ 列出 JSON 集合原型字段（名称/类型/可空/主键） | — |
-| `SELECT *` 内部列 | ✅ 已隐藏（Column.Hidden），显式 `__id`/`__version` 仍可查 | — |
-| `ALTER JSON TABLE` | ✅ 支持 ADD / MODIFY / DROP（顶层字段）：旧文档按新原型校验、回填默认值、DROP 时从文档移除该键；不兼容改动整体失败且原型不变。嵌套字段的 MODIFY 需 DROP+ADD | 嵌套原型演进仍需两步 |
-| WAL 运行时截断 | ✅ 每次提交 flushHeader（数据文件 fsync）后删除已关闭段，长会话只保留当前段 | — |
-| B+ 树删除/压缩 | ✅ 删除时摘除空叶/空内部页、单孩子根折叠；`Compact()` 从存活文档重建文档树与索引树，Close 在删除数 ≥64 时自动压缩 | 部分填充叶仍可能碎片化（靠 Compact 整理） |
-| 崩溃测试 | ✅ 子进程真实硬杀（Windows TerminateProcess / Unix SIGKILL）后重开验证；未提交页图的 undo 有独立用例（flushHeader 后、commit 前崩溃） | — |
-| 读写并发 | ✅ 旧 chunk/树页延迟回收（无活跃读者时才释放）+ 读到补丁瞬态时重试 + 读路径与提交用 RWMutex 互斥；压力测试与 `-race` 通过 | 提交期间读会被挡住（粗粒度读锁，先保证正确性） |
-| `JSON_TABLE` | ✅ 支持相关（lateral）源、INNER/CROSS/LEFT JOIN、空数组 LEFT 保留 NULL 行；仍无 NESTED PATH / FOR ORDINALITY / 错误列 | 复杂嵌套展开受限 |
-| 索引覆盖 | 字符串等值、字符串范围不下推；无倒排/containment、无唯一索引 | 部分查询全扫 |
-| 压缩 | 未做（chunk 头预留 flags） | 空间 |
-| 10 万文档基准 | 未跑（估算 ~1 分钟、~800MB） | 缺大规模数据 |
+| `JSON_TABLE` 扩展 | 已支持相关（lateral）源、INNER/CROSS/LEFT JOIN；缺 NESTED PATH、FOR ORDINALITY、错误列 | 深层嵌套数组展开受限 |
+| 索引覆盖 | 字符串等值/字符串范围不下推；无倒排/containment、无唯一索引 | 部分查询全扫 |
+| 嵌套原型演进 | 嵌套字段的 MODIFY 需 DROP + ADD | 多一步操作 |
+| 压缩 | 未做（chunk 头预留 flags） | 空间占用 |
+| 10 万文档基准 | 未跑（估算 ~1 分钟、~800MB） | 缺大规模数据验证 |
+| 读锁粒度 | 提交期间读被 RWMutex 挡住（先保证正确性） | 写多时读延迟 |
+| JSON CSV 导出 | 列为“原型字段 + `$`”，适合查看，不保证回灌 | 需要回灌请用 SQL dump |
+| Web 体验 | 表页不列 JSON 路径索引；`$`/JSONB 单元格无 pretty/折叠 | 浏览体验 |
+| CLI | `.tables` 不标 engine；dump 不保留 `__id`/`__version`（业务 id 字段保留） | 可接受 |
 
 ### 记录但暂不做（性能）
 

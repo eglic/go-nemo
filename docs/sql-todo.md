@@ -16,8 +16,8 @@
 | 项 | 当前 |
 | --- | --- |
 | 复合 UNIQUE | CHECK 语义，无复合 B+ 树索引 |
-| JSON TABLE | 原始 `$` Doc、原型默认/校验、顶层/嵌套/数组下标路径、对象数组隐藏子表 |
-| JSON 对象数组 | 子表 INSERT/UPDATE 同步；SQL 路径到子表 JOIN 尚未自动映射 |
+| JSON TABLE | JSON 引擎：`$` 文档、原型校验、嵌套/数组路径、相关 `JSON_TABLE`、路径索引、CAS；剩余见 `json-engine.md` §10.3 |
+| JSON 对象数组 | 不再建隐藏子表；用 `JSON_TABLE` 展开（已支持相关源与 LEFT JOIN） |
 | UPPER / LOWER | 列修饰已实现，CHAR/VARCHAR/TEXT 写入规范化 |
 | ENUM / SEQUENCE | 数据库级；尚未 schema 化 |
 | SQLite 外部表 | 简单 SELECT 下推；复杂 JOIN/聚合回退物化 |
@@ -26,10 +26,8 @@
 ## 尚未实现
 
 - `VALUES` 中的标量子查询（`db/demo/001_users.sql` 仍会失败）
-- 复合索引/复合主键 B+ 树
-- JSON 原型已有行回填
-- `ALTER JSON TABLE` 修改/删除字段（只支持 ADD）
-- 完整 JSON_TABLE、数组 JOIN、数组元素索引
+- 复合索引/复合主键 B+ 树（当前复合唯一为 CHECK 语义）
+- `JSON_TABLE` 的 NESTED PATH / FOR ORDINALITY / 错误列
 - schema 级 ENUM / SEQUENCE
 - Python 扩展；主线无 C ABI
 - 存储过程/过程式控制流
