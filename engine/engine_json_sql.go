@@ -449,6 +449,35 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 			}
 		}
 		id := uint64(row[idIdx].I)
+		// 先尝试 v2 原地补丁（标量固定 32B 槽、字符串 10% 余量）；
+		// 不满足条件（变长/新字段/整文档 $ 赋值）再走解码重写。
+		patchable := true
+		patchMap := make(map[string]*jsonNode, len(s.Sets))
+		for _, set := range s.Sets {
+			if set.Col == "$" {
+				patchable = false
+				break
+			}
+			v, err := evalX(set.E, d.jsonRowCtx(table, row), env)
+			if err != nil {
+				return Result{}, err
+			}
+			node, err := valueToJSONNode(v, TypeJSONB)
+			if err != nil {
+				return Result{}, err
+			}
+			patchMap[set.Col] = node
+		}
+		if patchable {
+			patched, err := eng.PatchDocument(c.Name, id, patchMap)
+			if err != nil {
+				return Result{}, err
+			}
+			if patched {
+				updated++
+				continue
+			}
+		}
 		payload, _, err := eng.GetDocument(c.Name, id)
 		if err != nil {
 			return Result{}, err

@@ -18,7 +18,9 @@ import (
 )
 
 const (
-	jsonEncodingVersion = 1
+	jsonEncodingVersion   = 2 // writer default
+	jsonEncodingVersionV1 = 1 // legacy compact docs, read-only support
+	jsonScalarCellSize    = 32
 	// maxJSONDocumentBytes caps one encoded document (16MB, MongoDB-like).
 	maxJSONDocumentBytes = 16 << 20
 	maxJSONDepth         = 64
@@ -166,18 +168,28 @@ func parseJSONObject(dec *json.Decoder, depth int) (*jsonNode, error) {
 	return node, nil
 }
 
-// encodeJSONDocument produces the canonical document bytes: version byte,
-// then a single node with offset tables.
+// encodeJSONDocument produces canonical document bytes with the current
+// encoding version (v2: 32B scalar cells, strings with slack for in-place
+// patches). v1 documents remain decodable.
 func encodeJSONDocument(node *jsonNode) ([]byte, error) {
+	return encodeJSONDocumentVersion(node, jsonEncodingVersion)
+}
+
+// encodeJSONDocumentV1 writes the legacy compact encoding (tests/migration).
+func encodeJSONDocumentV1(node *jsonNode) ([]byte, error) {
+	return encodeJSONDocumentVersion(node, jsonEncodingVersionV1)
+}
+
+func encodeJSONDocumentVersion(node *jsonNode, version byte) ([]byte, error) {
 	if node == nil {
 		return nil, fmt.Errorf("nil JSON document")
 	}
-	b, err := encodeJSONNode(node, 1)
+	b, err := encodeJSONNode(node, 1, version)
 	if err != nil {
 		return nil, err
 	}
 	doc := make([]byte, 0, len(b)+1)
-	doc = append(doc, jsonEncodingVersion)
+	doc = append(doc, version)
 	doc = append(doc, b...)
 	if len(doc) > maxJSONDocumentBytes {
 		return nil, fmt.Errorf("JSON document too large: %d bytes (max %d)", len(doc), maxJSONDocumentBytes)
@@ -185,7 +197,21 @@ func encodeJSONDocument(node *jsonNode) ([]byte, error) {
 	return doc, nil
 }
 
-func encodeJSONNode(node *jsonNode, base int) ([]byte, error) {
+func encodeJSONNode(node *jsonNode, base int, version byte) ([]byte, error) {
+	if version >= jsonEncodingVersion {
+		switch node.tag {
+		case jsonTagNull, jsonTagFalse, jsonTagTrue, jsonTagInt, jsonTagDouble,
+			jsonTagNumeric, jsonTagUUID, jsonTagDate, jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
+			return encodeJSONScalarCell(node)
+		case jsonTagString, jsonTagBytes:
+			return encodeJSONStringCell(node, version)
+		case jsonTagArray:
+			return encodeJSONArray(node, base, version)
+		case jsonTagObject:
+			return encodeJSONObject(node, base, version)
+		}
+		return nil, fmt.Errorf("unsupported JSON node tag %d", node.tag)
+	}
 	switch node.tag {
 	case jsonTagNull, jsonTagFalse, jsonTagTrue:
 		return []byte{node.tag}, nil
@@ -203,14 +229,67 @@ func encodeJSONNode(node *jsonNode, base int) ([]byte, error) {
 		b = binary.LittleEndian.AppendUint32(b, uint32(len(node.s)))
 		return append(b, node.s...), nil
 	case jsonTagArray:
-		return encodeJSONArray(node, base)
+		return encodeJSONArray(node, base, version)
 	case jsonTagObject:
-		return encodeJSONObject(node, base)
+		return encodeJSONObject(node, base, version)
 	}
 	return nil, fmt.Errorf("unsupported JSON node tag %d", node.tag)
 }
 
-func encodeJSONArray(node *jsonNode, base int) ([]byte, error) {
+// encodeJSONScalarCell writes tag + payload padded to 32 bytes.
+func encodeJSONScalarCell(node *jsonNode) ([]byte, error) {
+	cell := make([]byte, jsonScalarCellSize)
+	cell[0] = node.tag
+	switch node.tag {
+	case jsonTagNull, jsonTagFalse, jsonTagTrue:
+	case jsonTagInt:
+		binary.LittleEndian.PutUint64(cell[1:], uint64(node.i))
+	case jsonTagDouble:
+		binary.LittleEndian.PutUint64(cell[1:], math.Float64bits(node.f))
+	case jsonTagNumeric:
+		binary.LittleEndian.PutUint64(cell[1:], uint64(node.i))
+		cell[9] = byte(node.f) // scale
+	case jsonTagUUID, jsonTagBytes:
+		raw := []byte(node.s)
+		if len(raw) > jsonScalarCellSize-1 {
+			return nil, fmt.Errorf("JSON scalar too large")
+		}
+		copy(cell[1:], raw)
+	case jsonTagDate:
+		binary.LittleEndian.PutUint32(cell[1:], uint32(node.i))
+	case jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
+		binary.LittleEndian.PutUint64(cell[1:], uint64(node.i))
+	default:
+		return nil, fmt.Errorf("unsupported JSON scalar tag %d", node.tag)
+	}
+	return cell, nil
+}
+
+// encodeJSONStringCell writes tag + len + cap + bytes padded to cap. The slack
+// (10%, at least 8 bytes) is what allows in-place updates of string fields.
+func encodeJSONStringCell(node *jsonNode, version byte) ([]byte, error) {
+	if len(node.s) > maxJSONDocumentBytes {
+		return nil, fmt.Errorf("JSON string too large")
+	}
+	capBytes := stringCellCapacity(len(node.s))
+	b := make([]byte, 0, 9+capBytes)
+	b = append(b, node.tag)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(node.s)))
+	b = binary.LittleEndian.AppendUint32(b, uint32(capBytes))
+	b = append(b, node.s...)
+	b = append(b, make([]byte, capBytes-len(node.s))...)
+	return b, nil
+}
+
+func stringCellCapacity(n int) int {
+	slack := n / 10
+	if slack < 8 {
+		slack = 8
+	}
+	return n + slack
+}
+
+func encodeJSONArray(node *jsonNode, base int, version byte) ([]byte, error) {
 	count := len(node.arr)
 	out := make([]byte, 0, 1+4+4*count+8*count)
 	out = append(out, node.tag)
@@ -219,7 +298,7 @@ func encodeJSONArray(node *jsonNode, base int) ([]byte, error) {
 	out = append(out, make([]byte, 4*count)...)
 	for i, item := range node.arr {
 		childBase := base + len(out)
-		b, err := encodeJSONNode(item, childBase)
+		b, err := encodeJSONNode(item, childBase, version)
 		if err != nil {
 			return nil, err
 		}
@@ -229,7 +308,7 @@ func encodeJSONArray(node *jsonNode, base int) ([]byte, error) {
 	return out, nil
 }
 
-func encodeJSONObject(node *jsonNode, base int) ([]byte, error) {
+func encodeJSONObject(node *jsonNode, base int, version byte) ([]byte, error) {
 	count := len(node.obj)
 	order := make([]int, count)
 	for i := range order {
@@ -254,7 +333,7 @@ func encodeJSONObject(node *jsonNode, base int) ([]byte, error) {
 		}
 		out = binary.LittleEndian.AppendUint16(out, uint16(len(field.key)))
 		out = append(out, field.key...)
-		b, err := encodeJSONNode(field.value, base+len(out))
+		b, err := encodeJSONNode(field.value, base+len(out), version)
 		if err != nil {
 			return nil, err
 		}
@@ -268,10 +347,11 @@ func decodeJSONDocument(b []byte) (*jsonNode, error) {
 	if len(b) < 2 {
 		return nil, fmt.Errorf("JSON document too short")
 	}
-	if b[0] != jsonEncodingVersion {
-		return nil, fmt.Errorf("unsupported JSON encoding version %d", b[0])
+	version := b[0]
+	if version != jsonEncodingVersion && version != jsonEncodingVersionV1 {
+		return nil, fmt.Errorf("unsupported JSON encoding version %d", version)
 	}
-	node, off, err := decodeJSONNode(b, 1, 0)
+	node, off, err := decodeJSONNode(b, 1, 0, version)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +361,7 @@ func decodeJSONDocument(b []byte) (*jsonNode, error) {
 	return node, nil
 }
 
-func decodeJSONNode(b []byte, off, depth int) (*jsonNode, int, error) {
+func decodeJSONNode(b []byte, off, depth int, version byte) (*jsonNode, int, error) {
 	if depth > maxJSONDepth {
 		return nil, off, fmt.Errorf("JSON document exceeds %d nesting levels", maxJSONDepth)
 	}
@@ -289,6 +369,9 @@ func decodeJSONNode(b []byte, off, depth int) (*jsonNode, int, error) {
 		return nil, off, fmt.Errorf("truncated JSON node")
 	}
 	tag := b[off]
+	if version >= jsonEncodingVersion {
+		return decodeJSONNodeV2(b, off, depth, version)
+	}
 	off++
 	switch tag {
 	case jsonTagNull, jsonTagFalse, jsonTagTrue:
@@ -316,14 +399,71 @@ func decodeJSONNode(b []byte, off, depth int) (*jsonNode, int, error) {
 		}
 		return &jsonNode{tag: tag, s: string(b[off : off+n]), depth: depth}, off + n, nil
 	case jsonTagArray:
-		return decodeJSONArray(b, off, depth)
+		return decodeJSONArray(b, off, depth, version)
 	case jsonTagObject:
-		return decodeJSONObject(b, off, depth)
+		return decodeJSONObject(b, off, depth, version)
 	}
 	return nil, off, fmt.Errorf("unsupported JSON node tag %d", tag)
 }
 
-func decodeJSONArray(b []byte, off, depth int) (*jsonNode, int, error) {
+// decodeJSONNodeV2 handles 32B scalar cells and len/cap string cells.
+func decodeJSONNodeV2(b []byte, off, depth int, version byte) (*jsonNode, int, error) {
+	tag := b[off]
+	switch tag {
+	case jsonTagNull, jsonTagFalse, jsonTagTrue:
+		if off+jsonScalarCellSize > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON scalar cell")
+		}
+		return &jsonNode{tag: tag, depth: depth}, off + jsonScalarCellSize, nil
+	case jsonTagInt:
+		if off+jsonScalarCellSize > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON int cell")
+		}
+		return &jsonNode{tag: tag, i: int64(binary.LittleEndian.Uint64(b[off+1:])), depth: depth}, off + jsonScalarCellSize, nil
+	case jsonTagDouble:
+		if off+jsonScalarCellSize > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON double cell")
+		}
+		return &jsonNode{tag: tag, f: math.Float64frombits(binary.LittleEndian.Uint64(b[off+1:])), depth: depth}, off + jsonScalarCellSize, nil
+	case jsonTagNumeric:
+		if off+jsonScalarCellSize > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON numeric cell")
+		}
+		return &jsonNode{tag: tag, i: int64(binary.LittleEndian.Uint64(b[off+1:])), f: float64(b[off+9]), depth: depth}, off + jsonScalarCellSize, nil
+	case jsonTagUUID, jsonTagBytes:
+		if off+jsonScalarCellSize > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON cell")
+		}
+		return &jsonNode{tag: tag, s: string(b[off+1 : off+1+len(b[off+1:off+jsonScalarCellSize])]), depth: depth}, off + jsonScalarCellSize, nil
+	case jsonTagDate:
+		if off+jsonScalarCellSize > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON date cell")
+		}
+		return &jsonNode{tag: tag, i: int64(int32(binary.LittleEndian.Uint32(b[off+1:]))), depth: depth}, off + jsonScalarCellSize, nil
+	case jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
+		if off+jsonScalarCellSize > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON timestamp cell")
+		}
+		return &jsonNode{tag: tag, i: int64(binary.LittleEndian.Uint64(b[off+1:])), depth: depth}, off + jsonScalarCellSize, nil
+	case jsonTagString:
+		if off+9 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON string cell")
+		}
+		n := int(binary.LittleEndian.Uint32(b[off+1:]))
+		capBytes := int(binary.LittleEndian.Uint32(b[off+5:]))
+		if n < 0 || capBytes < n || off+9+capBytes > len(b) {
+			return nil, off, fmt.Errorf("invalid JSON string cell")
+		}
+		return &jsonNode{tag: tag, s: string(b[off+9 : off+9+n]), depth: depth}, off + 9 + capBytes, nil
+	case jsonTagArray:
+		return decodeJSONArray(b, off+1, depth, version)
+	case jsonTagObject:
+		return decodeJSONObject(b, off+1, depth, version)
+	}
+	return nil, off, fmt.Errorf("unsupported JSON node tag %d", tag)
+}
+
+func decodeJSONArray(b []byte, off, depth int, version byte) (*jsonNode, int, error) {
 	if off+4 > len(b) {
 		return nil, off, fmt.Errorf("truncated JSON array count")
 	}
@@ -338,7 +478,7 @@ func decodeJSONArray(b []byte, off, depth int) (*jsonNode, int, error) {
 	for i := 0; i < count; i++ {
 		itemOff := table + 4*i
 		rel := int(binary.LittleEndian.Uint32(b[itemOff:]))
-		child, childEnd, err := decodeJSONNode(b, rel, depth+1)
+		child, childEnd, err := decodeJSONNode(b, rel, depth+1, version)
 		if err != nil {
 			return nil, off, fmt.Errorf("JSON array element %d: %v", i+1, err)
 		}
@@ -350,7 +490,7 @@ func decodeJSONArray(b []byte, off, depth int) (*jsonNode, int, error) {
 	return node, off, nil
 }
 
-func decodeJSONObject(b []byte, off, depth int) (*jsonNode, int, error) {
+func decodeJSONObject(b []byte, off, depth int, version byte) (*jsonNode, int, error) {
 	if off+4 > len(b) {
 		return nil, off, fmt.Errorf("truncated JSON object count")
 	}
@@ -374,7 +514,7 @@ func decodeJSONObject(b []byte, off, depth int) (*jsonNode, int, error) {
 			return nil, off, fmt.Errorf("truncated JSON object key")
 		}
 		key := string(b[keyStart : keyStart+keyLen])
-		child, childEnd, err := decodeJSONNode(b, keyStart+keyLen, depth+1)
+		child, childEnd, err := decodeJSONNode(b, keyStart+keyLen, depth+1, version)
 		if err != nil {
 			return nil, off, fmt.Errorf("JSON field %q: %v", key, err)
 		}
@@ -393,4 +533,184 @@ func decodeJSONObject(b []byte, off, depth int) (*jsonNode, int, error) {
 		ordered[ord] = fields[i]
 	}
 	return &jsonNode{tag: jsonTagObject, depth: depth, obj: ordered}, off, nil
+}
+
+// ---- v2 in-place patch support -------------------------------------------
+
+// jsonPatchUpdate replaces one top-level object field.
+type jsonPatchUpdate struct {
+	field string
+	value *jsonNode
+}
+
+// jsonPatchSpan is one byte range to overwrite in the document payload.
+type jsonPatchSpan struct {
+	start int
+	end   int
+}
+
+func jsonScalarTag(tag byte) bool {
+	switch tag {
+	case jsonTagNull, jsonTagFalse, jsonTagTrue, jsonTagInt, jsonTagDouble,
+		jsonTagNumeric, jsonTagUUID, jsonTagDate, jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
+		return true
+	}
+	return false
+}
+
+// v2NodeEnd returns the byte offset just past the node starting at off.
+func v2NodeEnd(payload []byte, off int) (int, error) {
+	if off < 0 || off >= len(payload) {
+		return 0, fmt.Errorf("invalid JSON node offset")
+	}
+	tag := payload[off]
+	switch {
+	case jsonScalarTag(tag):
+		if off+jsonScalarCellSize > len(payload) {
+			return 0, fmt.Errorf("truncated JSON scalar cell")
+		}
+		return off + jsonScalarCellSize, nil
+	case tag == jsonTagString || tag == jsonTagBytes:
+		if off+9 > len(payload) {
+			return 0, fmt.Errorf("truncated JSON string cell")
+		}
+		capBytes := int(binary.LittleEndian.Uint32(payload[off+5:]))
+		if off+9+capBytes > len(payload) {
+			return 0, fmt.Errorf("invalid JSON string cell")
+		}
+		return off + 9 + capBytes, nil
+	case tag == jsonTagArray:
+		return v2ContainerEnd(payload, off, false)
+	case tag == jsonTagObject:
+		return v2ContainerEnd(payload, off, true)
+	}
+	return 0, fmt.Errorf("unsupported JSON node tag %d", tag)
+}
+
+func v2ContainerEnd(payload []byte, off int, object bool) (int, error) {
+	p := off + 1
+	if p+4 > len(payload) {
+		return 0, fmt.Errorf("truncated JSON container")
+	}
+	count := int(binary.LittleEndian.Uint32(payload[p:]))
+	p += 4
+	if count < 0 || count > maxJSONFields {
+		return 0, fmt.Errorf("invalid JSON container count")
+	}
+	if object {
+		p += 2 * count
+	}
+	if p+4*count > len(payload) {
+		return 0, fmt.Errorf("invalid JSON container tables")
+	}
+	table := p
+	p += 4 * count
+	end := p
+	for i := 0; i < count; i++ {
+		rel := int(binary.LittleEndian.Uint32(payload[table+4*i:]))
+		var childStart int
+		if object {
+			if rel+2 > len(payload) {
+				return 0, fmt.Errorf("invalid JSON field offset")
+			}
+			keyLen := int(binary.LittleEndian.Uint16(payload[rel:]))
+			childStart = rel + 2 + keyLen
+		} else {
+			childStart = rel
+		}
+		childEnd, err := v2NodeEnd(payload, childStart)
+		if err != nil {
+			return 0, err
+		}
+		if childEnd > end {
+			end = childEnd
+		}
+	}
+	return end, nil
+}
+
+// v2ObjectFieldOffset finds a top-level field value offset by key.
+func v2ObjectFieldOffset(payload []byte, off int, key string) (int, bool, error) {
+	if off >= len(payload) || payload[off] != jsonTagObject {
+		return 0, false, nil
+	}
+	p := off + 1
+	if p+4 > len(payload) {
+		return 0, false, fmt.Errorf("truncated JSON object")
+	}
+	count := int(binary.LittleEndian.Uint32(payload[p:]))
+	p += 4
+	if count < 0 || count > maxJSONFields || p+2*count+4*count > len(payload) {
+		return 0, false, fmt.Errorf("invalid JSON object tables")
+	}
+	table := p + 2*count
+	for i := 0; i < count; i++ {
+		rel := int(binary.LittleEndian.Uint32(payload[table+4*i:]))
+		if rel+2 > len(payload) {
+			return 0, false, fmt.Errorf("invalid JSON field offset")
+		}
+		klen := int(binary.LittleEndian.Uint16(payload[rel:]))
+		if rel+2+klen > len(payload) {
+			return 0, false, fmt.Errorf("truncated JSON key")
+		}
+		if string(payload[rel+2:rel+2+klen]) == key {
+			return rel + 2 + klen, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// jsonBuildPatchSpans validates that every update fits its existing slot and
+// returns the payload copy plus the overwritten ranges. Strings may shrink or
+// grow up to their reserved capacity; scalars require an existing 32B cell.
+func jsonBuildPatchSpans(payload []byte, updates []jsonPatchUpdate) ([]byte, []jsonPatchSpan, error) {
+	if len(payload) < 2 || payload[0] != jsonEncodingVersion {
+		return nil, nil, fmt.Errorf("document is not encoding v2")
+	}
+	out := append([]byte(nil), payload...)
+	var spans []jsonPatchSpan
+	for _, up := range updates {
+		start, ok, err := v2ObjectFieldOffset(out, 1, up.field)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !ok {
+			return nil, nil, fmt.Errorf("field %q not found", up.field)
+		}
+		end, err := v2NodeEnd(out, start)
+		if err != nil {
+			return nil, nil, err
+		}
+		oldSpan := end - start
+		oldTag := out[start]
+		switch {
+		case jsonScalarTag(up.value.tag):
+			if oldSpan != jsonScalarCellSize {
+				return nil, nil, fmt.Errorf("field %q is not a scalar cell", up.field)
+			}
+			cell, err := encodeJSONScalarCell(up.value)
+			if err != nil {
+				return nil, nil, err
+			}
+			copy(out[start:end], cell)
+		case up.value.tag == jsonTagString || up.value.tag == jsonTagBytes:
+			if oldTag != jsonTagString && oldTag != jsonTagBytes {
+				return nil, nil, fmt.Errorf("field %q is not a string cell", up.field)
+			}
+			capBytes := int(binary.LittleEndian.Uint32(out[start+5:]))
+			if len(up.value.s) > capBytes {
+				return nil, nil, fmt.Errorf("string does not fit reserved capacity")
+			}
+			replacement := make([]byte, oldSpan)
+			replacement[0] = up.value.tag
+			binary.LittleEndian.PutUint32(replacement[1:], uint32(len(up.value.s)))
+			binary.LittleEndian.PutUint32(replacement[5:], uint32(capBytes))
+			copy(replacement[9:], up.value.s)
+			copy(out[start:end], replacement)
+		default:
+			return nil, nil, fmt.Errorf("field %q is not patchable", up.field)
+		}
+		spans = append(spans, jsonPatchSpan{start: start, end: end})
+	}
+	return out, spans, nil
 }
