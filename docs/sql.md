@@ -80,7 +80,7 @@ SELECT __id, __version FROM c;
 | `@@error_log` | 读写 | 错误日志开关 |
 | `@@point_precision` | 读写 | POINT 显示精度 |
 | `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
-| `@@length_overflow` | 读写 | 超长值处理：`error`（缺省，报错）或 `truncate`（按声明长度截断） |
+| `@@length_strict` | 读写 | 长度检查开关：`on`（缺省，超长报 `value too long`）或 `off`（静默按声明长度截断） |
 | `@@password_salt` | 只读 | 16 位密码盐；Web/database/sql 返回 16 个星号，CLI 返回明文 |
 
 ### 新函数

@@ -17,7 +17,7 @@ NEMO 表的声明长度上限（已强制）：`CHAR(N)` N ≤ 512、`VARCHAR(N)
 
 ## 类型
 
-类型名大小写不敏感。插入/更新时按声明长度校验：`CHAR`/`VARCHAR(N)` 按 UTF-8 码点，`BYTEA(N)` 按字节。默认超长报 `value too long`；`SET @@length_overflow = truncate` 改为按声明长度截断（变量是进程内数据库设置，与 `@@point_precision` 一样，重新打开数据库回到 `error`；见 [SQL 参考](sql.md#系统变量)）。
+类型名大小写不敏感。插入/更新时按声明长度校验：`CHAR`/`VARCHAR(N)` 按 UTF-8 码点，`BYTEA(N)` 按字节。默认超长报 `value too long`；`SET @@length_strict = off` 改为静默按声明长度截断（开关是进程内数据库设置，与 `@@point_precision` 一样，重新打开数据库回到 `on`；见 [SQL 参考](sql.md#系统变量)）。
 
 | TypeID | SQL 名称 | 别名 | 说明 |
 | ---: | --- | --- | --- |

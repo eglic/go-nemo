@@ -41,11 +41,11 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 		return IntValue(int64(d.pointPrecision.Load())), true
 	case "@@decimal_precision":
 		return IntValue(int64(d.decimalPrecision.Load())), true
-	case "@@length_overflow":
-		if d.lengthTruncate.Load() {
-			return StringValue("truncate"), true
+	case "@@length_strict":
+		if d.lengthStrict.Load() {
+			return StringValue("on"), true
 		}
-		return StringValue("error"), true
+		return StringValue("off"), true
 	case "@@engine_version":
 		return StringValue(engineVersionString), true
 	case "@@database_name":
@@ -85,7 +85,7 @@ type SystemVariable struct {
 // SystemVariables returns the current database-level variables. The order is
 // stable so web pages and tooling can render it directly.
 func (d *DB) SystemVariables() []SystemVariable {
-	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_overflow", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
+	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_strict", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
 	out := make([]SystemVariable, 0, len(names))
 	for _, name := range names {
 		v, ok := d.systemVariable("@@" + name)
@@ -94,7 +94,7 @@ func (d *DB) SystemVariables() []SystemVariable {
 		}
 		out = append(out, SystemVariable{
 			Name: "@@" + name, Value: v.String(),
-			Writable: name == "error_log" || name == "point_precision" || name == "decimal_precision" || name == "length_overflow",
+			Writable: name == "error_log" || name == "point_precision" || name == "decimal_precision" || name == "length_strict",
 		})
 	}
 	return out

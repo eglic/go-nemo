@@ -137,9 +137,9 @@ type DB struct {
 	errorLogOn       atomic.Bool
 	pointPrecision   atomic.Int32
 	decimalPrecision atomic.Int32
-	// lengthTruncate switches length-overflow handling from error (default)
-	// to truncation for CHAR/VARCHAR/BYTEA columns.
-	lengthTruncate atomic.Bool
+	// lengthStrict is the @@length_strict switch: on (default) raises
+	// value-too-long, off silently truncates CHAR/VARCHAR/BYTEA values.
+	lengthStrict atomic.Bool
 	// json engine is opened lazily; jsonMu guards the lazy open.
 	jsonMu  sync.Mutex
 	jsonEng *jsonEngine
@@ -268,6 +268,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	d.errorLogOn.Store(pf.header.Flags&headerFlagErrorLogDisabled == 0)
 	d.pointPrecision.Store(6)
 	d.decimalPrecision.Store(8)
+	d.lengthStrict.Store(true)
 	cleanup := func(err error) (*DB, error) {
 		d.closeExternal()
 		if d.errLog != nil {

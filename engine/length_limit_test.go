@@ -37,8 +37,8 @@ func TestDDLLengthLimits(t *testing.T) {
 	}
 }
 
-// TestLengthOverflowModes checks the default error and the
-// @@length_overflow=truncate switch for INSERT and UPDATE.
+// TestLengthOverflowModes checks the default (strict) error and the
+// @@length_strict=off truncation switch for INSERT and UPDATE.
 func TestLengthOverflowModes(t *testing.T) {
 	db, err := Open(t.TempDir())
 	if err != nil {
@@ -60,7 +60,7 @@ func TestLengthOverflowModes(t *testing.T) {
 	}
 
 	// 切到截断：字符按码点、字节按字节截断
-	if _, err := db.Exec(ctx, "SET @@length_overflow = truncate", nil); err != nil {
+	if _, err := db.Exec(ctx, "SET @@length_strict = off", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := insert(2, "abcdef", []byte{1, 2, 3, 4, 5, 6}); err != nil {
@@ -90,28 +90,28 @@ func TestLengthOverflowModes(t *testing.T) {
 	}
 
 	// 切回报错
-	if _, err := db.Exec(ctx, "SET @@length_overflow = error", nil); err != nil {
+	if _, err := db.Exec(ctx, "SET @@length_strict = on", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := insert(4, "abcdef", nil); err == nil || !strings.Contains(err.Error(), "value too long") {
 		t.Fatalf("back to error: err = %v", err)
 	}
-	if _, err := db.Exec(ctx, "SET @@length_overflow = maybe", nil); err == nil {
-		t.Fatal("invalid @@length_overflow value accepted")
+	if _, err := db.Exec(ctx, "SET @@length_strict = maybe", nil); err == nil {
+		t.Fatal("invalid @@length_strict value accepted")
 	}
 
 	// 变量可见且可写
 	found := false
 	for _, v := range db.SystemVariables() {
-		if v.Name == "@@length_overflow" {
+		if v.Name == "@@length_strict" {
 			found = true
-			if v.Value != "error" || !v.Writable {
-				t.Fatalf("@@length_overflow = %+v, want error/writable", v)
+			if v.Value != "on" || !v.Writable {
+				t.Fatalf("@@length_strict = %+v, want on/writable", v)
 			}
 		}
 	}
 	if !found {
-		t.Fatal("@@length_overflow missing from SystemVariables")
+		t.Fatal("@@length_strict missing from SystemVariables")
 	}
 }
 

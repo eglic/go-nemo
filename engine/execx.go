@@ -325,12 +325,12 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 			}
 			d.decimalPrecision.Store(int32(n))
 			return Result{}, nil
-		case "length_overflow":
-			truncate, err := parseLengthOverflow(s.Value)
+		case "length_strict":
+			strict, err := parseLengthStrict(s.Value)
 			if err != nil {
 				return Result{}, err
 			}
-			d.lengthTruncate.Store(truncate)
+			d.lengthStrict.Store(strict)
 			return Result{}, nil
 		default:
 			return Result{}, fmt.Errorf("system variable @@%s is not writable", s.Name)
@@ -517,15 +517,15 @@ func tableColumnError(c Column) error {
 	return nil
 }
 
-// parseLengthOverflow parses @@length_overflow: error (default) or truncate.
-func parseLengthOverflow(v string) (bool, error) {
+// parseLengthStrict parses @@length_strict: on (raise) or off (truncate).
+func parseLengthStrict(v string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "error", "off", "0", "false":
-		return false, nil
-	case "truncate", "on", "1", "true":
+	case "on", "true", "1", "yes":
 		return true, nil
+	case "off", "false", "0", "no":
+		return false, nil
 	}
-	return false, fmt.Errorf("@@length_overflow expects error|truncate, got %q", v)
+	return false, fmt.Errorf("@@length_strict expects on|off, got %q", v)
 }
 
 func tableColumnTypeError(t Type) error {
@@ -1607,10 +1607,10 @@ func checkRowContainers(table string, cols []Column, row Row) error {
 }
 
 // checkLengths enforces declared CHAR/VARCHAR (UTF-8 codepoint) and BYTEA
-// (byte) lengths. The default is a constraint error; @@length_overflow=truncate
-// instead cuts the value down to the declared length.
+// (byte) lengths. @@length_strict=on (default) raises value-too-long;
+// @@length_strict=off silently truncates to the declared length.
 func (d *DB) checkLengths(table string, cols []Column, row Row) error {
-	truncate := d.lengthTruncate.Load()
+	truncate := !d.lengthStrict.Load()
 	for i, c := range cols {
 		if c.Length <= 0 || i >= len(row) || row[i].IsNull() {
 			continue
