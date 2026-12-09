@@ -43,7 +43,7 @@ flowchart LR
 | `engine/index.go`、`btree.go` | 索引探测与磁盘 B+ 树 |
 | `engine/wal.go` | WAL 段、记录、analysis/redo/undo、checkpoint |
 | `engine/engine.go` | 打开/关闭、刷页、checkpoint、恢复入口 |
-| `engine/format_state.go` | state v8：注释、长度、ARRAY 元素类型、复合约束、ENUM、JSON 原型 |
+| `engine/engine_nemo_state.go` | state v8：注释、长度、ARRAY 元素类型、复合约束、ENUM、JSON 原型 |
 | `driver` | `database/sql` 适配、DSN、进程内句柄 registry |
 | `internal/cli`、`internal/web` | 命令行与本地 Web 控制台 |
 

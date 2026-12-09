@@ -1,0 +1,338 @@
+# 存储编码规范（字节级）
+
+状态：页/WAL/NEMO 部分为**已实现**；JSON 部分为**设计规范（未实现）**。所有多字节整数小端；校验和默认 CRC32C（Castagnoli），WAL 记录用 CRC32-IEEE（与既有实现一致，见各节）。
+
+## 0. 命名约定
+
+- 每个引擎的编解码文件用 `engine_<引擎>_<职责>.go`，避免和通用的 `json_encoding` 之类名字混淆：
+  - NEMO：`engine_nemo_value.go`（值编解码）、`engine_nemo_record.go`（记录/表页）、`engine_nemo_state.go`（state/catalog 负载）
+  - JSON（规划）：`engine_json_encoding.go`（文档节点编解码）、`engine_json_doc.go`（chunk/DocRef）、`engine_json_catalog.go`（集合目录）
+  - KV（规划）：`engine_kv_*.go`
+- 共享基础设施保持通用名：`format.go`（页容器）、`wal.go`、`btree.go`、`free_pages.go`。
+
+## 1. 文件布局
+
+```text
+<db>/
+  data.nm           NEMO 表引擎页文件（页 0 是 DatabaseHeader）
+  json.nm           JSON 引擎页文件（规划）
+  master.nm         checkpoint 主记录（32B，见 3.5）
+  lock              pid 锁文件
+  wal/
+    N00000001.wal   NEMO WAL 段（前缀 N）
+    J00000001.wal   JSON WAL 段（规划，前缀 J）
+    K00000001.wal   KV WAL 段（规划，前缀 K）
+  *.db              外部只读 SQLite（自动挂载为同名 schema）
+```
+
+段文件名 = `<前缀><8 位十进制序号>.wal`；恢复扫描只读取本引擎前缀。
+
+## 2. 页容器
+
+页大小固定 8192 字节。页 0 是 128B `DatabaseHeader`，其余页以 36B `PageHeader` 开头。
+
+### 2.1 PageHeader（36B）
+
+| 偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 0 | u64 | PageID |
+| 8 | u8 | PageType |
+| 9 | u8 | Flags |
+| 10 | u16 | HeaderVersion |
+| 12 | u64 | LSN |
+| 20 | u64 | Generation |
+| 28 | u32 | PayloadSize |
+| 32 | u32 | Checksum |
+
+Checksum = CRC32C(整页)，计算前 Checksum 字段置 0。
+
+### 2.2 PageType
+
+| 值 | 含义 |
+| --: | :-- |
+| 0 | Invalid |
+| 1 | Metadata（状态/链表页） |
+| 2 | Table（NEMO slotted 表页） |
+| 3 | Index（B+ 树页） |
+| 4 | FreeSpace（NFR1 空闲页 bitmap） |
+| 5 | Overflow（保留，未使用） |
+| 6 | Internal（保留，未使用） |
+| 7 | DocChunk（JSON 文档块，规划） |
+
+### 2.3 DatabaseHeader（页 0，128B）
+
+| 偏移 | 大小 | 字段 | 值/说明 |
+| --: | --: | :-- | :-- |
+| 0 | 8 | Magic | `NEMODB\0\0` |
+| 8 | u32 | FormatVersion | 2 |
+| 12 | u32 | PageSize | 8192 |
+| 16 | 16 | DatabaseID | 随机 |
+| 32 | u64 | CreationTimestamp | Unix 秒 |
+| 40 | u64 | CatalogRootPage | |
+| 48 | u64 | FreePageRoot | NFR1 链首 |
+| 56 | u64 | NextPageID | |
+| 64 | u64 | Flags | bit0 = 禁用错误日志 |
+| 72 | u32 | Checksum | |
+| 76 | u64 | CheckpointLSN | |
+| 84 | u64 | MetadataRootPage | state 链首 |
+| 92 | u64 | CommitTS | MVCC 提交水位 |
+| 100 | u64 | PublishTS | |
+| 108 | u64 | VersionLogRoot | |
+| 116 | u64 | ContentVersion | 每次提交 +1 |
+
+## 3. WAL
+
+### 3.1 段头（24B）
+
+| 偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 0 | u32 | Magic `0x4b4c5741` |
+| 4 | u32 | Version 1 |
+| 8 | u64 | SegmentID |
+| 16 | u64 | 起始 LSN |
+
+段最大 256MB，超过后轮转新段；checkpoint 时删除可回收的旧段，当前段不截断。
+
+### 3.2 记录头（41B）
+
+| 偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 0 | u64 | LSN |
+| 8 | u64 | TxnID |
+| 16 | u64 | PrevLSN |
+| 24 | u64 | UndoNextLSN |
+| 32 | u8 | Type |
+| 33 | u32 | PayloadLen |
+| 37 | u32 | Checksum（CRC32-IEEE，覆盖 0..36 与 payload） |
+| 41 | n | Payload |
+
+类型码：1 txn begin、2 commit、3 abort、4 end、13 page image、20 checkpoint begin、21 checkpoint end、30 CLR。
+
+### 3.3 页图记录（Type=13）
+
+```text
+u64 PageID | u32 BeforeLen | Before[BeforeLen] | After[8192]
+```
+
+Before 为空表示新页。恢复时重放 After；abort/未提交的组按 Before 还原（本实现用页图 + 提交记录保证原子性）。
+
+### 3.4 checkpoint end 负载（Type=21）
+
+```text
+u64 magic 0x31504b434f4d454e | u32 version 1 | u64 MaxTxnID
+u32 txnCount | u32 dirtyCount
+txnCount   × { u64 ID | u64 FirstLSN | u64 LastLSN }
+dirtyCount × { u64 PageID | u64 RecLSN }
+```
+
+### 3.5 master.nm（32B）
+
+```text
+8B "NEMOMCP1" | u32 version 1 | u64 CheckpointLSN | u64 Timestamp(unixnano) | u32 checksum
+```
+
+## 4. 空闲页 bitmap（NFR1）
+
+链式页，PageType=4。每页负载：
+
+| 偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 0 | 4 | Magic `NFR1` |
+| 4 | u32 | chunk 字节数 |
+| 8 | u64 | next 页（`^0` 结束） |
+| 16 | u64 | total 页数 |
+| 24 | u64 | bit offset |
+| 32 | n | bitmap 字节（bit=1 表示空闲） |
+
+单页可跟踪 `(8192-36-32)*8 = 64,992` 个页。
+
+## 5. B+ 树页（NBTR）
+
+PageType=3，HeaderVersion=1。负载：
+
+| 偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 0 | 4 | Magic `NBTR` |
+| 4 | u8 | kind：1 leaf / 2 internal |
+| 5 | u8 | flags：bit0 = root |
+| 6 | u16 | key count |
+| 8 | u64 | leaf next（internal 不用） |
+| 16 | u64 | leaf prev（internal 不用） |
+| 24 | n | entries |
+
+entry：
+
+```text
+leaf:     u16 keyLen | key bytes | u16 rowIDCount | rowIDCount × u64
+internal: u16 keyLen | key bytes | u64 child
+```
+
+约束：key ≤ 4096B，leaf 每键 ≤1024 个 u64。internal 键是该子树最小键；查找取 key ≤ 目标的最右项。
+
+## 6. NEMO 表引擎编码
+
+### 6.1 表页（PageType=2，slotted page）
+
+页头 36B 之后是 32B 表页头（偏移为**页内绝对偏移**）：
+
+| 偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 36 | u64 | next page |
+| 44 | u64 | prev page |
+| 52 | u32 | slotCount |
+| 56 | u32 | lower（槽区末尾） |
+| 60 | u32 | upper（记录区起点） |
+| 64 | u32 | live slot 数 |
+
+槽区从 68 开始，每槽 12B：
+
+| 相对槽偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 0 | u32 | 记录位置（实际字节位置 = 值 − 4，历史坐标平移） |
+| 4 | u32 | 记录长度 |
+| 8 | u16 | flags：bit0 live、bit1 deleted |
+| 10 | u16 | 保留 |
+
+初始化：`lower=72`、`upper=8196`（`pageSize + 4`）；记录从 `upper` 向下生长。空闲 = `upper-lower`；插入需要 `len(record)+12 ≤ 空闲`（复用 dead 槽时不加 12）。`compact()` 把存活记录压到页尾并回收尾部 dead 槽。
+
+### 6.2 记录（40B 头 + 负载）
+
+| 偏移 | 大小 | 字段 |
+| --: | --: | :-- |
+| 0 | u32 | 整条记录长度（含头） |
+| 4 | u16 | flags |
+| 6 | u16 | 保留 |
+| 8 | u64 | 逻辑 RowID |
+| 16 | 24 | 保留 |
+
+flags：bit1 hasNulls、bit2 hasVarlen、bit3 varOffsetsIncludeNulls（bit0 空闲）。
+
+负载顺序（与建表列序一致）：
+
+```text
+[hasNulls] null bitmap: ceil(ncols/8) 字节，bit i = 第 i 列为 NULL
+定长区：按列序连续存放 FixedSize>0 的列
+[hasVarlen] 变长偏移数组：每个变长列 u32（相对变长数据起点的累计偏移；includeNulls 时含 NULL 列）
+变长数据：各变长列顺序拼接
+```
+
+FixedSize：BOOLEAN 1、SMALLINT 2、INTEGER/REAL/DATE 4、BIGINT/DOUBLE/TIME/TIMESTAMP/TIMESTAMPTZ 8、INTERVAL 16、UUID 16；其余 0（变长）。单条记录必须放得进一个空表页：上限 `freeSpace(空页) - slotSize = 8112` 字节，超过在分配页之前报 `row too large`。
+
+### 6.3 值编码（state 默认值、默认表达式等使用；记录内按列布局，不打标签）
+
+NULL 由外层包装/位图表示；`serializeValue` 不写 NULL。
+
+| 类型 | 字节布局 |
+| :-- | :-- |
+| BOOLEAN | u8 0/1 |
+| SMALLINT | i16 |
+| INTEGER | i32 |
+| BIGINT | i64 |
+| REAL | f32 |
+| DOUBLE | f64 |
+| NUMERIC | i64 系数 + u8 scale |
+| CHAR/VARCHAR/TEXT | UTF-8 原始字节（长度由列/外层提供） |
+| BYTEA | 原始字节 |
+| DATE | i32（epoch 天数） |
+| TIME | i64（当日微秒） |
+| TIMESTAMP / TIMESTAMPTZ | i64（epoch 微秒） |
+| INTERVAL | i64 months + i64 days + i64 micros |
+| UUID | 16 字节 |
+| JSON | 递归 JSON 节点编码（`writeJSONNode`） |
+| JSONB | 文本字节（内部 JSON 表用） |
+| ARRAY | u32 count + u16 `0xffff` + u16 elemType + count×(u16 kind + u32 len + payload) |
+| DICT | u32 count + count×(u32 keyLen + key + u16 kind + u32 len + payload)，key 排序 |
+| ENUM | u32 id + u32 labelLen + label |
+| BIT/VARBIT/INET/CIDR/MACADDR/RANGE | 文本字节 |
+| POINT | u8 dim + dim×f64（x,y,z） |
+
+### 6.4 state 负载（NST1）
+
+Magic `NEMOSTA1`（8B），随后：
+
+| 段 | 布局 |
+| :-- | :-- |
+| version | u32 = **8** |
+| 序列/伪序列 | u32 count；每项：str name、i64 current、i64 start、i64 increment、i64 min、i64 max、u8 cycle、u8 called。schema 与 table→schema 映射用保留名 `__nemo_schema__`、`__nemo_table_schema__` 编码 |
+| 视图 | u32 count；每项：str name、str sql |
+| 表 | u32 count；每表：str 裸表名、u64 autoColIdx、str autoSeqName、u32 列数 |
+| 列 | str name、u32 type、u8 nullable、str 表名（历史重复字段）、u8 autoIncrement、str seqName、u8 primaryKey、u8 unique、u8 hasDefault（+ 带标签值：u16 kind + u8 isNull；非空再 u32 len + 值字节）、u32 length、u32 **elemType**（v8 新增）、str comment、str enumName、str caseMode |
+| 表尾 | u64 rootPage、u32 0（历史行数）、str table comment、u32 uniqueGroups（每组 u32 列数 + 列名）、u32 primaryKey（列名）、str JSON 原型（JSON 文本或空串） |
+| 索引 | u32 count；每项：str name、str 裸表名、str column、u8 unique、u64 root |
+| 约束 | u32 表数；每表：str table、u32 列数；每列：str column、str check、str refTable、str refColumn |
+| 枚举 | u32 count；每项：str name、u32 值数、值 str 列表 |
+| 密码盐 | str passwordSalt |
+
+`str` = u32 长度 + 原始字节。
+
+### 6.5 catalog 镜像（NCT1）
+
+Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/column/index/constraint id），schema 列表（u32 id + str name），表列表（u64 id、u32 schemaID、str 裸名、u32 version=0、u64 root、u32 列数；每列 u32 colID、str name、u32 type、u32 序号、u8 nullable、u8 optLength=0、u8 optPrecision=0、u8 optScale=0、u8 hasDefault=0），索引列表（u64 id、u32 1、u64 tableID、str name、u32 1、u32 colID、u64 root=0、u32 height=0、u8 unique、u8 primary=0、u32 indexType=0）。
+
+注意：NCT1 镜像**不携带**列长度/元素类型/默认值（这些在 NST1 里），只用于目录读取兼容。
+
+## 7. JSON 引擎编码（设计规范，未实现）
+
+### 7.1 文档节点 tag
+
+| tag | 类型 | 负载 |
+| --: | :-- | :-- |
+| 0 | null | 无 |
+| 1 | false | 无 |
+| 2 | true | 无 |
+| 3 | int64 | 8B 小端 |
+| 4 | double | 8B IEEE754 |
+| 5 | numeric | 适用时 i64 系数 + u8 scale |
+| 6 | string | u32 len + bytes |
+| 7 | bytes | u32 len + bytes |
+| 8 | uuid | 16B |
+| 9 | date | i32 |
+| 10 | time | i64 micros |
+| 11 | timestamp | i64 micros |
+| 12 | timestampTZ | i64 micros |
+| 20 | array | u32 count + offTable[count](u32) + values |
+| 21 | object | u32 count + ordTable[count](u16) + offTable[count](u32) + 排序后的 key/value |
+
+### 7.2 对象与数组
+
+- 对象键按字节序排序存储，`offTable[i]` 是第 i 个（排序后）字段相对负载起点的偏移；`ordTable[i]` 是该字段的原始插入序号，输出时按 `ord` 还原顺序（不存原文也能保序）。
+- 重复键在写入时拒绝（`duplicate JSON key`）；字段数 ≤ 65535。
+- 数组元素不得是数组（不支持嵌套数组），元素上限另行约定。
+- **标量槽 32B**：null/bool/int64/double/numeric/date/time/timestamp/uuid 等标量固定占 32B 槽（1B tag + 载荷 + 0 填充），编码 ≤31B 的小字符串也放槽内。
+- **STRING 余量**：变长字符串分配 `ceil(len×1.1)`（至少 +8B）容量，记录容量，用于原地更新。
+- 原地 patch：新值编码 ≤ 旧容量且不跨 chunk 时，只改该 chunk 字节区间；否则整文档重写。
+- 单文档上限 16MB；chunk 数上限 2048。
+
+### 7.3 chunk 页（PageType=7，规划）
+
+```text
+PageHeader(36B)
+u64 docID | u32 chunkOffset | u32 usedLen | u64 nextPage
+payload: 8132B 可用（8192-36-8-4-4-8）
+```
+
+链尾 next = `^0`。每页 CRC 由 PageHeader.Checksum 校验；文档级 CRC 与总长写在首 chunk 头（或 DocRef）。
+
+### 7.4 DocRef（B+ 树 id → 文档）
+
+B+ 树 leaf 的 u64 列表承载 3 个 u64：
+
+```text
+[ chunkRootPage, version, (totalLen << 32) | crc32 ]
+```
+
+`version` 单调递增，用于 `UPDATE ... WHERE id=? AND version=?` 的乐观并发。
+
+### 7.5 路径索引键（建议）
+
+键为可排序字节串：`1B 类型标签 | 规范化值字节 | u64 docID 大端`；整数按 `uint64(x) ^ 1<<63` 变换、浮点按 IEEE 可排序变换，保证 B+ 树字节序与数值序一致。数组路径（`$.a[*]`）为同一文档写多条；缺失路径不写条目。
+
+### 7.6 与 NEMO 的边界
+
+页容器、页缓存、WAL 页图、空闲页 bitmap、B+ 树页格式共享；文档记录、chunk 链、DocRef、catalog、路径索引维护、无 MVCC 的事务模型全部独立。详见 [JSON 引擎设计](json-engine.md) §3.5。
+
+## 8. 版本与兼容
+
+- state 负载当前 **v8**（列增加 `ElemType`）；NEMO 读取端要求版本精确匹配，旧库按重建处理。
+- JSON 引擎格式尚未冻结（未实现）。
+- 项目 0.x：不承诺磁盘格式兼容；升级以 `dump --ddl` + 重灌为路径。

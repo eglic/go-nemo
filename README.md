@@ -298,6 +298,7 @@ inventory.db   -> inventory schema
 | 文档 | 内容 |
 | --- | --- |
 | [架构](docs/architecture.md) | 分层、存储、事务与 WAL |
+| [编码规范](docs/encoding.md) | 页/记录/值/WAL/B+ 树的字节级布局 |
 | [SQL 参考](docs/sql.md) | 语句、表达式与限制 |
 | [类型参考](docs/types.md) | 类型面、长度上限与引擎归属 |
 | [CLI](docs/tools.md) | 命令、Shell、导入导出 |

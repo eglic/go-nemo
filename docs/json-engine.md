@@ -1,6 +1,6 @@
 # JSON 存储引擎设计草案
 
-状态：**草案，未实现**。目标读者是后续实现者与评审者。术语：NEMO 表引擎指现有的 8KB 页关系表引擎；JSON 引擎指本文讨论的独立文档引擎。
+状态：**草案，未实现**。实现时编解码文件按 `engine_json_*` 命名（`engine_json_encoding.go`/`engine_json_doc.go`/`engine_json_catalog.go`），字节级规范见[存储编码规范](encoding.md) §7。目标读者是后续实现者与评审者。术语：NEMO 表引擎指现有的 8KB 页关系表引擎；JSON 引擎指本文讨论的独立文档引擎。
 
 ## 0. 结论与关键决策
 
