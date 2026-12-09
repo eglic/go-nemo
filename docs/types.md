@@ -42,7 +42,7 @@ NEMO 表的声明长度上限（已强制）：`CHAR(N)` N ≤ 512、`VARCHAR(N)
 | 18 | `JSON` | 无 | 历史内部类型；不能建普通表列，后续由 JSON 表取代 |
 | 19 | `JSONB` | 无 | 仅供 JSON 表内部使用；不能建普通表列 |
 | 20 | `DICT` | 无 | 字符串键到任意 `Value` 的映射，不是仅 `str:str` |
-| 21 | `ARRAY` | 无 | 值数组；无数组字面量语法 |
+| 21 | `ARRAY` | 无 | 值数组；无数组字面量语法；元素上限 128（运行期，写入/构造时检查） |
 | 22 | `ENUM` | 无 | 全局 `CREATE TYPE ... AS ENUM`；普通表可用 |
 | 23 | `BIT` | 无 | 位串文本 |
 | 24 | `VARBIT` | 无 | 变长位串文本 |
@@ -52,7 +52,7 @@ NEMO 表的声明长度上限（已强制）：`CHAR(N)` N ≤ 512、`VARCHAR(N)
 | 28 | `RANGE` | 无 | 范围文本 |
 | 30 | `POINT` | 无 | 1、2 或 3 维点；坐标按 float64 存储 |
 
-复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；SQL 字面量与通用 `CAST` 支持不完整。`JSON`/`JSONB` 不能出现在普通表列定义中，`INTERVAL` 不能作为表列类型；JSON 表与原型是后续独立能力。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。长文本、长字节与 JSON 文档由 FT/LFS/JSON 表承载，不进入 NEMO 表。
+复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；`ARRAY` 上限 128 个元素，超限在数组构造与 INSERT/UPDATE 校验时报 `ARRAY length … exceeds maximum 128`（没有数组字面量语法，所以不在语法阶段检查）；SQL 字面量与通用 `CAST` 支持不完整。`JSON`/`JSONB` 不能出现在普通表列定义中，`INTERVAL` 不能作为表列类型；JSON 表与原型是后续独立能力。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。长文本、长字节与 JSON 文档由 FT/LFS/JSON 表承载，不进入 NEMO 表。
 
 
 ### ENUM 类型

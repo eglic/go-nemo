@@ -89,7 +89,7 @@
 | `hex_encode` | 文本 | TEXT | UTF-8 字节转 hex |
 | `hex_decode` | 文本 | TEXT | hex 转文本，失败报错 |
 | `base64_encode`、`base64_decode` | 文本 | TEXT | Base64 编解码 |
-| `string_to_array` | 文本, 分隔符 | ARRAY | 按分隔符切分 |
+| `string_to_array` | 文本, 分隔符 | ARRAY | 按分隔符切分；结果超过 128 个元素报错 |
 | `bit_and`、`bit_or`、`bit_xor` | 整数, 整数 | BIGINT | 按位运算 |
 | `bit_not` | 整数 | BIGINT | 按位取反 |
 
