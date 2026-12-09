@@ -24,13 +24,13 @@ import (
 
 const (
 	archiveFormat        = "nss-nemo-archive"
-	archiveFormatVersion = 2
+	archiveFormatVersion = 3
 	archiveManifestName  = "manifest.json"
 )
 
-// Archive members are only the data file. Every metadata structure now lives
-// inside data.nm; wal/, master.nm and lock are recreated on extract.
-var archiveMembers = []string{"data.nm"}
+// Archive members: NEMO metadata/rows live in data.nm, JSON engine data in
+// json.nm; wal/, master.nm and lock are recreated on extract.
+var archiveMembers = []string{"data.nm", "json.nm"}
 
 type archiveFile struct {
 	Name   string `json:"name"`
@@ -301,7 +301,7 @@ func openArchive(arg string) (*zip.ReadCloser, *archiveManifest, map[string]*zip
 		_ = zr.Close()
 		return nil, nil, nil, fmt.Errorf("read manifest: %w", err)
 	}
-	if manifest.Format != archiveFormat || manifest.FormatVersion != archiveFormatVersion {
+	if manifest.Format != archiveFormat || (manifest.FormatVersion != 2 && manifest.FormatVersion != archiveFormatVersion) {
 		_ = zr.Close()
 		return nil, nil, nil, fmt.Errorf("unsupported archive format %q version %d", manifest.Format, manifest.FormatVersion)
 	}

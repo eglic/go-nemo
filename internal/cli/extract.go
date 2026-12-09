@@ -179,6 +179,9 @@ func runArchiveInfo(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "database_id:    %s\n", manifest.DatabaseID)
 	fmt.Fprintf(stdout, "page_size:      %d\n", manifest.PageSize)
 	fmt.Fprintf(stdout, "data.nm:        %d bytes\n", manifest.DataSize)
+	if jf, ok := files["json.nm"]; ok {
+		fmt.Fprintf(stdout, "json.nm:        %d bytes\n", jf.UncompressedSize64)
+	}
 	fmt.Fprintf(stdout, "data_sha256:    %s\n", manifest.DataSHA256)
 	fmt.Fprintf(stdout, "created_at:     %s\n", manifest.CreatedAt)
 	fmt.Fprintf(stdout, "entries:        %d\n", len(files))

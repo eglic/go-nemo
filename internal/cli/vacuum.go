@@ -30,6 +30,10 @@ func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		printError(stderr, err)
 		return exitError
 	}
+	if err := db.CompactJSON(); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
 	fmt.Fprintln(stdout, "vacuum complete")
 	return exitOK
 }

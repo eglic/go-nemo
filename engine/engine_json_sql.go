@@ -25,6 +25,9 @@ type JSONTableDef struct {
 type JSONFieldDef struct {
 	Name        string         `json:"name"`
 	Type        Type           `json:"type"`
+	// Spec is the original type spelling (e.g. VARCHAR(16)) so dumps can
+	// round-trip; empty means derive from Type.
+	Spec string `json:"spec,omitempty"`
 	Required    bool           `json:"required"`
 	HasDefault  bool           `json:"has_default"`
 	Default     Value          `json:"default"`

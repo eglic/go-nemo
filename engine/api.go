@@ -74,6 +74,20 @@ type EnumInfo struct {
 	Values []string
 }
 
+// JSONIndexInfo describes one JSON path index.
+type JSONIndexInfo struct {
+	Name string
+	Path string
+}
+
+// JSONCollectionInfo is a snapshot of one JSON collection.
+type JSONCollectionInfo struct {
+	Name      string
+	Prototype string
+	Def       JSONTableDef
+	Indexes   []JSONIndexInfo
+}
+
 // Catalog returns a deep snapshot of all metadata. Callers may freely mutate
 // the returned value without affecting the database.
 func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
@@ -196,12 +210,23 @@ func (d *DB) Scan(ctx context.Context, name string) (*Scanner, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, wrapError(ErrorCancelled, ErrCancelled, "%v", err)
 	}
-	t, err := d.table(name)
+	// readTable resolves NEMO tables, views and JSON collections alike; hidden
+	// engine columns (JSON __id/__version) are excluded from the scan.
+	t, err := d.readTable(name, nil)
 	if err != nil {
 		return nil, err
 	}
 	t.mu.RLock()
-	cols := append([]Column(nil), t.Cols...)
+	defer t.mu.RUnlock()
+	visible := make([]int, 0, len(t.Cols))
+	cols := make([]Column, 0, len(t.Cols))
+	for i, c := range t.Cols {
+		if c.Hidden {
+			continue
+		}
+		visible = append(visible, i)
+		cols = append(cols, c)
+	}
 	rows := make([]Row, 0, len(t.Rows))
 	for i := range t.Rows {
 		if !isRowVisible(t.Flags, i) {
@@ -209,12 +234,18 @@ func (d *DB) Scan(ctx context.Context, name string) (*Scanner, error) {
 		}
 		row, err := t.rowAt(i)
 		if err != nil {
-			t.mu.RUnlock()
 			return nil, err
 		}
-		rows = append(rows, cloneRow(row))
+		out := make(Row, 0, len(visible))
+		for _, idx := range visible {
+			if idx < len(row) {
+				out = append(out, cloneValue(row[idx]))
+			} else {
+				out = append(out, NullValue())
+			}
+		}
+		rows = append(rows, out)
 	}
-	t.mu.RUnlock()
 	return &Scanner{ctx: ctx, cols: cols, rows: rows}, nil
 }
 

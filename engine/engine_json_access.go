@@ -63,3 +63,41 @@ func (d *DB) hasNemoTable(name string) bool {
 	_, ok := d.tables[name]
 	return ok
 }
+
+// JSONCollections returns every JSON collection with its prototype, indexes and
+// document count. Read-only opens report none (the JSON engine needs recovery).
+func (d *DB) JSONCollections() ([]JSONCollectionInfo, error) {
+	if d.readOnly {
+		return nil, nil
+	}
+	eng := d.jsonEngineIfExists()
+	if eng == nil {
+		return nil, nil
+	}
+	eng.readMu.RLock()
+	defer eng.readMu.RUnlock()
+	names := sortedKeys(eng.collections)
+	out := make([]JSONCollectionInfo, 0, len(names))
+	for _, name := range names {
+		c := eng.collections[name]
+		def, err := parseJSONPrototype(c.Prototype)
+		if err != nil {
+			return nil, err
+		}
+		info := JSONCollectionInfo{Name: name, Prototype: c.Prototype, Def: *def}
+		for _, idx := range c.Indexes {
+			info.Indexes = append(info.Indexes, JSONIndexInfo{Name: idx.Name, Path: idx.Path})
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// CompactJSON rebuilds JSON collection trees (no-op when the engine is unused).
+func (d *DB) CompactJSON() error {
+	eng := d.jsonEngineIfExists()
+	if eng == nil {
+		return nil
+	}
+	return eng.Compact()
+}

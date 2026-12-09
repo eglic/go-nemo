@@ -224,6 +224,18 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 				fmt.Fprintln(stdout, base)
 			}
 		}
+		// JSON 集合都属于 main schema，虚拟表之外单独列出。
+		if s.schema == "main" {
+			jcols, err := s.db.JSONCollections()
+			if err != nil {
+				return err
+			}
+			for _, c := range jcols {
+				if strings.HasPrefix(strings.ToLower(c.Name), prefix) {
+					fmt.Fprintln(stdout, c.Name)
+				}
+			}
+		}
 		return nil
 	case ".enums":
 		if catErr != nil {

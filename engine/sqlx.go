@@ -1510,6 +1510,7 @@ func (p *xparser) parseJSONField() (JSONFieldDef, error) {
 		if err != nil {
 			return f, err
 		}
+		f.Spec = full
 		f.Type, err = ParseType(full)
 		if err != nil {
 			f.Type = TypeEnum
@@ -1890,7 +1891,7 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		if err != nil {
 			return nil, err
 		}
-		field := JSONFieldDef{Name: strings.ToLower(fieldName), Type: typ}
+		field := JSONFieldDef{Name: strings.ToLower(fieldName), Type: typ, Spec: typeSpec}
 		for p.cur().kind == tokIdent {
 			switch strings.ToUpper(p.cur().text) {
 			case "REQUIRED":

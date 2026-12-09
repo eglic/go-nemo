@@ -72,9 +72,29 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			printError(stderr, err)
 			return exitError
 		}
+		if err := writeJSONDDL(ctx, db, out, ""); err != nil {
+			printError(stderr, err)
+			return exitError
+		}
 		return exitOK
 	}
 
+	if strings.EqualFold(*format, "sql") {
+		jsonCols, err := db.JSONCollections()
+		if err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		for _, c := range jsonCols {
+			if strings.EqualFold(c.Name, *table) {
+				if err := writeJSONDataSQL(ctx, db, c.Name, out); err != nil {
+					printError(stderr, err)
+					return exitError
+				}
+				return exitOK
+			}
+		}
+	}
 	switch strings.ToLower(*format) {
 	case "sql":
 		err = writeDataSQL(ctx, db, *table, out)
@@ -255,7 +275,6 @@ func writeDataSQL(ctx context.Context, db *engine.DB, table string, w io.Writer)
 		}
 	}
 	flush()
-	fmt.Fprintln(w, "COMMIT;")
 	return nil
 }
 
@@ -334,4 +353,108 @@ func quoteList(v []string) string {
 		parts[i] = quoteSQL(s)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// jsonTableDDL renders a JSON collection prototype back to DDL.
+func jsonTableDDL(c engine.JSONCollectionInfo) string {
+	fields := make([]string, 0, len(c.Def.Fields))
+	for _, f := range c.Def.Fields {
+		fields = append(fields, jsonFieldDDL(f, "  "))
+	}
+	out := "CREATE JSON TABLE " + c.Name + " PROTOTYPE {\n" + strings.Join(fields, ",\n") + "\n}"
+	if c.Def.AllowExtra {
+		out += " ALLOW EXTRA"
+	}
+	return out + ";"
+}
+
+func jsonFieldDDL(f engine.JSONFieldDef, indent string) string {
+	var b strings.Builder
+	b.WriteString(indent)
+	b.WriteString(f.Name)
+	b.WriteString(": ")
+	childIndent := indent + "  "
+	if f.ObjectArray || len(f.Children) > 0 {
+		if f.ObjectArray {
+			b.WriteString("OBJECT ARRAY {")
+		} else {
+			b.WriteString("{")
+		}
+		children := make([]string, 0, len(f.Children))
+		for _, child := range f.Children {
+			children = append(children, jsonFieldDDL(child, childIndent))
+		}
+		if len(children) > 0 {
+			b.WriteString("\n")
+			b.WriteString(strings.Join(children, ",\n"))
+			b.WriteString("\n")
+			b.WriteString(indent)
+		}
+		b.WriteString("}")
+	} else {
+		typ := f.Spec
+		if typ == "" {
+			typ = f.Type.Name()
+			if f.Type == engine.TypeEnum && f.EnumName != "" {
+				typ = f.EnumName
+			}
+		}
+		b.WriteString(typ)
+	}
+	if f.Required {
+		b.WriteString(" REQUIRED")
+	}
+	if f.Key {
+		b.WriteString(" PRIMARY KEY")
+	}
+	if f.HasDefault {
+		b.WriteString(" DEFAULT ")
+		b.WriteString(sqlLiteral(f.Default))
+	}
+	return b.String()
+}
+
+func writeJSONDDL(ctx context.Context, db *engine.DB, w io.Writer, onlyTable string) error {
+	cols, err := db.JSONCollections()
+	if err != nil {
+		return err
+	}
+	for _, c := range cols {
+		if onlyTable != "" && !strings.EqualFold(c.Name, onlyTable) {
+			continue
+		}
+		fmt.Fprintln(w, jsonTableDDL(c))
+		for _, idx := range c.Indexes {
+			fmt.Fprintf(w, "CREATE INDEX %s ON %s (%s);\n", idx.Name, c.Name, idx.Path)
+		}
+	}
+	return nil
+}
+
+// writeJSONDataSQL dumps JSON documents as `INSERT INTO <table> ($) VALUES (...)`.
+func writeJSONDataSQL(ctx context.Context, db *engine.DB, name string, w io.Writer) error {
+	rs, err := db.Query(ctx, "SELECT $ FROM "+name, nil)
+	if err != nil {
+		return err
+	}
+	// JSON 集合不支持显式事务：逐条（批量 VALUES）自动提交。
+	batch := make([]string, 0, dumpBatchRows)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		fmt.Fprintf(w, "INSERT INTO %s ($) VALUES %s;\n", name, strings.Join(batch, ",\n  "))
+		batch = batch[:0]
+	}
+	for _, row := range rs.Rows {
+		if len(row) == 0 || row[0].IsNull() {
+			continue
+		}
+		batch = append(batch, "("+quoteSQL(row[0].String())+")")
+		if len(batch) >= dumpBatchRows {
+			flush()
+		}
+	}
+	flush()
+	return nil
 }
