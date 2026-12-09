@@ -14,7 +14,7 @@ master.nm
 
 JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json` 或 `meta.json`。
 
-当前 state 版本为 6，保存 COMMENT、VARCHAR 长度、复合唯一/主键、全局 ENUM 和 JSON TABLE 原型。普通表不允许 `JSON`/`JSONB` 列，`INTERVAL` 只能作为表达式/函数结果。
+当前 state 版本为 7，保存 COMMENT、VARCHAR 长度、复合唯一/主键、全局 ENUM 和 JSON TABLE 原型。普通表不允许 `JSON`/`JSONB` 列，`INTERVAL` 只能作为表达式/函数结果。WAL 段名自 0.4 起带引擎前缀（NEMO 为 `N*.wal`）；不含前缀的旧段不再被读取，升级前应先 `checkpoint` 或按重建处理。
 
 ## 承诺范围
 

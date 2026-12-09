@@ -46,7 +46,7 @@ func TestWALSegmentStartsAtOne(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, err := os.Stat(filepath.Join(dir, "wal", "00000001.wal")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "wal", "N00000001.wal")); err != nil {
 		t.Fatalf("legacy-style WAL segment missing: %v", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestCorruptWALRecordRejectedOnOpen(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	seg := filepath.Join(dir, "wal", "00000001.wal")
+	seg := filepath.Join(dir, "wal", "N00000001.wal")
 	b, err := os.ReadFile(seg)
 	if err != nil {
 		t.Fatalf("read WAL: %v", err)

@@ -106,8 +106,21 @@ func parseWalRecord(b []byte) (walRecord, int, error) {
 	return r, walRecHeaderSize + n, nil
 }
 
+// WAL segment filenames are prefixed per engine so one directory can hold
+// several engines' logs: NEMO=N, JSON=J, KV=K. Only the NEMO prefix is used
+// today; the others are reserved for the planned engines.
+const (
+	walPrefixNemo = "N"
+	walPrefixJSON = "J"
+	walPrefixKV   = "K"
+)
+
+func walSegmentName(prefix string, id uint64) string {
+	return fmt.Sprintf("%s%08d.wal", prefix, id)
+}
+
 func walSegmentPath(dir string, id uint64) string {
-	return filepath.Join(dir, fmt.Sprintf("%08d.wal", id))
+	return filepath.Join(dir, walSegmentName(walPrefixNemo, id))
 }
 
 // hasValidWalRecordAfter reports whether a checksum-valid record starts at or
@@ -132,16 +145,21 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 	}
 	var ids []uint64
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".wal" {
+		name := e.Name()
+		if e.IsDir() || filepath.Ext(name) != ".wal" {
 			continue
 		}
-		stem := strings.TrimSuffix(e.Name(), ".wal")
+		// 其它引擎的段（J/K 前缀）不属于 NEMO，跳过即可。
+		if !strings.HasPrefix(name, walPrefixNemo) {
+			continue
+		}
+		stem := strings.TrimPrefix(strings.TrimSuffix(name, ".wal"), walPrefixNemo)
 		if len(stem) != 8 {
-			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", e.Name())
+			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", name)
 		}
 		id, err := strconv.ParseUint(stem, 10, 64)
 		if err != nil || id == 0 {
-			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", e.Name())
+			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", name)
 		}
 		ids = append(ids, id)
 	}
