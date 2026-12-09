@@ -59,3 +59,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-08 | 0.4 | state v7；JSON TABLE、ENUM、复合约束与 SQLite 只读下推 |
 | 2026-12-09 | 0.4 | state v8：`ARRAY(SUBTYPE,LEN)` 声明与元素类型；数组字面量 `[1,2,3]`；WAL 段名带引擎前缀（`N*`）；NEMO 表拒绝 TEXT/BLOB/JSON/JSONB 并限制声明长度 |
 | 2026-12-09 | 0.4 | JSON 引擎 P1：`json.nm` + `J*.wal`、文档编解码 v1、chunk/DocRef、集合目录 JSC1、CRUD 与 SQL 表面；`CREATE JSON TABLE` 不再创建 NEMO 隐藏子表 |
+| 2026-12-09 | 0.4 | JSON 路径索引（`CREATE INDEX ... ON coll ($.path)`）与等值规划器下推；JSC1 目录 v2 |

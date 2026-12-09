@@ -30,7 +30,9 @@ SELECT user_setting.$.user_id FROM user_setting;
 - `ALTER JSON TABLE ... MODIFY PROTOTYPE ADD` 改写原型文本；
 - `DROP TABLE` 按 `metadata.tables.engine` 分发到 JSON 引擎。
 
-限制：JSON 集合**不支持显式事务**（单文档原子，自动提交）；对象数组子表已删除，等 `JSON_TABLE` 表函数（P3）；路径索引待 P2。
+限制：JSON 集合**不支持显式事务**（单文档原子，自动提交）；对象数组子表已删除，等 `JSON_TABLE` 表函数（P3）。
+
+路径索引：`CREATE INDEX i_tags ON c ($.tags[*])`、`DROP INDEX`；路径支持 `$.a`、`$.a.b`、`$.a[0]`、`$.items[*].sku`。单表 `WHERE` 的 `AND` 等值条件（`$.path = 字面量` 或原型字段 = 字面量）会先用索引取候选文档再物化，其余条件仍由 WHERE 复核；范围扫描尚未下推。
 
 ### 系统变量
 
