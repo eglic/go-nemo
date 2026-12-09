@@ -89,7 +89,7 @@ func serializeValue(v Value) ([]byte, error) {
 	case TypeJSONB:
 		b = append(b, []byte(v.S)...)
 	case TypeArray:
-		arr, _ := v.Extra.([]Value)
+		arr := arrayValues(v)
 		put(uint32(len(arr)))
 		put(uint16(0xffff))
 		elemType := TypeInvalid

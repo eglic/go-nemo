@@ -898,7 +898,9 @@ func cloneValue(v Value) Value {
 	if v.Extra != nil {
 		switch x := v.Extra.(type) {
 		case []Value:
-			v.Extra = cloneRow(x)
+			// Keep the concrete []Value type: a named Row here would break the
+			// Extra.([]Value) assertions used by array serialization/functions.
+			v.Extra = []Value(cloneRow(x))
 		case map[string]Value:
 			m := make(map[string]Value, len(x))
 			for k, e := range x {

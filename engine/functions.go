@@ -17,12 +17,64 @@ import (
 	"time"
 )
 
+// maxArrayElements caps ARRAY length. The limit is data-dependent, so it is
+// enforced at runtime (array constructors and the row write path), not in the
+// parser; there is no array literal syntax to check statically.
+const maxArrayElements = 128
+
+// checkArrayLimit rejects arrays above maxArrayElements, recursively through
+// arrays and dicts.
+// arrayValues returns the elements of an ARRAY value, accepting both []Value
+// and the named Row type that cloning used to produce.
+func arrayValues(v Value) []Value {
+	switch a := v.Extra.(type) {
+	case []Value:
+		return a
+	case Row:
+		return []Value(a)
+	}
+	return nil
+}
+
+func checkArrayLimit(v Value, depth int) error {
+	if depth > 32 {
+		return wrapError(ErrorConstraint, ErrConstraint, "container nesting exceeds 32 levels")
+	}
+	switch v.Kind {
+	case TypeArray:
+		arr := arrayValues(v)
+		if len(arr) > maxArrayElements {
+			return wrapError(ErrorConstraint, ErrConstraint, "ARRAY length %d exceeds maximum %d", len(arr), maxArrayElements)
+		}
+		for _, e := range arr {
+			if err := checkArrayLimit(e, depth+1); err != nil {
+				return err
+			}
+		}
+	case TypeDict:
+		m, _ := v.Extra.(map[string]Value)
+		for _, e := range m {
+			if err := checkArrayLimit(e, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func callFunction(name string, args []Value) (Value, error) {
 	f, ok := builtins[strings.ToLower(name)]
 	if !ok {
 		return NullValue(), fmt.Errorf("unknown function %q", name)
 	}
-	return f(args)
+	v, err := f(args)
+	if err != nil {
+		return v, err
+	}
+	if err := checkArrayLimit(v, 0); err != nil {
+		return NullValue(), err
+	}
+	return v, nil
 }
 
 type builtin func([]Value) (Value, error)
@@ -944,7 +996,7 @@ func toArray(v Value) []Value {
 	if v.IsNull() {
 		return nil
 	}
-	if a, ok := v.Extra.([]Value); ok {
+	if a := arrayValues(v); a != nil {
 		return a
 	}
 	s := strings.TrimSpace(v.String())

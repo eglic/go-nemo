@@ -1182,6 +1182,9 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		if err := d.checkLengths(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
+		if err := checkRowContainers(s.Table, cols, row); err != nil {
+			return d.insertAbort(tx, err)
+		}
 		if err := prepared.validate(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
@@ -1414,6 +1417,21 @@ func normalizeCases(cols []Column, row Row) {
 	}
 }
 
+// checkRowContainers enforces container limits (currently ARRAY ≤
+// maxArrayElements) on a candidate row. Values enter rows from parameters and
+// function results, so this runtime check is the storage-side authority.
+func checkRowContainers(table string, cols []Column, row Row) error {
+	for i := range row {
+		if i >= len(cols) || row[i].IsNull() {
+			continue
+		}
+		if err := checkArrayLimit(row[i], 0); err != nil {
+			return wrapError(ErrorConstraint, ErrConstraint, "%s.%s: %v", table, cols[i].Name, err)
+		}
+	}
+	return nil
+}
+
 // checkLengths enforces declared CHAR/VARCHAR (UTF-8 codepoint) and BYTEA
 // (byte) lengths. The default is a constraint error; @@length_overflow=truncate
 // instead cuts the value down to the declared length.
@@ -1587,6 +1605,10 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 		}
 		normalizeCases(t.Cols, next)
 		if err := d.checkLengths(s.Table, t.Cols, next); err != nil {
+			t.mu.Unlock()
+			return d.dmlAbort(tx, err)
+		}
+		if err := checkRowContainers(s.Table, t.Cols, next); err != nil {
 			t.mu.Unlock()
 			return d.dmlAbort(tx, err)
 		}
