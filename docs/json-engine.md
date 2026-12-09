@@ -1,0 +1,254 @@
+# JSON 存储引擎设计草案
+
+状态：**草案，未实现**。目标读者是后续实现者与评审者。术语：NEMO 表引擎指现有的 8KB 页关系表引擎；JSON 引擎指本文讨论的独立文档引擎。
+
+## 0. 结论与关键决策
+
+| 决策 | 选择 | 理由 |
+| --- | --- | --- |
+| 文档编码 | 二进制规范化 JSON（键排序、数字归一），不以原始文本为真相 | 路径索引提取、二进制比较、免二次解析；代价是键序/重复键丢失（与 PostgreSQL `jsonb` 同取舍） |
+| 文档大小 | 单文档上限 16MB，文档拆 chunk 存（~8KB/块） | 与 MongoDB 对齐；NEMO 的"单行一页"模型不适合大文档 |
+| 主存储 | `id → 文档头` 的 B+ 树 + chunk 链；新文件 `json.nm` | 复用现有 PagedFile/WAL/B+ 树，只需参数化文件与 WAL 前缀 |
+| WAL | 独立 `wal/J*.wal`，redo-only 页图日志，无 undo | 按既定策略：JSON 引擎不做多文档事务，WAL 只保证可用性 |
+| 原子性 | 单文档原子（一次提交组） | MongoDB 单文档原子模型；跨引擎/跨文档不承诺 |
+| 索引 | 路径表达式索引（标量等值/范围，数组多值）；二期加倒排（containment） | MySQL 函数索引 + MongoDB multikey + PostgreSQL `jsonb_path_ops` 三条路线取长 |
+| 模式 | `CREATE JSON TABLE ... PROTOTYPE` 作为集合定义；原型字段作为"生成列"投影 | MySQL functional index / MariaDB virtual column / PG generated column 的同一思路 |
+| 与 NEMO 关系 | 同一 DB 目录、不同文件与 WAL；SQL 层可只读 JOIN | 与既定事务策略一致：NEMO 传统事务、JSON 不参与、两者不交叉 |
+
+## 1. 需求与非目标
+
+需求：
+
+- 文档 CRUD：按主键 id 插入/读取/整文档更新/删除；id 支持自增或调用方指定。
+- 路径查询：`$.a.b`、`$.items[0].sku`、数组通配；存在性与类型判断。
+- 路径索引：对声明路径建索引，支持等值、范围；数组字段多值索引。
+- 原型校验：`REQUIRED`、类型、默认值、`ALLOW EXTRA`。
+- 关系化访问：原型标量字段可当列查询；对象数组可按序号展开（`JSON_TABLE` 语义）。
+- 持久性：崩溃后已提交文档完整；不要求多文档原子、不要求快照隔离。
+- 规模：单库千万级文档、单文档 ≤16MB。
+
+非目标（本设计明确不做）：
+
+- 跨引擎事务 / 跨文档事务。
+- 任意 JSON 深路径的通用倒排索引（二期再评估）。
+- 在线 DDL、压缩（一期不做，预留标志位）。
+- 与外部参考实现（nemo-py/旧 Go 格式）的格式兼容。
+
+## 2. 四家参考实现的可借鉴点
+
+| 引擎 | 存储形态 | 索引方式 | 大值处理 | 事务/恢复 | 借鉴 |
+| --- | --- | --- | --- | --- | --- |
+| MySQL 8 | 二进制 `json_binary`（类型字节 + 偏移表） | 函数索引（隐藏生成列）+ 多值索引（`CAST(... AS ... ARRAY)`） | 行内，`max_allowed_packet` 限制；8.0.3 支持部分更新 | InnoDB 行级事务、redo/undo | 文档二进制布局、函数索引、多值索引 |
+| MariaDB | `JSON` 是 `LONGTEXT` 别名 + 写入校验 | 虚拟列（`VIRTUAL`/`PERSISTENT`）+ 普通索引 | 文本行内 | InnoDB | 原型校验层、持久化投影列 |
+| PostgreSQL | `jsonb` 规范化二进制（键排序、去重、偏移） | GIN（`jsonb_ops`/`jsonb_path_ops`）、表达式 B-tree 索引 | TOAST：>2KB 值外置成 chunk 链 | MVCC 快照 | 规范化编码、表达式索引、TOAST chunk |
+| MongoDB | BSON | 点路径索引、数组 multikey 索引 | 单文档 16MB；WiredTiger 块压缩 | journal（redo）+ checkpoint，单文档原子 | 16MB 上限、multikey、checkpoint 式恢复 |
+
+明确不学的：MySQL 的 `json_binary` 部分更新复杂度（一期整文档重写）；MariaDB 的"JSON 即文本"（路径索引要靠重新解析，代价高）；MongoDB 的 BSON 类型全集（nemo 值模型已有时，取子集即可）。
+
+## 3. 总览
+
+```text
+<db>/
+  data.nm            NEMO 表引擎（现有）
+  json.nm            JSON 引擎（新）
+  master.nm          catalog（engine 字段 + 集合列表）
+  wal/
+    N00000001.wal    NEMO redo
+    J00000001.wal    JSON redo（本引擎）
+    K00000001.wal    KV（预留）
+```
+
+JSON 引擎内部：
+
+```text
+Collection catalog page(s)   ← 集合名、原型、索引定义、统计
+  ↓
+B+ 树 root（id → DocRef{chunkRoot, totalLen, version, crc}）
+  ↓
+DocChunk 链（每页 ~8KB 文档片段，头含 docID、offset、len、next、crc）
+  ↓
+路径索引树（每索引一棵 B+ 树：key=规范化路径值+docID，value=文档 id）
+```
+
+复用清单（都是现成代码，只需去掉"NEMO 专用"假设）：
+
+| 现有件 | 位置 | 复用方式 |
+| --- | --- | --- |
+| 8KB 页、页头、CRC32C | `engine/format.go` | 直接复用；新增页类型 `PageDocChunk` |
+| 页文件 + 页缓存 + WAL 钩子 | `PagedFile`（`openPagedFile`/`setWALHook`） | 以 `json.nm` 开第二个实例 |
+| 页图 WAL + checkpoint + 段轮转 | `engine/wal.go` | `walManager` 增加前缀参数，使用 `J` |
+| 空闲页 bitmap 链（NFR1） | `engine/free_pages.go` | 复用 |
+| B+ 树 | `engine/btree.go`（build/lookup/range/release） | 主键树与路径索引树复用 |
+| 元数据虚拟 schema | `engine/virtual.go` | `metadata.tables/columns/indexes` 增补 `json` 集合 |
+| 原型/路径解析 | `engine/jsontable.go` | 迁入 JSON 引擎，成为文档编解码与校验的一部分 |
+
+## 4. 文档编码
+
+### 4.1 类型标签
+
+沿用 nemo 值模型的子集，标签 1 字节：
+
+```text
+0 null / 1 false / 2 true / 3 int64 / 4 double / 5 numeric(scaled) /
+6 string / 7 bytes / 8 uuid / 9 date / 10 time / 11 timestamp / 12 timestampTZ /
+20 array / 21 object
+```
+
+未列出的 NEMO 类型（例如 `POINT`、`ENUM`）一期不进 JSON：要么拒绝，要么以字符串存放（评审决定）。
+
+### 4.2 布局
+
+```text
+object:  tag(21) count(u32) offTable[count](u32 相对 payload 起点) keyLen(u16) key data ...
+array:   tag(20) count(u32) offTable[count](u32) value ...
+string:  tag(6) len(u32) bytes
+int64:   tag(3) 8 字节小端
+double:  tag(4) 8 字节 IEEE754
+```
+
+- `offTable` 让路径访问 O(1) 定位字段，不用整文档扫描；键按下标顺序存储。
+- 键排序（字节序）+ 重复键后者覆盖（与 `jsonb` 一致）；写入前做一次规范化。
+- 数字归一：整数用 int64；超界或带小数点用 double；精度要求高的走 `numeric`（scaled int64，沿用 NEMO 的 NUMERIC 语义）。
+- 文档自带 CRC32C（放在 DocRef 与 chunk 头，双重校验）。
+
+### 4.3 大字符串与外部 chunk
+
+文档整体走 chunk 链；**不额外做值级 TOAST**（一期）。若后续出现"大文档里大量小字段、单字段很大"的场景，再引入值级外置（PostgreSQL TOAST 思路），chunk 头留 `flags` 位即可。
+
+## 5. 存储层
+
+### 5.1 主键 B+ 树
+
+- key = 文档 id 的定长编码（int64 大端），value = `DocRef{chunkRoot u64, totalLen u32, version u64, crc32 u32}`。
+- 扫描：`btreeFirstLeaf` 拿最小 id，`next` 链顺序遍历叶子；`ORDER BY id` 天然有序。
+- 删除：从树中删 key，chunk 链整链归还空闲页；文档版本号保留在第二个映射树（见 5.3）。
+
+### 5.2 chunk 链
+
+每页：`PageHeader(36B) + docID u64 + offset u32 + len u32 + next u64 + payload[]`，payload 上限 = 8192−36−24 = 8132B。
+
+- 写入顺序：分配 chunk 页 → 写满 → 写 B+ 树叶子 → 追加 commit 记录 → fsync。
+- 更新：先写新链，提交后释放旧链（旧链在 commit 记录之后释放，保证崩溃后要么读到旧链要么读到新链）。
+- 压缩（二期）：chunk 头 `flags` 标 snappy/zstd，读时解压。
+
+### 5.3 版本与乐观并发
+
+单文档原子不等同于"丢失更新保护"。给每个文档维护 `version`（单调递增，放在 DocRef 里）：
+
+- `UPDATE ... WHERE id=? AND version=?`（MongoDB 的 CAS 语义），失败返回冲突。
+- 读默认读最新提交版本；可选 `snapshot` 参数（延迟到二期）。
+
+### 5.4 上限
+
+单文档 ≤16MB（chunk 数上限 2048），超限报 `document too large (...)`；单库文件大小受页号 uint64 与平台限制。
+
+## 6. WAL 与恢复
+
+- 独立 `J*.wal`，记录仍是页图（before/after），与 NEMO 的 WAL 相同格式，**只用 redo**。
+- 提交组：一次文档写入（chunk 页 + 树页 + 元数据页）共享一个 `commit` 记录；恢复时整组重放或整组丢弃，等价于单文档原子。
+- checkpoint：沿用 `checkpointLocked` 的语义（写 header/master、回收旧段），由 JSON 引擎自己的触发点调用（打开/关闭/后台阈值）。
+- 没有 undo：未提交写入崩溃后页图重放会回到旧状态（before 图），因此不需要回滚逻辑。
+- 与 NEMO 的 WAL 完全隔离：文件名前缀不同、恢复扫描互不读取（已实现）。
+
+## 7. 索引
+
+### 7.1 路径索引（一期）
+
+```sql
+CREATE INDEX idx_user_email ON json_coll (json_path(doc, '$.user.email'));
+-- 或复用声明式写法：
+CREATE JSON INDEX idx_user_email ON json_coll ('$.user.email');
+```
+
+- 每个索引一棵 B+ 树：key = `编码(路径值) + 0x00 + 文档id`，value = 文档 id（与 NEMO 二级索引同构）。
+- 支持类型：string、int64、double、bool、date/time/timestamp、uuid。
+- 数组路径（`$.items[*].sku`）：同文档多条目（multikey），读侧对同一文档去重。
+- 缺失/null：缺失不写条目；null 写特殊条目前缀 `0x01`（可索引 `IS NULL`）。
+- 更新：删旧条目 + 写新条目，与文档写入同一提交组；崩溃不会半更新。
+- 查询规划：`WHERE json_path(doc,'$.a.b') = ?` 能命中单值索引时走 B+ 树范围扫描，否则全扫 + 过滤。
+
+### 7.2 倒排索引（二期）
+
+- 目标：`doc @> '{"a":{"b":1}}'`、`json_path_exists`、任意路径过滤。
+- 结构参考 PostgreSQL `jsonb_path_ops`：对"路径+值"哈希成 key，value 是文档 id 的倒排列表（或再嵌一层 B+ 树）。
+- 一期不做：先看路径索引命中率与全扫代价，避免过早复杂化。
+
+### 7.3 与 NEMO 索引的区别
+
+| 维度 | NEMO 索引 | JSON 索引 |
+| --- | --- | --- |
+| 键来源 | 列值 | 路径表达式提取值 |
+| 多值 | 不支持 | 数组路径 multikey |
+| 维护时机 | 提交时重建/增量 | 同一文档写组内增量 |
+| 缺失值 | 列必有值（或 NULL） | 路径不存在，无条目 |
+
+## 8. 查询与 SQL 表面
+
+### 8.1 DDL
+
+```sql
+CREATE JSON TABLE user_setting
+PROTOTYPE { user_id: BIGINT REQUIRED PRIMARY KEY, view: { size: INT } }
+ALLOW EXTRA;
+```
+
+沿用现有语法；`metadata.tables.engine = 'json'`。集合定义（原型、ALLOW EXTRA、key 字段）存 `json.nm` 的 catalog 页，`master.nm` 只登记名字与 engine。
+
+### 8.2 读取
+
+- 原型标量字段作为**生成列**暴露：`SELECT user_id, view.size FROM user_setting WHERE user_id = 1`。
+  - 语义 = MySQL 函数索引 / MariaDB virtual column / PG generated column：读取时从文档提取，不额外存储。
+- 原始文档：`SELECT user_setting.$ FROM ...`（沿用）。
+- 关系化：`JSON_TABLE(user_setting.$.items, '$.items[*] COLUMNS (sku TEXT PATH '$.sku', qty INT PATH '$.qty'))` 作为表函数（二期）；一期先用隐藏子表（见 8.4）。
+
+### 8.3 写入
+
+- `INSERT ... VALUES` 或 `INSERT ... SELECT JSON '...'`；整文档校验原型后写。
+- `UPDATE ... SET $ = JSON '...'`、`UPDATE ... SET $.a.b = ?`（路径更新，二期）。
+- 一期无多文档事务：`BEGIN` 不覆盖 JSON 集合（写成 READ COMMITTED 只读事务）。
+
+### 8.4 对象数组与隐藏子表
+
+现状：对象数组在 NEMO 引擎里生成 `<table>__<field>` 隐藏表，INSERT/UPDATE 同步。JSON 引擎目标：
+
+- 文档仍是唯一真相；隐藏子表改为**投影**（由 JSON_TABLE/生成列按需展开），或由引擎在写入时增量维护的"关系投影"（MongoDB 的数组索引 vs PostgreSQL 的 jsonb_to_recordset 两种思路）。
+- 一期保留"隐藏子表投影 + 同步写"以兼容现有测试，二期切到 JSON_TABLE 表函数，移除隐藏子表。
+
+## 9. 跨引擎边界
+
+| 能力 | 承诺 |
+| --- | --- |
+| 同库 SQL 只读 JOIN（NEMO 表 ⋈ JSON 集合） | 支持 |
+| 跨引擎写事务 | 不支持（与既定策略一致） |
+| JSON 文档引用 NEMO 行 | 只存 id，由应用维护；不做外键 |
+| 一致性 | 文档级；关系投影最终一致，提供 `reconcile` 命令 |
+
+## 10. 迁移与实施阶段
+
+| 阶段 | 内容 | 验收 |
+| --- | --- | --- |
+| P1 | 二进制编解码 + chunk 存储 + id 树 + CRUD + 原型校验 + `json.nm`/`J*.wal` + checkpoint | 1 万文档随机读写、kill -9 恢复、`go test -race` |
+| P2 | 路径索引（单值 + multikey）+ 规划器接入 + metadata 投影 | 索引命中率与全扫对比基准；索引维护与崩溃测试 |
+| P3 | 生成列投影 + JSON_TABLE 表函数 + 隐藏子表下线 | 现有 JSON TABLE 测试全绿迁移 |
+| P4 | 倒排/containment 索引、压缩、部分更新、版本 CAS | 基准与回归 |
+| P5 | 删除 NEMO 里的旧 JSON TABLE 实现、迁移文档 | 全仓无遗留类型与死代码 |
+
+每阶段独立可回滚（不同文件、不同 WAL 前缀；旧实现可保留到 P5）。
+
+## 11. 风险与开放问题
+
+1. **规范化丢键序/重复键**：与 `jsonb` 同取舍；若业务需要原文回显，需额外存 raw（体积+1 倍），评审决定。
+2. **无 MVCC**：长查询可能看到同一文档的新旧混合？不会——文档读取一次性拷 chunk 链并校验 crc；但集合扫描期间的新插入/删除可能可见性不一致（与 MongoDB 的 read concern 类似）。需要文档级快照还是接受"读已提交"？
+3. **路径语法**：`$.a.b[*]` 与 `$.a[0]` 的官方子集需要冻结，避免后续语义漂移。
+4. **索引维护成本**：每个路径索引在文档更新时全量重算（multikey 可能多条目），大文档高频更新会放大写放大；是否需要索引列的"变更检测"。
+5. **chunk 链碎片**：随机更新产生碎片，需要后台 compaction（类似 WiredTiger checkpoint 的回收）。
+6. **压缩**：snappy/zstd 引入外部依赖，与"纯 Go 无 CGO"的发布约束冲突（可用纯 Go 实现，体积换 CPU）。
+7. **JSON_TABLE 与隐藏子表二选一**：现有测试依赖隐藏子表，P3 需要一次性切换并重写测试。
+8. **路径索引的统计信息**：规划器需要基数估计，一期可先用"索引存在即走索引"的保守策略。
+
+## 12. 性能基准计划
+
+- 文档大小 200B / 2KB / 100KB / 1MB；1k/100k 文档。
+- 指标：插入吞吐、点读延迟、全扫吞吐、路径索引命中查询、更新（整文档 vs 部分更新）、崩溃恢复时间、WAL 放大倍数、文件占用。
+- 对照：NEMO 表 + TEXT（现状借用）、SQLite JSON1、LevelDB 文档式存储（各跑同一批数据）。
+- 目标：点读延迟 ≤ NEMO 行读的 2 倍；全扫吞吐 ≥ 50MB/s；WAL 放大 ≤ 4×（单文档写组）。
