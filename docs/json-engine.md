@@ -299,6 +299,23 @@ ALLOW EXTRA;
 
 每阶段独立可回滚（不同文件、不同 WAL 前缀；旧实现可保留到 P5）。
 
+## 10.2 当前基准（2026-12-09，Windows / Intel Ultra 5 125H）
+
+`go test ./engine -run '^$' -bench BenchmarkJSON -benchtime=200ms`：
+
+| 基准 | 结果 | 说明 |
+| :-- | :-- | :-- |
+| `BenchmarkJSONCodec`（编+解） | ~1.7–2.0 µs/op，43 allocs | 小文档（~120B） |
+| `BenchmarkJSONDocPut` | ~13.8 ms/doc | 每文档一次提交：WAL begin/页图/commit 多次 fsync + 空闲页 bitmap + 目录重写 |
+| `BenchmarkJSONDocGet` | ~87 µs/doc，296 allocs | B+ 树查找 + chunk 读 + 解码 |
+| `BenchmarkJSONDocPatchInPlace` | ~9.2 ms/次 | 原地补丁本身很小，提交成本占绝大部分 |
+| `BenchmarkJSONScanTable5000` | ~150 ms/5000 行，~18 KB/行 | 解码 + 渲染 `$`/JSONB 并物化虚拟表 |
+
+结论：**读写路径正确性已覆盖，性能瓶颈在每次写提交的 fsync 与目录/bitmap 重写，不在编解码**。
+下一步（未做）：批量写 API（一次提交多文档）、WAL group commit、仅目录变化时重写目录、
+读路径避免重复解码/渲染。10 万文档未跑：按每文档 ~1 个 8KB chunk 估算约 800MB，
+且逐文档提交需要数十分钟，应在批量写 API 落地后按批测。
+
 ## 11. 风险与开放问题
 
 1. **规范化与键序**：已用 `ord` 表解决（不存原文）；重复键写入直接拒绝，不做"后者覆盖"。
