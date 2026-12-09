@@ -63,3 +63,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-09 | 0.4 | JSON 文档编码 v2（32B 标量槽、字符串余量）与原地 patch；v1 文档只读兼容 |
 | 2026-12-09 | 0.4 | JSONB 成为一等二进制值：JSON 函数不再做文本往返；JSONB 不能隐式写入文本/标量列（显式 CAST 除外） |
 | 2026-12-09 | 0.4 | 旧 `JSON` 类型并入 `JSONB`（`JSON` 关键字成为别名），删除传统 JSON 节点编码；`TypeJSON` 常量移除 |
+| 2026-12-09 | 0.4 | `JSON_TABLE` 表函数取代 JSON TABLE 隐藏子表（`<table>__<field>`） |

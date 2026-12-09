@@ -125,6 +125,20 @@ type xtable struct {
 	On    xexpr
 	Using []string
 	Sub   *xselect
+	JSON  *xjsonTable
+}
+
+// xjsonTable is the JSON_TABLE table function: source JSON + path + columns.
+type xjsonTable struct {
+	Source xexpr
+	Path   string
+	Cols   []xjsonTableCol
+}
+
+type xjsonTableCol struct {
+	Name string
+	Type Type
+	Path string
 }
 
 type xcte struct {
@@ -854,6 +868,13 @@ func (p *xparser) parseTableRef() (xtable, error) {
 			return ref, err
 		}
 		ref.Sub = sub
+	} else if p.cur().kind == tokIdent && strings.EqualFold(p.cur().text, "JSON_TABLE") {
+		p.next()
+		jt, err := p.parseJSONTableArgs()
+		if err != nil {
+			return ref, err
+		}
+		ref.JSON = jt
 	} else {
 		name, err := p.qualifiedTableName()
 		if err != nil {
@@ -2670,4 +2691,93 @@ func (p *xparser) qualifiedNameAfter(first string) (string, string, error) {
 		return strings.ToLower(first), strings.ToLower(second), nil
 	}
 	return "", strings.ToLower(first), nil
+}
+
+// parseJSONTableArgs parses:
+//
+//	(<expr>, '<json path>' COLUMNS (<name> <type> [PATH '<path>'] [, ...]))
+func (p *xparser) parseJSONTableArgs() (*xjsonTable, error) {
+	jt := &xjsonTable{}
+	if err := p.expectSym("("); err != nil {
+		return nil, err
+	}
+	source, err := p.parseExpr()
+	if err != nil {
+		return nil, err
+	}
+	jt.Source = source
+	if err := p.expectSym(","); err != nil {
+		return nil, err
+	}
+	pathTok := p.next()
+	if pathTok.kind != tokString {
+		return nil, fmt.Errorf("JSON_TABLE expects a string path")
+	}
+	jt.Path = pathTok.text
+	if err := p.expectKw("COLUMNS"); err != nil {
+		return nil, fmt.Errorf("JSON_TABLE requires COLUMNS (...)")
+	}
+	if err := p.expectSym("("); err != nil {
+		return nil, err
+	}
+	for {
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		typeName, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		full := typeName
+		if p.acceptSym("(") {
+			var raw strings.Builder
+			depth := 0
+			for {
+				t := p.next()
+				if t.kind == tokEOF {
+					return nil, fmt.Errorf("unterminated JSON_TABLE column type")
+				}
+				if t.kind == tokSymbol {
+					if t.text == "(" {
+						depth++
+					} else if t.text == ")" {
+						if depth == 0 {
+							break
+						}
+						depth--
+					}
+				}
+				raw.WriteString(tokenSource(t))
+			}
+			full = typeName + "(" + raw.String() + ")"
+		}
+		typ, err := ParseType(full)
+		if err != nil {
+			return nil, err
+		}
+		colPath := "$"
+		if p.acceptKw("PATH") {
+			t := p.next()
+			if t.kind != tokString {
+				return nil, fmt.Errorf("JSON_TABLE PATH expects a string")
+			}
+			colPath = t.text
+		}
+		jt.Cols = append(jt.Cols, xjsonTableCol{Name: strings.ToLower(name), Type: typ, Path: colPath})
+		if p.acceptSym(",") {
+			continue
+		}
+		break
+	}
+	if err := p.expectSym(")"); err != nil {
+		return nil, err
+	}
+	if err := p.expectSym(")"); err != nil {
+		return nil, err
+	}
+	if len(jt.Cols) == 0 {
+		return nil, fmt.Errorf("JSON_TABLE requires at least one column")
+	}
+	return jt, nil
 }

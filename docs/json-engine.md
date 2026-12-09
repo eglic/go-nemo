@@ -292,7 +292,7 @@ ALLOW EXTRA;
 | 规划器等值下推 | ✅ | `engine_json_planner.go`：单表 AND 等值 → 索引候选 id 集（交集），WHERE 仍复核 |
 | 规划器范围下推 | ✅ | `>`/`>=`/`<`/`<=` + 数值字面量；键序可比较，非数值标签（null/bool/字符串）作为安全超集并集，WHERE 复核 |
 | 编码 v2（32B 槽/原地 patch） | ✅ | 默认写 v2；v1 可读；SQL UPDATE 先走 patch 快路径，不满足则整文档重写 |
-| 对象数组子表 → `JSON_TABLE` 表函数 | ⏳ P3 | 旧子表已删；数组以 JSON 文本列呈现 |
+| 对象数组子表 → `JSON_TABLE` 表函数 | ✅ | `FROM JSON_TABLE(json, path COLUMNS (col type PATH ...))`，支持 JOIN/空数组/JSONB 列；旧子表已删 |
 | 版本 CAS / 倒排索引 / 压缩 | ⏳ P4 | |
 | 显式事务 | ❌ 不支持（按设计） | 单文档原子；混入事务报错 |
 

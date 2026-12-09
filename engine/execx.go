@@ -2220,6 +2220,13 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 		for _, n := range names {
 			cols = append(cols, Column{Name: n, Table: first.Name})
 		}
+	} else if first.JSON != nil {
+		jt, err := d.jsonTableRows(first.JSON, args, first.Alias)
+		if err != nil {
+			return nil, nil, err
+		}
+		rows = jt.rows
+		cols = jt.cols
 	} else {
 		var t *Table
 		var err error
@@ -2292,6 +2299,9 @@ type joinedRows struct {
 }
 
 func (d *DB) tableRowsForJoin(ref xtable, args []any, tx *Tx) (joinedRows, error) {
+	if ref.JSON != nil {
+		return d.jsonTableRows(ref.JSON, args, ref.Alias)
+	}
 	if ref.Sub != nil {
 		rs, err := d.selectX(context.Background(), ref.Sub, args, tx)
 		if err != nil {

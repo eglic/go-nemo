@@ -31,7 +31,23 @@ SELECT user_setting.$.user_id FROM user_setting;
 - `ALTER JSON TABLE ... MODIFY PROTOTYPE ADD` 改写原型文本；
 - `DROP TABLE` 按 `metadata.tables.engine` 分发到 JSON 引擎。
 
-限制：JSON 集合**不支持显式事务**（单文档原子，自动提交）；对象数组子表已删除，等 `JSON_TABLE` 表函数（P3）。
+限制：JSON 集合**不支持显式事务**（单文档原子，自动提交）。
+
+对象数组不再生成隐藏子表，改用 `JSON_TABLE` 表函数：
+
+```sql
+SELECT jt.sku, jt.qty
+FROM JSON_TABLE(
+  '{"items":[{"sku":"A","qty":2},{"sku":"B"}]}',
+  '$.items[*]' COLUMNS (sku TEXT PATH '$.sku', qty INT PATH '$.qty')
+) AS jt
+JOIN tag t ON t.sku = jt.sku;
+```
+
+- `COLUMNS` 列类型可为普通标量或 `JSONB`（保留节点，可继续 `json_extract`）；`PATH` 缺省 `'$'`；
+- 路径不含 `[*]` 而指向数组时自动逐元素展开；空数组/路径不存在返回 0 行；
+- 源表达式是 JSONB/JSON 文本/ARRAY/DICT，可与普通表 JOIN；
+- 旧 `<table>__<field>` 子表已删除，测试已迁移到 `JSON_TABLE`。
 
 路径索引：`CREATE INDEX i_tags ON c ($.tags[*])`、`DROP INDEX`；路径支持 `$.a`、`$.a.b`、`$.a[0]`、`$.items[*].sku`。单表 `WHERE` 的 `AND` 等值/比较条件（`$.path = / > / >= / < / <= 字面量`，或原型字段形式）会先用索引取候选文档再物化，其余条件仍由 WHERE 复核。数值比较下推时会把非数值标签（null/布尔/字符串）作为安全超集纳入候选，因此跨类型比较（布尔按数值、字符串按文本）结果仍然正确。
 
