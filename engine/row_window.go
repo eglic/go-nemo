@@ -103,15 +103,6 @@ func (w *rowWindow) dropTable(table string) {
 	}
 }
 
-func (w *rowWindow) dropRow(key rowKey) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if el, ok := w.entries[key]; ok {
-		w.lru.Remove(el)
-		delete(w.entries, key)
-	}
-}
-
 func (w *rowWindow) snapshotStats() rowWindowStats {
 	w.mu.Lock()
 	defer w.mu.Unlock()

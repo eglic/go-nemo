@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	CipherAlgorithm     = "nss-cipher/1"
 	cipherDefaultLength = 12
 	cipherMinLength     = 4
 	cipherMaxLength     = 64

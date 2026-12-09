@@ -30,13 +30,6 @@ type JSONFieldDef struct {
 	ChildTable  string         `json:"child_table,omitempty"`
 }
 
-func (t *Table) jsonDef() *JSONTableDef {
-	if t == nil {
-		return nil
-	}
-	return t.JSON
-}
-
 func (d *DB) ensureJSONDoc(table string, cols []Column, row Row) error {
 	t := d.tables[table]
 	if t == nil || t.JSON == nil {

@@ -41,11 +41,6 @@ func (c *rowCtx) get(table, name string) (Value, bool) {
 	return NullValue(), false
 }
 
-func (c *rowCtx) clone() *rowCtx {
-	n := &rowCtx{values: append([]Value(nil), c.values...), names: c.names, scopes: c.scopes, winRow: c.winRow}
-	return n
-}
-
 type evalEnv struct {
 	db         *DB
 	args       []any
@@ -1314,13 +1309,6 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 	return Result{RowsAffected: int64(len(indices)), LastInsertID: lastID, RowIndices: indices}, nil
 }
 
-func firstConflictCol(m map[int]bool) int {
-	for i := range m {
-		return i
-	}
-	return 0
-}
-
 // checkNotNull enforces column-level NOT NULL on a complete candidate row.
 // PRIMARY KEY and AUTOINCREMENT columns carry Nullable=false as well.
 func normalizeCases(cols []Column, row Row) {
@@ -2340,11 +2328,6 @@ func isAggregate(name string) bool {
 		return true
 	}
 	return false
-}
-
-func distinctRows(rows []Row) []Row {
-	out, _ := distinctRowsWithCtx(rows, nil)
-	return out
 }
 
 func distinctRowsWithCtx(rows []Row, src []*rowCtx) ([]Row, []*rowCtx) {

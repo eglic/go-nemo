@@ -91,11 +91,6 @@ func (rs *ResultSet) ensureColumnTypes() {
 	}
 }
 
-type rowRef struct {
-	Table string `json:"table"`
-	Index int    `json:"index"`
-}
-
 // DB is an embedded database handle; it is safe for concurrent use.
 type DB struct {
 	dir     string
@@ -438,20 +433,6 @@ func isRowVisible(flags []uint8, i int) bool {
 func (d *DB) logPageWrite(id uint64, before, after Page) (uint64, error) {
 	payload := makePageImagePayload(id, before, after)
 	return d.wal.append(walTypePageWrite, d.walTxn, payload)
-}
-
-// flushInTxn persists pages as part of an existing transaction.
-func (d *DB) flushInTxn(txID uint64) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return wrapError(ErrorInvalid, ErrInvalid, "database is closed")
-	}
-	old := d.walTxn
-	d.walTxn = txID
-	err := d.persistPages()
-	d.walTxn = old
-	return err
 }
 
 // loadPages restores tables, sequences, views and indexes from data.nm.

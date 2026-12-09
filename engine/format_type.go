@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strconv"
 )
 
 func serializeValue(v Value) ([]byte, error) {
@@ -488,6 +487,3 @@ func readJSONNode(b []byte, off int) (any, int, error) {
 		return nil, off, fmt.Errorf("invalid JSON node type %d", tag)
 	}
 }
-
-// Number parsing helper for JSON functions.
-func parseNumber(s string) (float64, error) { return strconv.ParseFloat(s, 64) }
