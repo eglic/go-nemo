@@ -27,7 +27,7 @@
 <td><a class="table-link" href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table" aria-hidden="true"></i><span>{{.Name}}</span></a></td>
 <td class="wrap">{{if .Comment}}{{.Comment}}{{else}}<span class="muted">—</span>{{end}}</td>
 <td><span class="num">{{len .Columns}}</span></td>
-<td>{{if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag local">本地</span>{{end}}</td>
+<td>{{if eq .Engine "json"}}<span class="tag">JSON 引擎</span>{{else if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag local">本地</span>{{end}}</td>
 </tr>{{end}}
 </tbody>
 </table>

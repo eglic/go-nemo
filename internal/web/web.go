@@ -57,6 +57,7 @@ type tableSummary struct {
 	FullName string
 	Columns  []engine.ColumnInfo
 	External bool
+	Engine   string
 	Comment  string
 }
 
@@ -214,7 +215,25 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		if i := strings.IndexByte(base, '.'); i > 0 {
 			base = base[i+1:]
 		}
-		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: t.Name, Columns: t.Columns, External: t.External, Comment: t.Comment})
+		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: t.Name, Columns: t.Columns, External: t.External, Engine: "nemo", Comment: t.Comment})
+	}
+	// JSON 集合都属于 main schema；原型字段作为列展示，`$` 是完整文档。
+	jsonCols, err := s.cfg.DB.JSONCollections()
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, c := range jsonCols {
+		v := byName["main"]
+		if v == nil {
+			v = &schemaView{Name: "main"}
+			byName["main"] = v
+		}
+		cols := make([]engine.ColumnInfo, 0, len(c.Def.Fields)+1)
+		for _, f := range c.Def.Fields {
+			cols = append(cols, jsonFieldColumn(f))
+		}
+		cols = append(cols, engine.ColumnInfo{Name: "$", Type: "JSONB", Nullable: true})
+		v.Tables = append(v.Tables, tableSummary{Name: c.Name, FullName: c.Name, Columns: cols, Engine: "json"})
 	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {
@@ -228,7 +247,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		}
 	}
 	sortSchemaList(out)
-	return out, len(cat.Tables), nil
+	return out, len(cat.Tables) + len(jsonCols), nil
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -735,4 +754,20 @@ func tailLines(path string, limit int) []string {
 		lines = lines[len(lines)-limit:]
 	}
 	return lines
+}
+
+// jsonFieldColumn projects a prototype field for the table page.
+func jsonFieldColumn(f engine.JSONFieldDef) engine.ColumnInfo {
+	typ := f.Spec
+	if typ == "" {
+		if f.ObjectArray || len(f.Children) > 0 {
+			typ = "JSONB"
+		} else {
+			typ = f.Type.Name()
+			if f.Type == engine.TypeEnum && f.EnumName != "" {
+				typ = f.EnumName
+			}
+		}
+	}
+	return engine.ColumnInfo{Name: f.Name, Type: typ, Nullable: !f.Required, PrimaryKey: f.Key}
 }

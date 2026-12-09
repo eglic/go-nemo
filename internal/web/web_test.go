@@ -187,3 +187,72 @@ func TestDevMaterializesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestJSONCollectionPages checks JSON collections appear in the schema page,
+// their table page renders documents, and the query API returns them.
+func TestJSONCollectionPages(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE JSON TABLE c PROTOTYPE {
+		id: BIGINT REQUIRED PRIMARY KEY,
+		name: VARCHAR(16),
+		items: OBJECT ARRAY { sku: TEXT }
+	} ALLOW EXTRA`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO c(id, $) VALUES
+		(1, '{"id":1,"name":"a","items":[{"sku":"A"}]}'),
+		(2, '{"id":2,"name":"b"}')`, nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("schema page = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{"c", "JSON 引擎"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("schema page missing %q", want)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/c", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("table page = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{"每行是一个 JSON 文档", "JSON 引擎", "sku", "items"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("table page missing %q", want)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT id, $ FROM c ORDER BY id","schema":"main"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("api query = %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		OK   bool       `json:"ok"`
+		Rows [][]string `json:"rows"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || len(got.Rows) != 2 || !strings.Contains(got.Rows[0][1], `"name":"a"`) {
+		t.Fatalf("api rows = %+v", got.Rows)
+	}
+}
