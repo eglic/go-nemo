@@ -17,10 +17,9 @@ import (
 )
 
 const (
-	exitOK      = 0
-	exitError   = 1
-	exitUsage   = 2
-	exitNotImpl = 3
+	exitOK    = 0
+	exitError = 1
+	exitUsage = 2
 )
 
 const (
@@ -176,16 +175,6 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 		positional = append(positional, a)
 	}
 	return fs.Parse(append(flags, positional...))
-}
-
-func errorCode(err error) int {
-	if err == nil {
-		return exitOK
-	}
-	if errors.Is(err, flag.ErrHelp) {
-		return exitOK
-	}
-	return exitError
 }
 
 func printError(w io.Writer, err error) {

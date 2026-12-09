@@ -29,14 +29,6 @@ type HistoryEntry struct {
 	SQL    string
 }
 
-func (e HistoryEntry) ShortSQL() string {
-	s := strings.TrimSpace(strings.ReplaceAll(e.SQL, "\n", " "))
-	if len([]rune(s)) > 120 {
-		return string([]rune(s)[:120]) + "..."
-	}
-	return s
-}
-
 type historyXML struct {
 	XMLName xml.Name      `xml:"Notebook"`
 	Entries []historyNode `xml:"Query"`
