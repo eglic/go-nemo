@@ -140,7 +140,10 @@ type DB struct {
 	// lengthTruncate switches length-overflow handling from error (default)
 	// to truncation for CHAR/VARCHAR/BYTEA columns.
 	lengthTruncate atomic.Bool
-	errLog         *errorLogger
+	// json engine is opened lazily; jsonMu guards the lazy open.
+	jsonMu  sync.Mutex
+	jsonEng *jsonEngine
+	errLog  *errorLogger
 	// rows is the bounded LRU window of decoded rows. Shared tables resolve
 	// rowAt() through it so resident row values stay O(buffer pool).
 	rows            *rowWindow
@@ -914,6 +917,14 @@ func (d *DB) Close() error {
 			d.logError(nil, "close", err)
 		}
 	}
+	d.jsonMu.Lock()
+	if d.jsonEng != nil {
+		if e := d.jsonEng.Close(); err == nil {
+			err = e
+		}
+		d.jsonEng = nil
+	}
+	d.jsonMu.Unlock()
 	_ = d.errLog.close()
 	d.closed = true
 	// The final header flush in pf.close() must not append to a closed WAL.

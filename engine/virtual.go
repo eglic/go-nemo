@@ -57,6 +57,9 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 			// 虚拟元数据关系不属于任何存储引擎。
 			addRow(StringOf(TypeText, "metadata"), StringValue(name), StringOf(TypeText, "VIEW"), StringValue(""), BoolValue(false), NullValue())
 		}
+		for _, c := range d.jsonCollectionsIfAny() {
+			addRow(StringOf(TypeText, "main"), StringValue(c.Name), StringOf(TypeText, "BASE TABLE"), StringValue(""), BoolValue(false), StringOf(TypeText, "json"))
+		}
 	case "columns":
 		add(addText("table_schema"), addText("table_name"), addInt("ordinal_position"), addText("column_name"), addText("data_type"),
 			addBool("is_nullable"), addText("column_default"), addInt("character_maximum_length"), addBool("is_primary_key"), addBool("is_unique"), addText("comment"))
