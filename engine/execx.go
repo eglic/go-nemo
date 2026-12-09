@@ -3302,6 +3302,9 @@ func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (V
 	}
 	seen := map[string]bool{}
 	var sum float64
+	var intSum int64
+	intOnly := true
+	intOverflow := false
 	count := 0
 	var min, max Value
 	for _, row := range env.agg.rows {
@@ -3329,6 +3332,19 @@ func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (V
 				max = v
 			}
 		}
+		switch v.Kind {
+		case TypeBoolean, TypeSmallInt, TypeInteger, TypeBigInt:
+			if intOnly {
+				if (v.I > 0 && intSum > math.MaxInt64-v.I) || (v.I < 0 && intSum < math.MinInt64-v.I) {
+					intOverflow = true
+					intOnly = false
+				} else {
+					intSum += v.I
+				}
+			}
+		default:
+			intOnly = false
+		}
 		sum += valueNumber(v)
 		count++
 	}
@@ -3338,6 +3354,12 @@ func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (V
 	case "sum":
 		if count == 0 {
 			return NullValue(), nil
+		}
+		if intOverflow {
+			return NullValue(), fmt.Errorf("integer overflow in sum()")
+		}
+		if intOnly {
+			return IntValue(intSum), nil
 		}
 		return FloatValue(sum), nil
 	case "avg":
