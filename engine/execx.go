@@ -2499,6 +2499,9 @@ func expandProjection(proj []xproj, cols []Column, table string) ([]xproj, []str
 	for _, p := range proj {
 		if p.Star {
 			for _, c := range cols {
+				if c.Hidden {
+					continue
+				}
 				out = append(out, xproj{E: &colExpr{Table: c.Table, Name: c.Name}, Alias: c.Name})
 				names = append(names, c.Name)
 			}

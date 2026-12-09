@@ -1488,16 +1488,21 @@ func (p *xparser) parseJSONField() (JSONFieldDef, error) {
 			}
 		}
 	} else if p.acceptSym("{") {
-		depth := 1
-		for depth > 0 && p.cur().kind != tokEOF {
-			t := p.next()
-			if t.kind == tokSymbol && t.text == "{" {
-				depth++
-			} else if t.kind == tokSymbol && t.text == "}" {
-				depth--
+		// 嵌套对象也解析子字段（与 OBJECT ARRAY 一致）：原型校验/投影需要类型。
+		f.Type = TypeJSONB
+		for !p.sym("}") && p.cur().kind != tokEOF {
+			child, err := p.parseJSONField()
+			if err != nil {
+				return f, err
+			}
+			f.Children = append(f.Children, child)
+			if !p.acceptSym(",") {
+				break
 			}
 		}
-		f.Type = TypeJSONB
+		if err := p.expectSym("}"); err != nil {
+			return f, err
+		}
 	} else {
 		full, err := p.parseTypeSpec()
 		if err != nil {

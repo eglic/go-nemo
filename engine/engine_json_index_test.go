@@ -5,7 +5,6 @@ package engine
 import (
 	"bytes"
 	"strconv"
-	"strings"
 	"testing"
 )
 
@@ -312,8 +311,16 @@ func TestJSONIndexRangePlanner(t *testing.T) {
 		`{"id":104,"num":null}`,
 		`{"id":105,"num":"42"}`,
 	}
+	// 混合类型文档走引擎 API：SQL 原型校验现在会拒绝类型不符的字段，
+	// 但索引/规划器仍需对历史或引擎直写的混合类型文档保持正确。
+	eng := db.jsonEngineIfExists()
 	for _, doc := range extras {
-		if _, err := db.Exec(ctx, `INSERT INTO c(id, $) VALUES (`+strings.Split(strings.Split(doc, `"id":`)[1], ",")[0]+`, '`+doc+`')`, nil); err != nil {
+		node := jsonTestNode(t, doc)
+		payload, err := encodeJSONDocument(node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.NewDocument("c", payload); err != nil {
 			t.Fatalf("insert extra %s: %v", doc, err)
 		}
 	}

@@ -85,6 +85,9 @@ type Column struct {
 	Comment   string `json:"comment,omitempty"`
 	EnumName  string `json:"enum_name,omitempty"`
 	CaseMode  string `json:"case_mode,omitempty"`
+	// Hidden columns exist for engine internals (JSON __id/__version) and are
+	// skipped by SELECT * but remain addressable by name.
+	Hidden bool `json:"-"`
 }
 
 type tupleColumn struct {

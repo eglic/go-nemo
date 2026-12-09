@@ -274,8 +274,8 @@ func (d *DB) jsonTableFromDocs(c *jsonCollection, docs []jsonDocRow) (*Table, er
 		cols = append(cols, Column{Name: f.Name, Type: t, Nullable: !f.Required})
 	}
 	cols = append(cols, Column{Name: "$", Type: TypeJSONB, Nullable: true})
-	cols = append(cols, Column{Name: "__version", Type: TypeBigInt, Nullable: false})
-	cols = append(cols, Column{Name: "__id", Type: TypeBigInt, Nullable: false})
+	cols = append(cols, Column{Name: "__version", Type: TypeBigInt, Nullable: false, Hidden: true})
+	cols = append(cols, Column{Name: "__id", Type: TypeBigInt, Nullable: false, Hidden: true})
 	table := &Table{Name: c.Name, Cols: cols}
 	for _, entry := range docs {
 		row := make(Row, 0, len(cols))
@@ -354,10 +354,9 @@ func (d *DB) jsonInsertSQL(eng *jsonEngine, c *jsonCollection, s *xinsert, args 
 			}
 			setJSONField(doc, col, node)
 		}
-		if !suppliedDollar {
-			if err := finishJSONDoc(def, doc); err != nil {
-				return Result{}, err
-			}
+		_ = suppliedDollar
+		if err := finalizeJSONDocument(def, doc); err != nil {
+			return Result{}, err
 		}
 		payload, err := encodeJSONDocument(doc)
 		if err != nil {
@@ -399,40 +398,6 @@ func setJSONField(doc *jsonNode, name string, value *jsonNode) {
 	doc.obj = append(doc.obj, jsonField{key: name, value: value})
 }
 
-// finishJSONDoc applies prototype defaults/required checks to a document that
-// was built from individual columns.
-func finishJSONDoc(def *JSONTableDef, doc *jsonNode) error {
-	known := make(map[string]bool, len(def.Fields))
-	for _, f := range def.Fields {
-		known[f.Name] = true
-	}
-	for _, f := range def.Fields {
-		value := jsonFieldLookup(doc, f.Name)
-		if value == nil {
-			if f.HasDefault {
-				node, err := valueToJSONNode(f.Default, jsonColumnType(f))
-				if err != nil {
-					return err
-				}
-				setJSONField(doc, f.Name, node)
-				continue
-			}
-			if f.Required {
-				return wrapError(ErrorConstraint, ErrConstraint, "JSON field %s is required", f.Name)
-			}
-			continue
-		}
-	}
-	if !def.AllowExtra {
-		for i := range doc.obj {
-			if !known[doc.obj[i].key] {
-				return wrapError(ErrorConstraint, ErrConstraint, "JSON field %s is not allowed", doc.obj[i].key)
-			}
-		}
-	}
-	return nil
-}
-
 func jsonFieldLookup(doc *jsonNode, name string) *jsonNode {
 	if doc == nil || doc.tag != jsonTagObject {
 		return nil
@@ -448,6 +413,10 @@ func jsonFieldLookup(doc *jsonNode, name string) *jsonNode {
 // jsonUpdateSQL applies SET clauses to matching documents (top-level fields or
 // the whole `$` document) and rewrites them.
 func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args []any) (Result, error) {
+	def, err := parseJSONPrototype(c.Prototype)
+	if err != nil {
+		return Result{}, err
+	}
 	table, err := d.jsonVirtualTable(eng, c)
 	if err != nil {
 		return Result{}, err
@@ -466,7 +435,15 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 				continue
 			}
 		}
-		up := jsonDocUpdate{ID: uint64(row[idIdx].I), Sets: map[string]*jsonNode{}, ExpectedVersion: expectedVersion}
+		id := uint64(row[idIdx].I)
+		payload, _, err := eng.GetDocument(c.Name, id)
+		if err != nil {
+			return Result{}, err
+		}
+		doc, err := decodeJSONDocument(payload)
+		if err != nil {
+			return Result{}, err
+		}
 		for _, set := range s.Sets {
 			v, err := evalX(set.E, d.jsonRowCtx(table, row), env)
 			if err != nil {
@@ -477,19 +454,19 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 				if err != nil {
 					return Result{}, err
 				}
-				up.Document = node
+				doc = node
 				continue
 			}
-			node, err := valueToJSONNode(v, TypeJSONB)
+			node, err := valueToJSONNode(v, jsonTableFieldType(def, set.Col))
 			if err != nil {
 				return Result{}, err
 			}
-			up.Sets[set.Col] = node
+			setJSONField(doc, set.Col, node)
 		}
-		if up.Document != nil {
-			up.Sets = nil
+		if err := finalizeJSONDocument(def, doc); err != nil {
+			return Result{}, err
 		}
-		updates = append(updates, up)
+		updates = append(updates, jsonDocUpdate{ID: id, Document: doc, ExpectedVersion: expectedVersion})
 	}
 	applied, err := eng.UpdateDocuments(c.Name, updates)
 	if err != nil {

@@ -76,6 +76,22 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 					BoolValue(c.Nullable), def, IntValue(int64(c.Length)), BoolValue(c.PrimaryKey), BoolValue(c.Unique), StringValue(c.Comment))
 			}
 		}
+		for _, c := range d.jsonCollectionsIfAny() {
+			def, err := parseJSONPrototype(c.Prototype)
+			if err != nil {
+				continue
+			}
+			for i, f := range def.Fields {
+				var defVal Value = NullValue()
+				if f.HasDefault {
+					defVal = StringValue(f.Default.String())
+				}
+				// JSON 原型字段的 $ 文档不进入 metadata.columns。
+				addRow(StringOf(TypeText, "main"), StringValue(c.Name), IntValue(int64(i+1)), StringValue(f.Name),
+					StringValue(jsonColumnType(f).Name()), BoolValue(!f.Required), defVal, IntValue(0),
+					BoolValue(f.Key), BoolValue(false), StringValue(""))
+			}
+		}
 	case "sequences":
 		add(addText("sequence_name"), addInt("start_value"), addInt("current_value"), addInt("increment_by"), addInt("minimum_value"), addInt("maximum_value"), addBool("cycle"))
 		for _, s := range cat.Sequences {
