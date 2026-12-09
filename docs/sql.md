@@ -38,6 +38,7 @@ SELECT user_setting.$.user_id FROM user_setting;
 | `@@error_log` | 读写 | 错误日志开关 |
 | `@@point_precision` | 读写 | POINT 显示精度 |
 | `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
+| `@@length_overflow` | 读写 | 超长值处理：`error`（缺省，报错）或 `truncate`（按声明长度截断） |
 | `@@password_salt` | 只读 | 16 位密码盐；Web/database/sql 返回 16 个星号，CLI 返回明文 |
 
 ### 新函数
@@ -131,7 +132,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | `COMMENT ON TABLE/COLUMN` | 持久化表/列注释 |
 | `VACUUM` | 接受，实际执行刷新 |
 
-列类型说明：NEMO 表只收短类型。`TEXT` 请改用 FT 表、`BLOB` 用 LFS 引擎、`JSON`/`JSONB` 用 JSON 表；`ALTER TABLE ... ADD COLUMN` 与 `ALTER COLUMN ... TYPE` 同样拒绝。`CREATE JSON TABLE` 原型字段不受此限制。
+列类型说明：NEMO 表只收短类型。`TEXT` 请改用 FT 表、`BLOB` 用 LFS 引擎、`JSON`/`JSONB` 用 JSON 表；`ALTER TABLE ... ADD COLUMN` 与 `ALTER COLUMN ... TYPE` 同样拒绝。`CREATE JSON TABLE` 原型字段不受此限制。声明长度上限：`CHAR(N)` N ≤ 512、`VARCHAR(N)` N ≤ 1024 码点、`BYTEA(N)` N ≤ 512 字节，超限在 DDL 阶段直接拒绝。
 
 列级约束说明：
 

@@ -13,11 +13,11 @@
 | FT 表 | `id` + `text` + 隐藏检索字段 | 规划中 |
 | LFS | `id` + 虚拟 `BLOB`（读文件）+ Meta | 不着急；业务层用 NEMO 表管元数据、目录管文件内容 |
 
-NEMO 表引擎的规划上限：`CHAR` ≤ 512 字节、`VARCHAR(N)` ≤ 1024 个 UTF-8 码点、短 `BYTEA` ≤ 512 字节。`TEXT`/`BLOB`/`JSON`/`JSONB` 已不再作为 NEMO 表列类型（`CREATE TABLE`/`ALTER TABLE` 报错并给出替代引擎）。`CREATE NEMO TABLE` 用于显式声明默认引擎，`DROP TABLE` 不带引擎。JSON 表原型（`CREATE JSON TABLE ... PROTOTYPE`）是 JSON 引擎自己的类型空间，原型字段仍可写 `TEXT`。
+NEMO 表的声明长度上限（已强制）：`CHAR(N)` N ≤ 512、`VARCHAR(N)` N ≤ 1024（UTF-8 码点）、`BYTEA(N)` N ≤ 512 字节；省缺长度不校验（仍受单行 ~8KB 限制）。`TEXT`/`BLOB`/`JSON`/`JSONB` 已不再作为 NEMO 表列类型（`CREATE TABLE`/`ALTER TABLE` 报错并给出替代引擎）。`CREATE NEMO TABLE` 用于显式声明默认引擎，`DROP TABLE` 不带引擎。JSON 表原型（`CREATE JSON TABLE ... PROTOTYPE`）是 JSON 引擎自己的类型空间，原型字段仍可写 `TEXT`。
 
 ## 类型
 
-类型名大小写不敏感。`VARCHAR(N)` 按 UTF-8 码点校验长度；`CHAR`/短 `BYTEA` 目前只解析长度修饰符，规划中的上限见上文引擎归属表。
+类型名大小写不敏感。插入/更新时按声明长度校验：`CHAR`/`VARCHAR(N)` 按 UTF-8 码点，`BYTEA(N)` 按字节。默认超长报 `value too long`；`SET @@length_overflow = truncate` 改为按声明长度截断（变量是进程内数据库设置，与 `@@point_precision` 一样，重新打开数据库回到 `error`；见 [SQL 参考](sql.md#系统变量)）。
 
 | TypeID | SQL 名称 | 别名 | 说明 |
 | ---: | --- | --- | --- |
