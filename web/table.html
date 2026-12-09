@@ -31,6 +31,17 @@
 </div>
 </section>
 
+{{if .Table.JSONIndexes}}
+<section class="panel">
+<div class="panel-head"><div><h2>路径索引</h2><p class="panel-sub">JSON 集合的路径索引，查询时用于等值/数值范围下推。</p></div><span class="count">{{len .Table.JSONIndexes}}</span></div>
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">路径</th></tr></thead>
+<tbody>{{range .Table.JSONIndexes}}<tr><td><span class="strong">{{.Name}}</span></td><td><span class="mono">{{.Path}}</span></td></tr>{{end}}</tbody>
+</table>
+</div>
+</section>
+{{end}}
 <section class="panel">
 <div class="panel-head">
 <div><h2>数据</h2><p class="panel-sub">第 {{.Table.Offset}} 行起，共 {{.Table.Total}} 行</p></div>

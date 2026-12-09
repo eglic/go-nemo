@@ -210,6 +210,9 @@ func TestJSONCollectionPages(t *testing.T) {
 		(2, '{"id":2,"name":"b"}')`, nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `CREATE INDEX c_name ON c ($.name)`, nil); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +235,7 @@ func TestJSONCollectionPages(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("table page = %d: %s", rec.Code, rec.Body.String())
 	}
-	for _, want := range []string{"每行是一个 JSON 文档", "JSON 引擎", "sku", "items"} {
+	for _, want := range []string{"每行是一个 JSON 文档", "JSON 引擎", "sku", "items", "路径索引", "c_name", "$.name"} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("table page missing %q", want)
 		}

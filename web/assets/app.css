@@ -505,3 +505,16 @@ pre.code code { background:transparent; padding:0; color:inherit; }
 @media (max-width: 720px) {
   .query-highlight { padding:12px; }
 }
+
+/* JSON 单元格：折叠 summary + 展开后的 pretty 文本 */
+.json-cell summary {
+  cursor: pointer; font-family: var(--mono); font-size: 12px;
+  color: #93c5fd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.json-cell summary:hover { color: #bfdbfe; }
+.json-cell pre {
+  margin: 8px 0 0; padding: 10px; max-height: 320px; overflow: auto;
+  font: 12px/1.6 var(--mono); color: #e2e8f0;
+  background: rgba(15, 23, 42, .55); border-radius: 8px;
+  white-space: pre-wrap; overflow-wrap: break-word;
+}

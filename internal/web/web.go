@@ -56,9 +56,10 @@ type tableSummary struct {
 	Name     string
 	FullName string
 	Columns  []engine.ColumnInfo
-	External bool
-	Engine   string
-	Comment  string
+	External    bool
+	Engine      string
+	Comment     string
+	JSONIndexes []engine.JSONIndexInfo
 }
 
 type tableView struct {
@@ -233,7 +234,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 			cols = append(cols, jsonFieldColumn(f))
 		}
 		cols = append(cols, engine.ColumnInfo{Name: "$", Type: "JSONB", Nullable: true})
-		v.Tables = append(v.Tables, tableSummary{Name: c.Name, FullName: c.Name, Columns: cols, Engine: "json"})
+		v.Tables = append(v.Tables, tableSummary{Name: c.Name, FullName: c.Name, Columns: cols, Engine: "json", JSONIndexes: c.Indexes})
 	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {

@@ -100,6 +100,35 @@
     });
   }
 
+  // JSON 单元格：把 `{...}` / `[...]` 文本折叠成可展开的 pretty 视图。
+  function prettyJSON(text) {
+    try {
+      return JSON.stringify(JSON.parse(text), null, 2);
+    } catch (e) {
+      return null;
+    }
+  }
+  function enhanceJSONCells() {
+    document.querySelectorAll("table.data-table td").forEach(function (td) {
+      if (td.querySelector("details")) return;
+      const text = td.textContent.trim();
+      if (!text.startsWith("{") && !text.startsWith("[")) return;
+      const pretty = prettyJSON(text);
+      if (pretty === null) return;
+      td.textContent = "";
+      const details = document.createElement("details");
+      details.className = "json-cell";
+      const summary = document.createElement("summary");
+      summary.textContent = text.length > 64 ? text.slice(0, 64) + "…" : text;
+      const pre = document.createElement("pre");
+      pre.textContent = pretty;
+      details.appendChild(summary);
+      details.appendChild(pre);
+      td.appendChild(details);
+    });
+  }
+  enhanceJSONCells();
+
   ping();
   setInterval(ping, 5000);
 })();
