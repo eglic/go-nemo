@@ -30,7 +30,7 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 | `file:./data/mydb` | 去掉前缀后按目录路径 |
 | `nss-nemo://./data/mydb` | 去掉前缀后按目录路径 |
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 新段按引擎前缀命名：NEMO 从 `N00000001.wal` 起（JSON/KV 规划为 `J*`/`K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`json.nm`（JSON 引擎）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
 `.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔，表在首次查询时物化。
 
@@ -199,3 +199,25 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 | --- | --- | --- |
 | 2026-12-07 | 0.4 | 合并 master 0.4 线；CLI/Web 合并主线、Python 绑定移除 |
 | 2026-12-08 | 0.4 | state v7、CHECKPOINT、SQLite 下推、ENUM、JSON TABLE |
+
+## JSON 表（JSON 引擎）在 CLI 下的现状
+
+SQL 层面 JSON 表完全可用：`-c`/`-f` 里直接 `CREATE JSON TABLE`、`INSERT ... $`、`SELECT $`、`UPDATE/DELETE`、`JSON_TABLE`、`CREATE INDEX ... ($.path)`、`WHERE __version = n` 的 CAS 都可以。
+
+需要注意的特别之处：
+
+| 工具/命令 | 现状 | 说明 |
+| --- | --- | --- |
+| `-c` / `-f` / 交互 SQL | ✅ | 与普通 SQL 相同；JSONB 结果按 JSON 文本输出 |
+| `.tables` | ⚠ 只列 NEMO 表 | JSON 集合用 `SELECT table_name FROM metadata.tables WHERE engine = 'json'` |
+| `.schemas` / `.enums` / `.sequences` | ✅ | 元数据来自 NEMO catalog；JSON 集合不参与 schema |
+| `info` | ⚠ | `tables:` 计数不含 JSON 集合；`data.nm` 大小不包含 `json.nm` |
+| `dump --ddl` | ❌ 不含 JSON 表 | 目前遍历 NEMO catalog；JSON 原型尚未生成 DDL |
+| `dump --data --table <JSON集合>` | ❌ 报 table does not exist | 数据导出走 NEMO catalog，需用 `SELECT $ FROM ...` 手工导出 |
+| `archive` / `extract` | ❌ 只打包 `data.nm` | **JSON 数据不在备份里**；`json.nm` 未纳入 archive 成员 |
+| `vacuum` | ⚠ 仅 NEMO | JSON 引擎的压缩靠关闭时自动 Compact 或引擎内置 `Compact()` |
+| `load` / `extract` | 依赖 dump SQL | JSON 表无法从当前 dump 恢复 |
+
+因此当前**备份 JSON 数据**的可靠做法是：停机后直接复制整个数据库目录（含 `json.nm`），不要只依赖 `archive`；SQL 恢复需自行导出 `SELECT $` 再 `INSERT INTO ... ($) VALUES (...)`。
+
+规划中的 CLI 适配：`.tables` 标注 engine、`info` 统计 `json.nm` 与 JSON 集合数、`dump --ddl` 输出 `CREATE JSON TABLE ... PROTOTYPE`、`dump --data` 用 `$` 文档生成 INSERT、`archive` 纳入 `json.nm`（归档格式版本升级）。

@@ -68,3 +68,17 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 W
 Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。`/folder` 只允许浏览数据库目录及其子目录，`..` 和目录外路径会被拒绝。模式列表、文件列表使用 Font Awesome 图标；Font Awesome 资源从 nss-ui 复制，许可证随资源放在 `web/assets/font/awesome/LICENSE.txt`。
 
 默认使用 `go:embed` 打进二进制的 `web/`，部署时不需要额外目录。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。当前没有复制 nss-ui 的 GPL 资源，使用项目自带的轻量 CSS。
+
+## JSON 表在 Web 控制台下的现状
+
+| 页面/能力 | 现状 | 说明 |
+| --- | --- | --- |
+| 查询页 `/query`、`/api/query` | ✅ 完全可用 | JSON 集合的 DDL/DML/JSON_TABLE/CAS 都能执行；JSONB 结果按 JSON 文本展示 |
+| 首页统计 | ⚠ | 表数来自 NEMO catalog，不含 JSON 集合 |
+| 模式页 `/db/main` | ❌ 不列 JSON 集合 | 表列表来自 NEMO catalog |
+| 表页 `/db/main/<集合>` | ❌ 404 | 表页走 `DB.Scan`（只认 NEMO 表）；JSON 集合只能从查询页访问 |
+| 帮助页 `/help` | ✅ | 已包含 CREATE JSON TABLE 示例 |
+| `--readonly` | ❌ JSON 集合不可读 | JSON 引擎当前不支持只读打开（恢复需要重写页），因此只读 Web 里查询 JSON 集合会报错 |
+| 历史/排序/分页 | ✅ | 查询历史对所有 SQL 一视同仁 |
+
+规划中的 Web 适配：模式页与首页列出 JSON 集合（engine 标记）、表页对 JSON 集合走 `SELECT * FROM <集合>` 分页、`--readonly` 支持只读打开 JSON 引擎（或在只读模式下明确提示不可用）。
