@@ -4,42 +4,7 @@
 
 ## 类型
 
-类型名大小写不敏感，列定义中的长度、精度等修饰符可被解析，但当前不参与约束或校验。
-
-| TypeID | SQL 名称 | 别名 | 说明 |
-| ---: | --- | --- | --- |
-| 0 | `NULL` | 无 | 仅作为表达式空值 |
-| 1 | `BOOLEAN` | `BOOL` | 1 字节 |
-| 2 | `SMALLINT` | `INT2`、`TINYINT` | 2 字节 |
-| 3 | `INTEGER` | `INT`、`INT4` | 4 字节 |
-| 4 | `BIGINT` | `INT8`、`LONG`、`SERIAL`、`BIGSERIAL` | 8 字节；`LONG`/`SERIAL` 只是类型别名，自增需 `AUTOINCREMENT` |
-| 5 | `REAL` | `FLOAT4` | 4 字节浮点 |
-| 6 | `DOUBLE` | `DOUBLE PRECISION`、`FLOAT8`、`FLOAT` | 8 字节浮点 |
-| 7 | `NUMERIC` | `DECIMAL` | scaled `int64` 定点数 |
-| 8 | `CHAR` | `BPCHAR` | 长度不校验 |
-| 9 | `VARCHAR` | `STRING`、`CHARACTER VARYING` | `VARCHAR(N)` 长度校验；可加 `LOWER`/`UPPER` 修饰 |
-| 10 | `TEXT` | 无 | 变长文本 |
-| 11 | `BYTEA` | `BLOB`、`BINARY`、`BYTES` | 原始字节；文本输入按 hex 解析 |
-| 12 | `DATE` | 无 | epoch 天数 |
-| 13 | `TIME` | 无 | 当日微秒数 |
-| 14 | `TIMESTAMP` | 无 | epoch 微秒 |
-| 15 | `TIMESTAMPTZ` | 无 | 存储同 `TIMESTAMP`，不做时区转换 |
-| 16 | `INTERVAL` | 无 | 月、日、微秒三段；仅表达式/函数结果，不能建表列 |
-| 17 | `UUID` | 无 | 16 字节 |
-| 18 | `JSON` | 无 | 历史内部类型；不能建普通表列，后续由 JSON 表取代 |
-| 19 | `JSONB` | 无 | 仅供 JSON 表内部使用；不能建普通表列 |
-| 20 | `DICT` | 无 | 字符串键到任意 `Value` 的映射，不是仅 `str:str` |
-| 21 | `ARRAY` | 无 | 值数组；无数组字面量语法 |
-| 22 | `ENUM` | 无 | 全局 `CREATE TYPE ... AS ENUM`；普通表可用 |
-| 23 | `BIT` | 无 | 位串文本 |
-| 24 | `VARBIT` | 无 | 变长位串文本 |
-| 25 | `INET` | 无 | 网络地址文本 |
-| 26 | `CIDR` | 无 | 网段文本 |
-| 27 | `MACADDR` | 无 | MAC 地址文本 |
-| 28 | `RANGE` | 无 | 范围文本 |
-| 30 | `POINT` | 无 | 1、2 或 3 维点；坐标按 float64 存储 |
-
-复合类型（`ARRAY`、`DICT`、`JSON`、`JSONB`、`ENUM`、`INTERVAL`、`RANGE`）主要作为函数结果或内部类型使用；SQL 字面量与通用 `CAST` 支持不完整。`JSON`/`JSONB` 不能出现在普通表列定义中，`INTERVAL` 不能作为表列类型；JSON 表与原型是后续独立能力。日期时间列按整数或函数产生的值存储，ISO 文本主要在时间函数中解析，列级文本转换不保证。
+类型名大小写不敏感；类型表、别名、长度上限与引擎归属见[类型参考](types.md)。这里只保留 SQL 语法层面的说明。
 
 ### JSON TABLE（基础）
 
@@ -140,37 +105,6 @@ WHERE name = 'eglic' AND passwd = PASSWD('123456');
 ### 条件语句
 
 nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内的过程式 `IF`。目前只有 `CASE` 表达式和 DDL 的 `IF [NOT] EXISTS` 子句。
-
-### ENUM 类型
-
-ENUM 是全局类型，普通表可以直接使用：
-
-```sql
-CREATE TYPE mood AS ENUM ('happy', 'sad');
-CREATE TABLE t (id INT PRIMARY KEY, m mood);
-```
-
-不接受内联匿名 `ENUM(...)` 列定义；ENUM 定义随 state 持久化，`dump --ddl` 会输出 `CREATE TYPE`。
-
-### POINT 与输出精度
-
-`POINT` 接受三种构造：
-
-```sql
-POINT(0.1)
-POINT(0.1, 0.2)
-POINT(0.1, 0.2, 0.3)
-```
-
-坐标以完整 `float64` 存储；输出的坐标位数由数据库级运行时变量控制，不改变存储：
-
-```sql
-SET @@POINT_PRECISION = 6;      -- 默认 6
-SET @@DECIMAL_PRECISION = 8;    -- 默认 8，NUMERIC 输出最多保留 8 位小数
-SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
-```
-
-`POINT` 输出形如 `POINT(0.100000, 0.200000)`。`@@DECIMAL_PRECISION` 只影响 `NUMERIC` 的显示，不影响内部计算或索引键。两个变量是进程内数据库设置，重新打开数据库回到默认值。
 
 ## 语句
 

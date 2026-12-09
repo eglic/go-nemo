@@ -45,7 +45,7 @@ var maxRecordBytes = func() int {
 }()
 
 // checkRecordSize rejects records that cannot fit an empty table page. The
-// NM table engine keeps rows short; long payloads belong to the FT/LFS/JSON
+// NEMO table engine keeps rows short; long payloads belong to the FT/LFS/JSON
 // engines instead of overflow chains.
 func checkRecordSize(b []byte) error {
 	if len(b) > maxRecordBytes {

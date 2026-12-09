@@ -298,7 +298,8 @@ inventory.db   -> inventory schema
 | 文档 | 内容 |
 | --- | --- |
 | [架构](docs/architecture.md) | 分层、存储、事务与 WAL |
-| [SQL 参考](docs/sql.md) | 类型、语句、表达式与限制 |
+| [SQL 参考](docs/sql.md) | 语句、表达式与限制 |
+| [类型参考](docs/types.md) | 类型面、长度上限与引擎归属 |
 | [CLI](docs/tools.md) | 命令、Shell、导入导出 |
 | [函数](docs/functions.md) | 聚合、窗口、JSON、口令函数 |
 | [兼容性](docs/compatibility.md) | 格式版本、API 边界与升级规则 |

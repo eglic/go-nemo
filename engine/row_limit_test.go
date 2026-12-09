@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// TestOversizedRowRejectedWithoutGrowingFile pins the NM table engine row
+// TestOversizedRowRejectedWithoutGrowingFile pins the NEMO table engine row
 // limit: a record that cannot fit an empty table page is rejected before any
 // page is allocated, so repeated failures must not grow data.nm (the old path
 // allocated a page first and leaked one 8KB page per rejected insert).
