@@ -55,7 +55,7 @@ func (j *jsonEngine) rebuildCollectionLocked(c *jsonCollection) error {
 	}
 	oldRoot := c.DocRoot
 	c.DocRoot = newRoot
-	j.pf.btreeReleaseTree(oldRoot)
+	j.deferFreeTree(oldRoot)
 
 	// 索引树：值是 docID，可用批量构建。
 	for i := range c.Indexes {
@@ -87,7 +87,7 @@ func (j *jsonEngine) rebuildCollectionLocked(c *jsonCollection) error {
 		}
 		oldIdx := idx.Root
 		idx.Root = newIdxRoot
-		j.pf.btreeReleaseTree(oldIdx)
+		j.deferFreeTree(oldIdx)
 	}
 	c.dirtyDeletes = 0
 	return nil
