@@ -347,7 +347,7 @@ API 下用独立基准跑，而不是放进 CI。
 | `SELECT *` 内部列 | ✅ 已隐藏（Column.Hidden），显式 `__id`/`__version` 仍可查 | — |
 | `ALTER JSON TABLE` | 只支持 `MODIFY PROTOTYPE ADD`；MODIFY/DROP 未实现 | 原型演进受限 |
 | WAL 运行时截断 | ✅ 每次提交 flushHeader（数据文件 fsync）后删除已关闭段，长会话只保留当前段 | — |
-| B+ 树删除 | 只删条目不合并页；文档/索引树会留空叶与碎片，checkpoint 重建未做 | 删除多的负载空间与查询效率下降 |
+| B+ 树删除/压缩 | ✅ 删除时摘除空叶/空内部页、单孩子根折叠；`Compact()` 从存活文档重建文档树与索引树，Close 在删除数 ≥64 时自动压缩 | 部分填充叶仍可能碎片化（靠 Compact 整理） |
 | 崩溃测试 | ✅ 子进程真实硬杀（Windows TerminateProcess / Unix SIGKILL）后重开验证；未提交页图的 undo 有独立用例（flushHeader 后、commit 前崩溃） | — |
 | 读写并发 | 写操作串行化；读在写提交期间可能读到刚被释放/复用的旧 chunk（读已提交、单文档原子，未做引用计数/延迟释放） | 高并发更新与读取存在竞态风险 |
 | `JSON_TABLE` | ✅ 支持相关（lateral）源、INNER/CROSS/LEFT JOIN、空数组 LEFT 保留 NULL 行；仍无 NESTED PATH / FOR ORDINALITY / 错误列 | 复杂嵌套展开受限 |

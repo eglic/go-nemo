@@ -159,3 +159,77 @@ func TestBTreeMultikeyUnion(t *testing.T) {
 		t.Fatalf("key survived remove-all-values: %v", got)
 	}
 }
+
+// TestBTreeDeleteMergesEmptyPages checks deletes remove empty leaves/pages and
+// collapse the root, instead of leaving holes in the tree.
+func TestBTreeDeleteMergesEmptyPages(t *testing.T) {
+	pf, _ := openTestPagedFile(t)
+	defer pf.close()
+	root := uint64(0)
+	const n = 1500
+	for i := 0; i < n; i++ {
+		var err error
+		root, err = pf.btreePut(root, btreeTestKey(i), []uint64{uint64(i)}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	freeBefore := pf.freePageCount()
+	for i := 0; i < n; i++ {
+		var err error
+		root, err = pf.btreeRemove(root, btreeTestKey(i), nil)
+		if err != nil {
+			t.Fatalf("remove %d: %v", i, err)
+		}
+	}
+	if root != 0 {
+		t.Fatalf("tree root after deleting all = %d, want 0", root)
+	}
+	if pf.freePageCount() <= freeBefore {
+		t.Fatalf("pages not returned: %d -> %d", freeBefore, pf.freePageCount())
+	}
+	// 部分删除：树中不允许留下空叶/空内部页
+	root = 0
+	for i := 0; i < n; i++ {
+		var err error
+		root, err = pf.btreePut(root, btreeTestKey(i), []uint64{uint64(i)}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < n/2; i++ {
+		var err error
+		root, err = pf.btreeRemove(root, btreeTestKey(i), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if root == 0 {
+		t.Fatal("tree emptied too early")
+	}
+	seen := map[uint64]bool{}
+	var walk func(uint64)
+	walk = func(id uint64) {
+		if !validPageID(id) || seen[id] {
+			return
+		}
+		seen[id] = true
+		p, err := pf.readPage(id)
+		if err != nil {
+			t.Fatalf("page %d: %v", id, err)
+		}
+		node, err := btreeNodeFromPage(p)
+		if err != nil {
+			t.Fatalf("page %d: %v", id, err)
+		}
+		if len(node.entries) == 0 {
+			t.Fatalf("empty tree page %d left behind", id)
+		}
+		if node.kind == btreeInternal {
+			for _, e := range node.entries {
+				walk(e.child)
+			}
+		}
+	}
+	walk(root)
+}

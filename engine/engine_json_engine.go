@@ -32,6 +32,9 @@ type jsonCollection struct {
 	NextDocID uint64
 	DocRoot   uint64
 	Indexes   []jsonIndex
+	// dirtyDeletes counts removals since the last rebuild; used to decide
+	// whether Close should compact the trees. Not persisted.
+	dirtyDeletes int
 }
 
 // jsonEngine owns json.nm and its J-prefixed WAL.
@@ -112,6 +115,9 @@ func openJSONEngine(dir string) (*jsonEngine, error) {
 func (j *jsonEngine) Close() error {
 	if j.closed {
 		return nil
+	}
+	if err := j.compactOnClose(); err != nil {
+		return err
 	}
 	j.closed = true
 	j.pf.setWALHook(nil)
@@ -458,6 +464,7 @@ func (j *jsonEngine) deleteLocked(c *jsonCollection, id uint64, expectedVersion 
 	if err := j.pf.freeJSONDoc(ref.chunkRoot); err != nil {
 		return false, err
 	}
+	c.dirtyDeletes++
 	return true, nil
 }
 
