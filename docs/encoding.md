@@ -295,7 +295,22 @@ Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/col
 
 ### 7.2 编码版本与对象/数组
 
-文档首字节是**编码版本**（当前 `1`）。v1 为紧凑编码（本规范描述）；32B 标量槽与 STRING 10% 余量（原地 patch 所需）规划为 **v2**，读取端需同时支持 v1/v2。
+文档首字节是**编码版本**：`1` = 紧凑编码（旧文档，只读兼容），`2` = 当前写入版本（32B 标量槽 + 字符串余量）。读取端同时支持 v1/v2。
+
+v2 节点：
+
+| 类型 | 布局 |
+| :-- | :-- |
+| 标量（null/false/true/int/double/numeric/uuid/date/time/timestamp/timestampTZ） | 固定 **32B cell**：1B tag + payload + 0 填充 |
+| string/bytes | 1B tag + u32 len + u32 **cap** + bytes + 0 填充到 cap；cap = len + max(8, len/10) |
+| array/object | 与 v1 相同（count + ord/off 表 + 子节点，偏移为文档内绝对偏移） |
+
+原地 patch 规则（`engine_json_patch.go`）：
+
+- 顶层字段；标量 → 覆盖原 32B cell（可换标量 tag）；
+- 字符串 → 新长度 ≤ 原 cap 时覆盖 len/数据，cap 不变；
+- 新字段、变长超余量、`$` 整文档替换、跨 chunk 边界 → 回退整文档重写；
+- 只重写受影响的 chunk 页 + id→DocRef（crc/version 更新）。
 
 - 对象键按字节序排序存储，`offTable[i]` 是第 i 个（排序后）字段相对负载起点的偏移；`ordTable[i]` 是该字段的原始插入序号，输出时按 `ord` 还原顺序（不存原文也能保序）。
 - 重复键在写入时拒绝（`duplicate JSON key`）；字段数 ≤ 65535。
@@ -337,7 +352,7 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 | 7.3 chunk 页（PageType=7） | ✅ 已实现，负载容量 8132B |
 | 7.4 DocRef（3×u64） | ✅ 已实现 |
 | 集合目录 `JSC1` | ✅ 已实现（名字/原型/NextDocID/DocRoot） |
-| 编码 v2（32B 标量槽、STRING 余量、原地 patch） | ⏳ 未实现 |
+| 编码 v2（32B 标量槽、STRING 余量、原地 patch） | ✅ 已实现（v1 可读） |
 | 7.5 路径索引键 | ⏳ 设计，未实现 |
 
 ### 7.7 与 NEMO 的边界

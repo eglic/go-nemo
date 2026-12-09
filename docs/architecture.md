@@ -44,6 +44,7 @@ flowchart LR
 | `engine/engine_json_engine.go` | JSON 引擎：json.nm、J*.wal、集合目录 JSC1、CRUD、恢复 |
 | `engine/engine_json_sql.go` | JSON 集合的 SQL 表面：虚拟表、INSERT/UPDATE/DELETE、原型校验 |
 | `engine/engine_json_access.go` | DB 懒加载 JSON 引擎与元数据暴露 |
+| `engine/engine_json_patch.go` | v2 原地补丁：标量槽/字符串余量覆盖、跨 chunk 回退 |
 | `engine/btree_mutate.go` | B+ 树增量 put/remove（分裂/删除，供 JSON 与索引使用） |
 | `engine/index.go`、`btree.go` | 索引探测与磁盘 B+ 树 |
 | `engine/wal.go` | WAL 段、记录、analysis/redo/undo、checkpoint |
