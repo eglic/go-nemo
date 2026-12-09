@@ -114,7 +114,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | --- | --- |
 | `CREATE SCHEMA` | `CREATE SCHEMA [IF NOT EXISTS] name` |
 | `DROP SCHEMA` | `DROP SCHEMA [IF EXISTS] name`；非空 schema 拒绝 |
-| `CREATE TABLE` | 列定义、列级/表级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY`、`COMMENT`；`CREATE NEMO TABLE` 是默认引擎的显式写法，与 `CREATE TABLE` 同义 |
+| `CREATE TABLE` | 列定义、列级/表级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY`、`COMMENT`；`CREATE NEMO TABLE` 是默认引擎的显式写法，与 `CREATE TABLE` 同义。列类型不接受 `TEXT`/`BLOB`/`JSON`/`JSONB`（报 `NEMO 引擎不支持列类型 …`） |
 | `DROP TABLE` | `DROP TABLE [IF EXISTS] name`；不写引擎，按元数据里的 engine 处理 |
 | `ALTER TABLE` | `ADD [COLUMN]`、`DROP [COLUMN]`、`RENAME COLUMN`、`RENAME TO`、`COMMENT='...'` |
 | `CREATE INDEX` | `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table(col)`；单列 |
@@ -130,6 +130,8 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | `CHECKPOINT` | 落盘 state/header/master 并截断旧 WAL 段 |
 | `COMMENT ON TABLE/COLUMN` | 持久化表/列注释 |
 | `VACUUM` | 接受，实际执行刷新 |
+
+列类型说明：NEMO 表只收短类型。`TEXT` 请改用 FT 表、`BLOB` 用 LFS 引擎、`JSON`/`JSONB` 用 JSON 表；`ALTER TABLE ... ADD COLUMN` 与 `ALTER COLUMN ... TYPE` 同样拒绝。`CREATE JSON TABLE` 原型字段不受此限制。
 
 列级约束说明：
 

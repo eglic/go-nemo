@@ -7,13 +7,13 @@
 | 引擎 | 类型面 | 状态 |
 | --- | --- | --- |
 | NEMO 表（默认引擎） | 定长/短变长类型：`BOOLEAN`、`SMALLINT`、`INTEGER`、`BIGINT`、`REAL`、`DOUBLE`、`NUMERIC`、`CHAR`、`VARCHAR`、`DATE`、`TIME`、`TIMESTAMP`、`TIMESTAMPTZ`、`UUID`、`ENUM`、`BIT`、`VARBIT`、`INET`、`CIDR`、`MACADDR`、`RANGE`、`POINT`；`BYTEA` 仅限短字节 | 已实现；单行须放进一个表页（约 8KB，超出报 `row too large`，见[架构](architecture.md)） |
-| NEMO 表（默认引擎） | `TEXT`、`BLOB`/`BYTEA`（长字节）、`JSON`、`JSONB` | 当前借用 NEMO 表存储，**规划迁出**：`TEXT` → FT 表、长 `BLOB` → LFS 引擎、`JSON`/`JSONB` → JSON 表 |
+| —（已从 NEMO 表移除） | `TEXT`、`BLOB`、`JSON`、`JSONB` | **CREATE TABLE / ALTER TABLE 直接拒绝**，报 `NEMO 引擎不支持列类型 …`：`TEXT` → FT 表、`BLOB` → LFS 引擎、`JSON`/`JSONB` → JSON 表 |
 | JSON 表 | 文档 + 路径索引，独立 WAL（`J*.wal`） | 规划中 |
 | KV 表 | `KEY-VALUE` / `KEY-HASH`，独立 WAL（`K*.wal`） | 规划中 |
 | FT 表 | `id` + `text` + 隐藏检索字段 | 规划中 |
 | LFS | `id` + 虚拟 `BLOB`（读文件）+ Meta | 不着急；业务层用 NEMO 表管元数据、目录管文件内容 |
 
-NEMO 表引擎的规划上限：`CHAR` ≤ 512 字节、`VARCHAR(N)` ≤ 1024 个 UTF-8 码点、短 `BYTEA` ≤ 512 字节；`TEXT`/`BLOB`/`JSON`/`JSONB` 不再作为 NEMO 表列类型。`CREATE NEMO TABLE` 用于显式声明默认引擎，`DROP TABLE` 不带引擎。
+NEMO 表引擎的规划上限：`CHAR` ≤ 512 字节、`VARCHAR(N)` ≤ 1024 个 UTF-8 码点、短 `BYTEA` ≤ 512 字节。`TEXT`/`BLOB`/`JSON`/`JSONB` 已不再作为 NEMO 表列类型（`CREATE TABLE`/`ALTER TABLE` 报错并给出替代引擎）。`CREATE NEMO TABLE` 用于显式声明默认引擎，`DROP TABLE` 不带引擎。JSON 表原型（`CREATE JSON TABLE ... PROTOTYPE`）是 JSON 引擎自己的类型空间，原型字段仍可写 `TEXT`。
 
 ## 类型
 
