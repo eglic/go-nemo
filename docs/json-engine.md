@@ -344,6 +344,7 @@ API 下用独立基准跑，而不是放进 CI。
 | :-- | :-- | :-- |
 | 原型校验 | 仅 `INSERT` 的**列方式**校验 REQUIRED/默认值/ALLOW EXTRA；`$` 插入与 `UPDATE` 不校验；字段/嵌套类型不做强制转换 | 可写入不符合原型的文档 |
 | `metadata.columns` | 未列出 JSON 集合的投影列 | 信息模式不完整 |
+| `SELECT *` 内部列 | 会带出 `__id`/`__version`（显式列名可查，但 `*` 未隐藏） | 结果集多出内部列 |
 | `ALTER JSON TABLE` | 只支持 `MODIFY PROTOTYPE ADD`；MODIFY/DROP 未实现 | 原型演进受限 |
 | WAL 运行时截断 | 只在打开/关闭清段；长会话中 J 段（256MB 轮转）持续累积 | 磁盘增长 |
 | B+ 树删除 | 只删条目不合并页；文档/索引树会留空叶与碎片，checkpoint 重建未做 | 删除多的负载空间与查询效率下降 |
