@@ -281,7 +281,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		}
 		d.passwordSalt = salt
 	}
-	wm, err := newWALManager(filepath.Join(dir, "wal"))
+	wm, err := newWALManager(filepath.Join(dir, "wal"), walPrefixNemo)
 	if err != nil {
 		_ = pf.close()
 		return fail(err)

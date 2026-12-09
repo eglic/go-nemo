@@ -110,3 +110,114 @@ func readJSONChunk(p Page) (docID uint64, chunkOffset uint32, data []byte, next 
 	start := pageHeaderSize + jsonChunkHeaderSize
 	return docID, chunkOffset, p[start : start+used], next, nil
 }
+
+// jsonDocChecksum is the document CRC stored in DocRef.
+func jsonDocChecksum(payload []byte) uint32 { return calculateChecksum(payload) }
+
+// writeJSONDoc writes payload as a chunk chain and returns the root page id.
+// Pages are allocated first so a mid-way failure can return them to the free
+// set instead of leaking; writes go through writePageDirty so the caller's WAL
+// hook (J prefix) records the page images.
+func (pf *PagedFile) writeJSONDoc(docID uint64, payload []byte) (uint64, error) {
+	chunks, err := splitJSONDoc(payload)
+	if err != nil {
+		return 0, err
+	}
+	type chunkPage struct {
+		id uint64
+		p  Page
+	}
+	pages := make([]chunkPage, 0, len(chunks))
+	release := func() {
+		ids := make([]uint64, 0, len(pages))
+		for _, cp := range pages {
+			ids = append(ids, cp.id)
+		}
+		pf.releasePages(ids)
+	}
+	for range chunks {
+		id, p, err := pf.allocatePage()
+		if err != nil {
+			release()
+			return 0, err
+		}
+		pages = append(pages, chunkPage{id: id, p: p})
+	}
+	for i := range chunks {
+		next := invalidPageID
+		if i+1 < len(pages) {
+			next = pages[i+1].id
+		}
+		if err := writeJSONChunk(pages[i].p, docID, uint32(i*jsonChunkCapacity), chunks[i], next); err != nil {
+			release()
+			return 0, err
+		}
+		if err := pf.writePageDirty(pages[i].id, pages[i].p); err != nil {
+			release()
+			return 0, err
+		}
+	}
+	return pages[0].id, nil
+}
+
+// readJSONDoc validates and reassembles a document chunk chain.
+func (pf *PagedFile) readJSONDoc(docID uint64, ref jsonDocRef) ([]byte, error) {
+	if !validPageID(ref.chunkRoot) {
+		return nil, fmt.Errorf("invalid JSON chunk root %d", ref.chunkRoot)
+	}
+	out := make([]byte, 0, ref.totalLen)
+	next := ref.chunkRoot
+	want := uint32(0)
+	for count := 0; validPageID(next); count++ {
+		if count >= maxJSONDocChunks {
+			return nil, fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunks)
+		}
+		p, err := pf.readPage(next)
+		if err != nil {
+			return nil, err
+		}
+		pageDoc, chunkOff, data, n, err := readJSONChunk(p)
+		if err != nil {
+			return nil, fmt.Errorf("JSON chunk %d: %v", next, err)
+		}
+		if pageDoc != docID {
+			return nil, fmt.Errorf("JSON chunk %d belongs to document %d, want %d", next, pageDoc, docID)
+		}
+		if chunkOff != want {
+			return nil, fmt.Errorf("JSON chunk %d offset %d, want %d", next, chunkOff, want)
+		}
+		out = append(out, data...)
+		want += uint32(len(data))
+		next = n
+	}
+	if uint32(len(out)) != ref.totalLen {
+		return nil, fmt.Errorf("JSON document length %d, want %d", len(out), ref.totalLen)
+	}
+	if got := jsonDocChecksum(out); got != ref.crc {
+		return nil, fmt.Errorf("JSON document checksum mismatch")
+	}
+	return out, nil
+}
+
+// freeJSONDoc releases every chunk page of a document.
+func (pf *PagedFile) freeJSONDoc(chunkRoot uint64) error {
+	var ids []uint64
+	next := chunkRoot
+	for count := 0; validPageID(next); count++ {
+		if count >= maxJSONDocChunks {
+			return fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunks)
+		}
+		p, err := pf.readPage(next)
+		if err != nil {
+			return err
+		}
+		_, _, _, n, err := readJSONChunk(p)
+		if err != nil {
+			return fmt.Errorf("JSON chunk %d: %v", next, err)
+		}
+		ids = append(ids, next)
+		next = n
+	}
+	pf.releasePages(ids)
+	return nil
+}

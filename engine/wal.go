@@ -119,8 +119,14 @@ func walSegmentName(prefix string, id uint64) string {
 	return fmt.Sprintf("%s%08d.wal", prefix, id)
 }
 
+// walSegmentPath is the NEMO shorthand; engines with their own WAL pass their
+// prefix through walSegmentPathFor.
 func walSegmentPath(dir string, id uint64) string {
-	return filepath.Join(dir, walSegmentName(walPrefixNemo, id))
+	return walSegmentPathFor(dir, walPrefixNemo, id)
+}
+
+func walSegmentPathFor(dir, prefix string, id uint64) string {
+	return filepath.Join(dir, walSegmentName(prefix, id))
 }
 
 // hasValidWalRecordAfter reports whether a checksum-valid record starts at or
@@ -135,7 +141,12 @@ func hasValidWalRecordAfter(b []byte, start int) bool {
 	return false
 }
 
+// readWALRecords is the NEMO shorthand for recoverers that only know NEMO.
 func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, error) {
+	return readWALRecordsFor(dir, walPrefixNemo)
+}
+
+func readWALRecordsFor(dir, prefix string) ([]walRecord, map[uint64][2]uint64, uint64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -149,11 +160,11 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 		if e.IsDir() || filepath.Ext(name) != ".wal" {
 			continue
 		}
-		// 其它引擎的段（J/K 前缀）不属于 NEMO，跳过即可。
-		if !strings.HasPrefix(name, walPrefixNemo) {
+		// 只读取本引擎前缀的段，其它引擎的日志互不干扰。
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		stem := strings.TrimPrefix(strings.TrimSuffix(name, ".wal"), walPrefixNemo)
+		stem := strings.TrimPrefix(strings.TrimSuffix(name, ".wal"), prefix)
 		if len(stem) != 8 {
 			return nil, nil, 0, fmt.Errorf("invalid WAL segment filename %q", name)
 		}
@@ -169,7 +180,7 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 	segments := make(map[uint64][2]uint64)
 	var last uint64
 	for _, id := range ids {
-		b, err := os.ReadFile(walSegmentPath(dir, id))
+		b, err := os.ReadFile(walSegmentPathFor(dir, prefix, id))
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -201,7 +212,7 @@ func readWALRecords(dir string) ([]walRecord, map[uint64][2]uint64, uint64, erro
 				// Corruption before later valid records is still fatal.
 				if !hasValidWalRecordAfter(b, off+1) {
 					b = b[:off]
-					if err := os.WriteFile(walSegmentPath(dir, id), b, 0o644); err != nil {
+					if err := os.WriteFile(walSegmentPathFor(dir, prefix, id), b, 0o644); err != nil {
 						return nil, nil, 0, err
 					}
 					break
@@ -263,6 +274,7 @@ type walTxnState struct {
 type walManager struct {
 	mu         sync.Mutex
 	dir        string
+	prefix     string
 	file       *os.File
 	segmentID  uint64
 	segments   map[uint64][2]uint64
@@ -273,16 +285,17 @@ type walManager struct {
 	maxTxnID   uint64
 }
 
-func newWALManager(dir string) (*walManager, error) {
+func newWALManager(dir, prefix string) (*walManager, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	records, segments, last, err := readWALRecords(dir)
+	records, segments, last, err := readWALRecordsFor(dir, prefix)
 	if err != nil {
 		return nil, err
 	}
 	w := &walManager{
 		dir:        dir,
+		prefix:     prefix,
 		segments:   segments,
 		nextLSN:    last + 1,
 		flushedLSN: last,
@@ -313,7 +326,7 @@ func newWALManager(dir string) (*walManager, error) {
 		putU32(hdr, 4, walSegVersion)
 		putU64(hdr, 8, id)
 		putU64(hdr, 16, w.nextLSN)
-		if err := os.WriteFile(walSegmentPath(dir, id), hdr, 0o644); err != nil {
+		if err := os.WriteFile(walSegmentPathFor(dir, prefix, id), hdr, 0o644); err != nil {
 			return nil, err
 		}
 		w.segmentID = id
@@ -325,7 +338,7 @@ func newWALManager(dir string) (*walManager, error) {
 			}
 		}
 	}
-	f, err := os.OpenFile(walSegmentPath(dir, w.segmentID), os.O_RDWR|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(walSegmentPathFor(dir, prefix, w.segmentID), os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -412,10 +425,10 @@ func (w *walManager) rollSegmentLocked() error {
 	putU32(hdr, 4, walSegVersion)
 	putU64(hdr, 8, id)
 	putU64(hdr, 16, w.nextLSN)
-	if err := os.WriteFile(walSegmentPath(w.dir, id), hdr, 0o644); err != nil {
+	if err := os.WriteFile(walSegmentPathFor(w.dir, w.prefix, id), hdr, 0o644); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(walSegmentPath(w.dir, id), os.O_RDWR|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(walSegmentPathFor(w.dir, w.prefix, id), os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
@@ -472,7 +485,7 @@ func (w *walManager) truncateBefore(firstRequired uint64) error {
 		if id == w.segmentID || (rng[1] != 0 && rng[1] >= firstRequired) {
 			continue
 		}
-		if err := os.Remove(walSegmentPath(w.dir, id)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(walSegmentPathFor(w.dir, w.prefix, id)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		delete(w.segments, id)
