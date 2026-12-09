@@ -16,7 +16,7 @@
 | 索引 | 路径表达式索引（标量等值/范围，数组多值）；二期加倒排（containment） | MySQL 函数索引 + MongoDB multikey + PostgreSQL `jsonb_path_ops` 三条路线取长 |
 | 模式 | `CREATE JSON TABLE ... PROTOTYPE` 作为集合定义；原型字段作为"生成列"投影 | MySQL functional index / MariaDB virtual column / PG generated column 的同一思路 |
 | 与 NEMO 关系 | 同一 DB 目录、不同文件与 WAL；SQL 层可只读 JOIN | 与既定事务策略一致：NEMO 传统事务、JSON 不参与、两者不交叉 |
-| 压缩 | 一期到 P4 都不做（chunk 头留 `flags`，未来可加纯 Go snappy/zstd） | 需求确认：可以不做 |
+| 压缩 | 整文档 flate（`compress/flate`，BestSpeed）后按页切块（PageType=8）；压缩率 ≥10% 才启用，压缩文档不做原地补丁 | 不引第三方依赖、按文档生效 |
 | 隐藏子表 | P3 一次性切换到 `JSON_TABLE` 表函数，删除旧隐藏子表 | 需求确认：不做并存 |
 
 ## 1. 需求与非目标
@@ -35,7 +35,7 @@
 
 - 跨引擎事务 / 跨文档事务。
 - 任意 JSON 深路径的通用倒排索引（二期再评估）。
-- 在线 DDL、压缩（一期不做，预留标志位）。
+- 在线 DDL（JSON 原型的 MODIFY 已支持，NEMO 仍受限）。
 - 与外部参考实现（nemo-py/旧 Go 格式）的格式兼容。
 
 ## 2. 四家参考实现的可借鉴点
@@ -172,7 +172,7 @@ double:  tag(4) 8 字节 IEEE754
 
 - 写入顺序：分配 chunk 页 → 写满 → 写 B+ 树叶子 → 追加 commit 记录 → fsync。
 - 更新：先写新链，提交后释放旧链（旧链在 commit 记录之后释放，保证崩溃后要么读到旧链要么读到新链）。
-- 压缩（二期）：chunk 头 `flags` 标 snappy/zstd，读时解压。
+- 压缩：整文档 flate 流按页切块（PageType=8）；读取时一次性解压并校验 CRC；原地补丁遇到压缩块回退整文档重写。
 
 ### 5.3 版本与乐观并发
 
@@ -295,7 +295,7 @@ ALLOW EXTRA;
 | 批量写 + WAL 组提交 | ✅ | `InsertDocuments`/`UpdateDocuments`/`DeleteDocuments`；每次提交一次 fsync |
 | 对象数组子表 → `JSON_TABLE` 表函数 | ✅ | `FROM JSON_TABLE(json, path COLUMNS (col type PATH ...))`，支持 JOIN/空数组/JSONB 列；旧子表已删 |
 | 版本 CAS | ✅ | DocRef.version + `WHERE __version = n`；写操作串行化，检查/写入不可插队 |
-| 倒排索引 / 压缩 | ⏳ P4 | |
+| 倒排/containment 索引 | ⏳ P4 | 压缩已提前实现 |
 | 显式事务 | ❌ 不支持（按设计） | 单文档原子；混入事务报错 |
 
 每阶段独立可回滚（不同文件、不同 WAL 前缀；旧实现可保留到 P5）。
@@ -330,11 +330,11 @@ API 下用独立基准跑，而不是放进 CI。
 | 层 | 内容 |
 | :-- | :-- |
 | 编解码 | v2 二进制（32B 标量槽、字符串余量）、v1 只读兼容、重复键拒绝、深度 64、字段 65535、单文档 16MB |
-| 存储 | chunk 页（PageType=7）、DocRef（chunkRoot/version/len/crc）、链校验、跨块回退、空闲页 bitmap 持久化 |
+| 存储 | chunk 页（PageType=7 原始 / 8 flate 压缩流）、DocRef（chunkRoot/version/len/crc）、链校验、跨块回退、空闲页 bitmap 持久化 |
 | 目录 | JSC1 v2（集合/原型/NextDocID/DocRoot/索引），兼容 v1 |
 | WAL/恢复 | `J*.wal`、组提交（每提交一次 fsync）、只重放已提交组、页 LSN 幂等、打开/关闭清段 |
-| CRUD | 插入/覆盖/删除、批量 API、版本 CAS（`__version`）、原地补丁与回退 |
-| 索引 | 路径索引（`$.a`、`$.a.b`、`$.a[0]`、`$.items[*]`）、multikey、建索引回填、增删改维护、DROP、等值与数值范围下推、跨类型安全超集 |
+| CRUD | 插入/覆盖/删除、批量 API、版本 CAS（`__version`）、原地补丁与回退；补丁会同步维护索引 |
+| 索引 | 路径索引（`$.a`、`$.a.b`、`$.a[0]`、`$.items[*]`）、multikey、UNIQUE、建索引回填、增删改维护、DROP、等值与数值/字符串范围下推、跨类型安全超集 |
 | SQL | `CREATE/ALTER(ADD)/DROP JSON TABLE`、`SELECT`（字段/`$`/`$.path`）、`INSERT`（列/`$`）、`UPDATE`（字段/`$`）、`DELETE`、`JSON_TABLE`、JOIN、`metadata.tables.engine=json` |
 | 类型 | JSONB 一等二进制值；`JSON` 为别名；CAST 文本↔JSONB；拒绝 JSONB 隐式写入文本/标量列 |
 | 只读打开 | ✅ `OpenOptions{ReadOnly:true}` 下以只读页文件打开 `json.nm`，不建 WAL/不写页；J WAL 非空时拒绝并提示先可写恢复 |
@@ -344,9 +344,9 @@ API 下用独立基准跑，而不是放进 CI。
 | 项 | 现状 | 影响 / 计划 |
 | :-- | :-- | :-- |
 | `JSON_TABLE` 扩展 | 已支持相关（lateral）源、INNER/CROSS/LEFT JOIN；缺 NESTED PATH、FOR ORDINALITY、错误列 | 深层嵌套数组展开受限 |
-| 索引覆盖 | 字符串等值/字符串范围不下推；无倒排/containment、无唯一索引 | 部分查询全扫 |
+| 索引覆盖 | 字符串等值/范围已下推、支持 UNIQUE 路径索引；仍无倒排/containment、无复合路径索引 | 包含类查询全扫 |
 | 嵌套原型演进 | 嵌套字段的 MODIFY 需 DROP + ADD | 多一步操作 |
-| 压缩 | 未做（chunk 头预留 flags） | 空间占用 |
+| 压缩 | ✅ 整文档 flate（PageType=8），压缩率 ≥10% 才启用；压缩文档不做原地补丁 | 空间 |
 | 10 万文档基准 | 未跑（估算 ~1 分钟、~800MB） | 缺大规模数据验证 |
 | 读锁粒度 | 提交期间读被 RWMutex 挡住（先保证正确性） | 写多时读延迟 |
 | JSON CSV 导出 | 列为“原型字段 + `$`”，适合查看，不保证回灌 | 需要回灌请用 SQL dump |

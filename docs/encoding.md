@@ -329,6 +329,15 @@ payload: 8132B 可用（8192-36-8-4-4-8）
 
 链尾 next = `^0`。每页 CRC 由 PageHeader.Checksum 校验；文档级 CRC 与总长写在首 chunk 头（或 DocRef）。
 
+### 7.3.1 压缩块（PageType=8）
+
+整文档 payload 用 `compress/flate`（BestSpeed）压缩；压缩后长度 ≤ 原文 90% 才启用。压缩流按页切块，每页头与原始 chunk 相同（24B），`usedLen` 是压缩字节数：
+
+- 读取：按链拼接所有压缩页 → 一次性解压 → 校验 `totalLen`/CRC；
+- 原地补丁：遇到压缩链直接回退整文档重写（页内偏移不再对应 payload 偏移）；
+- 释放/链遍历只看页头，不解压（`readJSONChunkMeta`）；
+- 同一文档的块类型一致：整条链要么全 7、要么全 8。
+
 ### 7.4 DocRef（B+ 树 id → 文档）
 
 B+ 树 leaf 的 u64 列表承载 3 个 u64：
@@ -350,8 +359,9 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 | 7.1 节点 tag、7.2 对象/数组布局 | ✅ v1 已实现（紧凑编码） |
 | 7.3 chunk 页（PageType=7） | ✅ 已实现，负载容量 8132B |
 | 7.4 DocRef（3×u64） | ✅ 已实现 |
-| 集合目录 `JSC1` | ✅ 已实现（名字/原型/NextDocID/DocRoot） |
+| 集合目录 `JSC1` | ✅ v3：名字/原型/NextDocID/DocRoot/索引（含 UNIQUE），兼容 v1/v2 |
 | 编码 v2（32B 标量槽、STRING 余量、原地 patch） | ✅ 已实现（v1 可读） |
+| 文档压缩（整文档 flate，PageType=8） | ✅ 已实现（压缩后不做原地补丁） |
 | 7.5 路径索引键 | ⏳ 设计，未实现 |
 
 ### 7.7 与 NEMO 的边界
