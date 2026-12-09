@@ -39,7 +39,12 @@ flowchart LR
 | `engine/mvcc.go` | 行版本链、快照物化、冲突检测、版本回收 |
 | `engine/row_access.go` | 共享表的按需行解码与有界 LRU 行窗口 |
 | `engine/external*.go` | 只读 SQLite schema、简单查询下推与回退 |
-| `engine/jsontable.go` | JSON TABLE 原型、原始 Doc、路径和对象数组子表 |
+| `engine/engine_json_encoding.go` | JSON 文档编解码 v1：ord 键序、off 表、嵌套数组、重复键拒绝 |
+| `engine/engine_json_doc.go` | JSON chunk 页（PageType=7）、DocRef、链读/写/释放 |
+| `engine/engine_json_engine.go` | JSON 引擎：json.nm、J*.wal、集合目录 JSC1、CRUD、恢复 |
+| `engine/engine_json_sql.go` | JSON 集合的 SQL 表面：虚拟表、INSERT/UPDATE/DELETE、原型校验 |
+| `engine/engine_json_access.go` | DB 懒加载 JSON 引擎与元数据暴露 |
+| `engine/btree_mutate.go` | B+ 树增量 put/remove（分裂/删除，供 JSON 与索引使用） |
 | `engine/index.go`、`btree.go` | 索引探测与磁盘 B+ 树 |
 | `engine/wal.go` | WAL 段、记录、analysis/redo/undo、checkpoint |
 | `engine/engine.go` | 打开/关闭、刷页、checkpoint、恢复入口 |

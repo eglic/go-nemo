@@ -1,6 +1,6 @@
 # JSON 存储引擎设计草案
 
-状态：**草案，未实现**。实现时编解码文件按 `engine_json_*` 命名（`engine_json_encoding.go`/`engine_json_doc.go`/`engine_json_catalog.go`），字节级规范见[存储编码规范](encoding.md) §7。目标读者是后续实现者与评审者。术语：NEMO 表引擎指现有的 8KB 页关系表引擎；JSON 引擎指本文讨论的独立文档引擎。
+状态：**P1 核心已实现，P2 起待做**。实现文件按 `engine_json_*` 命名：`engine_json_encoding.go`（文档编解码 v1）、`engine_json_doc.go`（chunk/DocRef）、`engine_json_engine.go`（json.nm/J WAL/目录/CRUD）、`engine_json_sql.go`（SQL 表面）、`engine_json_access.go`（DB 懒加载）；字节级规范见[存储编码规范](encoding.md) §7。术语：NEMO 表引擎指现有的 8KB 页关系表引擎；JSON 引擎指本文讨论的独立文档引擎。
 
 ## 0. 结论与关键决策
 
@@ -275,6 +275,24 @@ ALLOW EXTRA;
 | P3 | 编码 v2（32B 标量槽 + STRING 余量）+ 原地更新（chunk 内 patch）+ 生成列投影 + `JSON_TABLE` 表函数 + **一次性删除隐藏子表** | v1/v2 读取兼容；部分更新后文档/索引一致；旧 JSON TABLE 测试全绿迁移 |
 | P4 | 倒排/containment 索引、版本 CAS、压缩（可选，纯 Go） | 基准与回归 |
 | P5 | 删除 NEMO 里的旧 JSON TABLE 实现、迁移文档 | 全仓无遗留类型与死代码 |
+
+## 10.1 实现进度（2026-12-09）
+
+| 项 | 状态 | 说明 |
+| :-- | :-- | :-- |
+| 文档编解码 v1（`ord` 键序、off 表、嵌套数组、重复键拒绝、16MB） | ✅ | `engine_json_encoding.go`，含损坏/截断/深度校验 |
+| chunk 页（PageType=7）+ DocRef 3×u64 + 链校验/释放 | ✅ | `engine_json_doc.go`；240KB 往返、重开持久化 |
+| 增量 B+ 树 put/remove（分裂、删除、multikey） | ✅ | `btree_mutate.go`（共享设施） |
+| `json.nm` + `J*.wal` 提交组、恢复、空闲页 bitmap | ✅ | 每次提交 flushHeader，等同 checkpoint；J 段自动清理 |
+| 集合目录 `JSC1`（名字/原型/NextDocID/DocRoot） | ✅ | 存于 json.nm 元数据链 |
+| CRUD + 扫描（id 升序）+ 版本 +1 | ✅ | Go API + SQL 表面 |
+| `CREATE/ALTER/DROP JSON TABLE`、`SELECT`（字段/`$`/嵌套路径）、`INSERT/UPDATE/DELETE` | ✅ | 集合虚拟表 + `jsonPathValue`；旧的 NEMO 隐藏子表已删除 |
+| 原型 Required/默认值/ALLOW EXTRA 校验 | ✅ | INSERT 时校验 |
+| 路径索引（单值/multikey）、规划器 | ⏳ P2 | 树格式已支持 multikey，键编码与维护未写 |
+| 编码 v2（32B 槽/原地 patch） | ⏳ P3 | v1 紧凑编码已冻结 |
+| 对象数组子表 → `JSON_TABLE` 表函数 | ⏳ P3 | 旧子表已删；数组以 JSON 文本列呈现 |
+| 版本 CAS / 倒排索引 / 压缩 | ⏳ P4 | |
+| 显式事务 | ❌ 不支持（按设计） | 单文档原子；混入事务报错 |
 
 每阶段独立可回滚（不同文件、不同 WAL 前缀；旧实现可保留到 P5）。
 

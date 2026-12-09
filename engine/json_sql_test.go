@@ -52,6 +52,17 @@ func TestJSONCollectionSQL(t *testing.T) {
 	if got := rs.Rows[1][2].S; !strings.Contains(got, `"user_id":2`) || !strings.Contains(got, `"view":{"size":5}`) {
 		t.Fatalf("$ document = %q", got)
 	}
+	// 嵌套路径投影（$ 列文本 + jsonPathValue）
+	if _, err := db.Exec(ctx, `INSERT INTO user_setting(user_id, $) VALUES (4, '{"user_id":4,"view":{"size":7},"items":[{"sku":"A"},{"sku":"B"}]}')`, nil); err != nil {
+		t.Fatalf("insert nested: %v", err)
+	}
+	rs, err = db.Query(ctx, "SELECT user_setting.$.view.size, user_setting.$.items[1].sku FROM user_setting WHERE user_id = 4", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 7 || rs.Rows[0][1].S != "B" {
+		t.Fatalf("nested path = %v (err %v)", rs.Rows, err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM user_setting WHERE user_id = 4", nil); err != nil {
+		t.Fatalf("delete nested row: %v", err)
+	}
 	// WHERE 过滤
 	rs, err = db.Query(ctx, "SELECT $ FROM user_setting WHERE user_id = 2", nil)
 	if err != nil || len(rs.Rows) != 1 || !strings.Contains(rs.Rows[0][0].S, `"size":5`) {
