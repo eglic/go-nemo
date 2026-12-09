@@ -146,7 +146,7 @@ func TestJSONDocChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _, _, next, err := readJSONChunk(p)
+		_, _, _, next, _, err := readJSONChunkMeta(p)
 		if err != nil {
 			t.Fatal(err)
 		}

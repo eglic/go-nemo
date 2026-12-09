@@ -7,14 +7,22 @@ package engine
 // chain allocator/wiring lands with the storage slice; these helpers are pure
 // so the byte format can be tested in isolation.
 
-import "fmt"
+import (
+	"bytes"
+	"compress/flate"
+	"fmt"
+	"io"
+)
 
 const (
 	// jsonChunkPageType is PageType 7 (DocChunk), reserved for JSON docs.
 	jsonChunkPageType PageType = 7
+	// jsonChunkCompressedPageType is PageType 8: flate-compressed chunk.
+	jsonChunkCompressedPageType PageType = 8
 	// chunk header: docID u64 + chunkOffset u32 + usedLen u32 + next u64.
 	jsonChunkHeaderSize = 8 + 4 + 4 + 8
-	// chunk payload capacity inside one 8KB page.
+	// Compressed pages use the same 24B header; a whole-document flate stream
+	// is split across them, so chunkCount can shrink compared with raw pages.
 	jsonChunkCapacity = pageSize - pageHeaderSize - jsonChunkHeaderSize
 	// maxJSONDocChunks caps a document at 16MB.
 	maxJSONDocChunks = maxJSONDocumentBytes / jsonChunkCapacity
@@ -94,11 +102,54 @@ func writeJSONChunk(p Page, docID uint64, chunkOffset uint32, data []byte, next 
 	return nil
 }
 
-// readJSONChunk decodes one chunk page.
+// writeJSONCompressedChunk fills one compressed-stream chunk page.
+func writeJSONCompressedChunk(p Page, docID uint64, chunkOffset uint32, data []byte, next uint64) error {
+	if len(data) > jsonChunkCapacity {
+		return fmt.Errorf("compressed JSON chunk too large: %d bytes", len(data))
+	}
+	h := p.header()
+	h.PageType = jsonChunkCompressedPageType
+	h.HeaderVersion = 1
+	h.PayloadSize = uint32(jsonChunkHeaderSize + len(data))
+	p.setHeader(h)
+	putU64(p, pageHeaderSize, docID)
+	putU32(p, pageHeaderSize+8, chunkOffset)
+	putU32(p, pageHeaderSize+12, uint32(len(data)))
+	putU64(p, pageHeaderSize+16, next)
+	copy(p[pageHeaderSize+jsonChunkHeaderSize:], data)
+	for i := pageHeaderSize + jsonChunkHeaderSize + len(data); i < len(p); i++ {
+		p[i] = 0
+	}
+	return nil
+}
+
+// compressJSONDoc compresses the whole payload; nil means "not worthwhile".
+func compressJSONDoc(payload []byte) []byte {
+	if len(payload) < 512 {
+		return nil
+	}
+	var buf bytes.Buffer
+	w, err := flate.NewWriter(&buf, flate.BestSpeed)
+	if err != nil {
+		return nil
+	}
+	if _, err := w.Write(payload); err != nil {
+		return nil
+	}
+	if err := w.Close(); err != nil {
+		return nil
+	}
+	if buf.Len() >= len(payload)*9/10 {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+// readJSONChunk decodes one raw chunk page.
 func readJSONChunk(p Page) (docID uint64, chunkOffset uint32, data []byte, next uint64, err error) {
 	h := p.header()
 	if h.PageType != jsonChunkPageType {
-		return 0, 0, nil, 0, fmt.Errorf("page is not a JSON chunk (type %d)", h.PageType)
+		return 0, 0, nil, 0, fmt.Errorf("page is not a raw JSON chunk (type %d)", h.PageType)
 	}
 	docID = getU64(p, pageHeaderSize)
 	chunkOffset = getU32(p, pageHeaderSize+8)
@@ -111,15 +162,64 @@ func readJSONChunk(p Page) (docID uint64, chunkOffset uint32, data []byte, next 
 	return docID, chunkOffset, p[start : start+used], next, nil
 }
 
+// readJSONChunkMeta reads chain metadata for raw and compressed pages.
+func readJSONChunkMeta(p Page) (docID uint64, chunkOffset uint32, rawLen int, next uint64, compressed bool, err error) {
+	h := p.header()
+	switch h.PageType {
+	case jsonChunkPageType, jsonChunkCompressedPageType:
+		docID = getU64(p, pageHeaderSize)
+		chunkOffset = getU32(p, pageHeaderSize+8)
+		rawLen = int(getU32(p, pageHeaderSize+12))
+		next = getU64(p, pageHeaderSize+16)
+		return docID, chunkOffset, rawLen, next, h.PageType == jsonChunkCompressedPageType, nil
+	default:
+		return 0, 0, 0, 0, false, fmt.Errorf("page is not a JSON chunk (type %d)", h.PageType)
+	}
+}
+
+// docHasCompressedChunk reports whether the chain uses compressed-stream pages.
+func (pf *PagedFile) docHasCompressedChunk(root uint64) (bool, error) {
+	next := root
+	for count := 0; validPageID(next); count++ {
+		if count >= maxJSONDocChunks {
+			return false, fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunks)
+		}
+		p, err := pf.readPage(next)
+		if err != nil {
+			return false, err
+		}
+		_, _, _, n, compressed, err := readJSONChunkMeta(p)
+		if err != nil {
+			return false, err
+		}
+		if compressed {
+			return true, nil
+		}
+		next = n
+	}
+	return false, nil
+}
+
 // jsonDocChecksum is the document CRC stored in DocRef.
 func jsonDocChecksum(payload []byte) uint32 { return calculateChecksum(payload) }
+
+// splitJSONBytes splits raw or compressed bytes into chunk payloads.
+func splitJSONBytes(data []byte, compressed bool) ([][]byte, error) {
+	return splitJSONDoc(data)
+}
 
 // writeJSONDoc writes payload as a chunk chain and returns the root page id.
 // Pages are allocated first so a mid-way failure can return them to the free
 // set instead of leaking; writes go through writePageDirty so the caller's WAL
 // hook (J prefix) records the page images.
 func (pf *PagedFile) writeJSONDoc(docID uint64, payload []byte) (uint64, error) {
-	chunks, err := splitJSONDoc(payload)
+	data := payload
+	compressed := false
+	if comp := compressJSONDoc(payload); comp != nil {
+		data = comp
+		compressed = true
+	}
+	chunks, err := splitJSONBytes(data, compressed)
 	if err != nil {
 		return 0, err
 	}
@@ -148,9 +248,16 @@ func (pf *PagedFile) writeJSONDoc(docID uint64, payload []byte) (uint64, error) 
 		if i+1 < len(pages) {
 			next = pages[i+1].id
 		}
-		if err := writeJSONChunk(pages[i].p, docID, uint32(i*jsonChunkCapacity), chunks[i], next); err != nil {
+		offset := uint32(i * jsonChunkCapacity)
+		var werr error
+		if compressed {
+			werr = writeJSONCompressedChunk(pages[i].p, docID, offset, chunks[i], next)
+		} else {
+			werr = writeJSONChunk(pages[i].p, docID, offset, chunks[i], next)
+		}
+		if werr != nil {
 			release()
-			return 0, err
+			return 0, werr
 		}
 		if err := pf.writePageDirty(pages[i].id, pages[i].p); err != nil {
 			release()
@@ -165,9 +272,18 @@ func (pf *PagedFile) readJSONDoc(docID uint64, ref jsonDocRef) ([]byte, error) {
 	if !validPageID(ref.chunkRoot) {
 		return nil, fmt.Errorf("invalid JSON chunk root %d", ref.chunkRoot)
 	}
-	out := make([]byte, 0, ref.totalLen)
+	first, err := pf.readPage(ref.chunkRoot)
+	if err != nil {
+		return nil, err
+	}
+	compressed := first.header().PageType == jsonChunkCompressedPageType
+	if !compressed && first.header().PageType != jsonChunkPageType {
+		return nil, fmt.Errorf("JSON chunk %d is not a chunk page", ref.chunkRoot)
+	}
 	next := ref.chunkRoot
 	want := uint32(0)
+	raw := make([]byte, 0, ref.totalLen)
+	var stored []byte
 	for count := 0; validPageID(next); count++ {
 		if count >= maxJSONDocChunks {
 			return nil, fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunks)
@@ -176,27 +292,52 @@ func (pf *PagedFile) readJSONDoc(docID uint64, ref jsonDocRef) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		pageDoc, chunkOff, data, n, err := readJSONChunk(p)
+		if compressed {
+			pageDoc, chunkOff, used, n, cmp, err := readJSONChunkMeta(p)
+			if err != nil || !cmp {
+				return nil, fmt.Errorf("JSON chunk %d: mixed chunk encodings", next)
+			}
+			if pageDoc != docID {
+				return nil, fmt.Errorf("JSON chunk %d belongs to document %d, want %d", next, pageDoc, docID)
+			}
+			if chunkOff != uint32(len(stored)) {
+				return nil, fmt.Errorf("JSON chunk %d offset %d, want %d", next, chunkOff, len(stored))
+			}
+			start := pageHeaderSize + jsonChunkHeaderSize
+			stored = append(stored, p[start:start+used]...)
+			want += uint32(used)
+			next = n
+		} else {
+			pageDoc, chunkOff, data, n, err := readJSONChunk(p)
+			if err != nil {
+				return nil, fmt.Errorf("JSON chunk %d: %v", next, err)
+			}
+			if pageDoc != docID {
+				return nil, fmt.Errorf("JSON chunk %d belongs to document %d, want %d", next, pageDoc, docID)
+			}
+			if chunkOff != want {
+				return nil, fmt.Errorf("JSON chunk %d offset %d, want %d", next, chunkOff, want)
+			}
+			raw = append(raw, data...)
+			want += uint32(len(data))
+			next = n
+		}
+	}
+	if compressed {
+		r := flate.NewReader(bytes.NewReader(stored))
+		raw, err = io.ReadAll(r)
+		_ = r.Close()
 		if err != nil {
-			return nil, fmt.Errorf("JSON chunk %d: %v", next, err)
+			return nil, fmt.Errorf("decompress JSON document: %v", err)
 		}
-		if pageDoc != docID {
-			return nil, fmt.Errorf("JSON chunk %d belongs to document %d, want %d", next, pageDoc, docID)
-		}
-		if chunkOff != want {
-			return nil, fmt.Errorf("JSON chunk %d offset %d, want %d", next, chunkOff, want)
-		}
-		out = append(out, data...)
-		want += uint32(len(data))
-		next = n
 	}
-	if uint32(len(out)) != ref.totalLen {
-		return nil, fmt.Errorf("JSON document length %d, want %d", len(out), ref.totalLen)
+	if uint32(len(raw)) != ref.totalLen {
+		return nil, fmt.Errorf("JSON document length %d, want %d", len(raw), ref.totalLen)
 	}
-	if got := jsonDocChecksum(out); got != ref.crc {
+	if got := jsonDocChecksum(raw); got != ref.crc {
 		return nil, fmt.Errorf("JSON document checksum mismatch")
 	}
-	return out, nil
+	return raw, nil
 }
 
 // freeJSONDoc releases every chunk page of a document.
@@ -211,7 +352,7 @@ func (pf *PagedFile) freeJSONDoc(chunkRoot uint64) error {
 		if err != nil {
 			return err
 		}
-		_, _, _, n, err := readJSONChunk(p)
+		_, _, _, n, _, err := readJSONChunkMeta(p)
 		if err != nil {
 			return fmt.Errorf("JSON chunk %d: %v", next, err)
 		}
