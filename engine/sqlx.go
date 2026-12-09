@@ -1407,7 +1407,31 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.NewName = strings.ToLower(col)
+	if strings.HasPrefix(col, "$") {
+		// JSON 引擎路径索引：CREATE INDEX i ON coll ($.a.b[*].c)
+		path := col
+		for p.acceptSym(".") {
+			name, err := p.ident()
+			if err != nil {
+				return nil, err
+			}
+			path += "." + name
+		}
+		for p.acceptSym("[") {
+			if p.acceptSym("*") {
+				path += "[*]"
+			} else {
+				t := p.next()
+				path += "[" + t.text + "]"
+			}
+			if err := p.expectSym("]"); err != nil {
+				return nil, err
+			}
+		}
+		s.NewName = path
+	} else {
+		s.NewName = strings.ToLower(col)
+	}
 	p.acceptSym(")")
 	return s, nil
 }

@@ -325,3 +325,48 @@ func uniqueIDs(ids []uint64) []uint64 {
 	}
 	return out
 }
+
+// btreePrefix returns the values of every key starting with prefix, in key
+// order. Leaf-chain scan; used by JSON path index equality lookups.
+func (pf *PagedFile) btreePrefix(root uint64, prefix []byte) ([]uint64, error) {
+	if root == 0 {
+		return nil, nil
+	}
+	node, err := pf.btreeFirstLeaf(root)
+	if err != nil {
+		return nil, err
+	}
+	var out []uint64
+	for node != nil {
+		for _, e := range node.entries {
+			key := []byte(e.key)
+			if len(key) < len(prefix) {
+				if string(key) < string(prefix) {
+					continue
+				}
+			}
+			if len(key) < len(prefix) || string(key[:len(prefix)]) != string(prefix) {
+				if string(key) > string(prefix) && !hasPrefixBytes(key, prefix) {
+					return out, nil
+				}
+				continue
+			}
+			out = append(out, e.rowIDs...)
+		}
+		if !validPageID(node.next) {
+			break
+		}
+		p, err := pf.readPage(node.next)
+		if err != nil {
+			return nil, err
+		}
+		if node, err = btreeNodeFromPage(p); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func hasPrefixBytes(b, prefix []byte) bool {
+	return len(b) >= len(prefix) && string(b[:len(prefix)]) == string(prefix)
+}

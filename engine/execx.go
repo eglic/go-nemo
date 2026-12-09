@@ -983,6 +983,9 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		return Result{}, d.Flush()
 	case "CREATE_INDEX":
+		if eng, c, ok := d.jsonCollection(s.Extra); ok {
+			return Result{}, eng.CreateIndex(c.Name, s.Name, s.NewName)
+		}
 		d.mu.Lock()
 		_, exists := d.indexes[s.Name]
 		if exists {
@@ -1010,6 +1013,13 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		d.mu.Unlock()
 		return Result{}, d.Flush()
 	case "DROP_INDEX":
+		if _, ok := d.indexes[s.Name]; !ok {
+			if eng := d.jsonEngineIfExists(); eng != nil {
+				if err := eng.DropIndexByName(s.Name); err == nil {
+					return Result{}, nil
+				}
+			}
+		}
 		d.mu.Lock()
 		_, ok := d.indexes[s.Name]
 		delete(d.indexes, s.Name)

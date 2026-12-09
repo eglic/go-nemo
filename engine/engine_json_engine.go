@@ -16,7 +16,7 @@ import (
 
 var jsonCatalogMagic = [4]byte{'J', 'S', 'C', '1'}
 
-const jsonCatalogVersion uint32 = 1
+const jsonCatalogVersion uint32 = 2
 
 // jsonCollection is one JSON table: prototype text plus its document tree.
 type jsonCollection struct {
@@ -24,6 +24,7 @@ type jsonCollection struct {
 	Prototype string
 	NextDocID uint64
 	DocRoot   uint64
+	Indexes   []jsonIndex
 }
 
 // jsonEngine owns json.nm and its J-prefixed WAL.
@@ -166,13 +167,20 @@ func encodeJSONCatalog(cols map[string]*jsonCollection) ([]byte, error) {
 		w.str(c.Prototype)
 		w.u64(c.NextDocID)
 		w.u64(c.DocRoot)
+		w.u32(uint32(len(c.Indexes)))
+		for _, idx := range c.Indexes {
+			w.str(idx.Name)
+			w.str(idx.Path)
+			w.u64(idx.Root)
+		}
 	}
 	return w.b, nil
 }
 
 func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 	r := &binReader{b: data}
-	if version := r.u32(); version != jsonCatalogVersion {
+	version := r.u32()
+	if version != 1 && version != jsonCatalogVersion {
 		return nil, fmt.Errorf("unsupported JSON catalog version %d", version)
 	}
 	count := r.u32()
@@ -188,6 +196,20 @@ func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 		}
 		c.NextDocID = r.u64()
 		c.DocRoot = r.u64()
+		if version >= 2 {
+			idxCount := r.u32()
+			for i := uint32(0); i < idxCount; i++ {
+				var idx jsonIndex
+				if idx.Name, err = r.str(); err != nil {
+					return nil, err
+				}
+				if idx.Path, err = r.str(); err != nil {
+					return nil, err
+				}
+				idx.Root = r.u64()
+				c.Indexes = append(c.Indexes, idx)
+			}
+		}
 		cols[c.Name] = c
 	}
 	if !r.empty() {
@@ -275,6 +297,9 @@ func (j *jsonEngine) DropCollection(name string) error {
 			return err
 		}
 		j.pf.btreeReleaseTree(c.DocRoot)
+		for _, idx := range c.Indexes {
+			j.pf.btreeReleaseTree(idx.Root)
+		}
 		delete(j.collections, name)
 		return j.persistCatalog()
 	})
@@ -324,6 +349,15 @@ func (j *jsonEngine) NewDocument(coll string, payload []byte) (uint64, error) {
 			return err
 		}
 		c.DocRoot = newRoot
+		if len(c.Indexes) > 0 {
+			doc, err := decodeJSONDocument(payload)
+			if err != nil {
+				return err
+			}
+			if err := j.indexDocAdd(c, id, doc); err != nil {
+				return err
+			}
+		}
 		return j.persistCatalog()
 	})
 	return id, err
@@ -339,8 +373,18 @@ func (j *jsonEngine) PutDocument(coll string, id uint64, payload []byte) (uint64
 		}
 		oldRef, oldErr := j.lookupRef(c, id)
 		version = 1
+		var oldDoc *jsonNode
 		if oldErr == nil {
 			version = oldRef.version + 1
+			if len(c.Indexes) > 0 {
+				oldPayload, err := j.pf.readJSONDoc(id, oldRef)
+				if err != nil {
+					return err
+				}
+				if oldDoc, err = decodeJSONDocument(oldPayload); err != nil {
+					return err
+				}
+			}
 		}
 		root, err := j.pf.writeJSONDoc(id, payload)
 		if err != nil {
@@ -353,6 +397,20 @@ func (j *jsonEngine) PutDocument(coll string, id uint64, payload []byte) (uint64
 			return err
 		}
 		c.DocRoot = newRoot
+		if len(c.Indexes) > 0 {
+			doc, err := decodeJSONDocument(payload)
+			if err != nil {
+				return err
+			}
+			if oldDoc != nil {
+				if err := j.indexDocRemove(c, id, oldDoc); err != nil {
+					return err
+				}
+			}
+			if err := j.indexDocAdd(c, id, doc); err != nil {
+				return err
+			}
+		}
 		if oldErr == nil {
 			if err := j.pf.freeJSONDoc(oldRef.chunkRoot); err != nil {
 				return err
@@ -388,6 +446,19 @@ func (j *jsonEngine) DeleteDocument(coll string, id uint64) error {
 		ref, err := j.lookupRef(c, id)
 		if err != nil {
 			return err
+		}
+		if len(c.Indexes) > 0 {
+			payload, err := j.pf.readJSONDoc(id, ref)
+			if err != nil {
+				return err
+			}
+			doc, err := decodeJSONDocument(payload)
+			if err != nil {
+				return err
+			}
+			if err := j.indexDocRemove(c, id, doc); err != nil {
+				return err
+			}
 		}
 		newRoot, err := j.pf.btreeRemove(c.DocRoot, jsonDocKey(id), nil)
 		if err != nil {
