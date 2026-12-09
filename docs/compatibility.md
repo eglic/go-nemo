@@ -69,3 +69,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-09 | 0.4 | JSON 原型校验补全（$ 插入/UPDATE/嵌套/类型）；SELECT * 隐藏 __id/__version；metadata.columns 列出 JSON 原型字段 |
 | 2026-12-09 | 0.4 | JSON_TABLE 支持相关（lateral）源与 LEFT JOIN 展开 |
 | 2026-12-09 | 0.4 | JSON WAL 运行时截断：提交后删除已 checkpoint 的旧段（`walMaxSegmentSize` 改为可测试变量） |
+| 2026-12-09 | 0.4 | JSON 崩溃恢复补 undo：先倒序回滚未提交页图、再正序重放已提交组；新增真实硬杀恢复测试 |

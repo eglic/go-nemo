@@ -731,6 +731,22 @@ func recoverJSONEngine(pf *PagedFile, walDir string) error {
 		}
 	}
 	applied := 0
+	// 1) 回滚未提交/已中止事务：倒序把 before 页图写回，避免崩溃前已落盘的
+	//    脏页（flushHeader 之后、commit 之前崩溃）留下半截文档。
+	for i := len(records) - 1; i >= 0; i-- {
+		r := records[i]
+		if r.Type != walTypePageWrite || committed[r.TxnID] {
+			continue
+		}
+		img, err := parsePageImage(r)
+		if err != nil {
+			return err
+		}
+		if err := pf.writeRecoveryPage(img.PageID, Page(append([]byte(nil), img.Before...))); err != nil {
+			return err
+		}
+	}
+	// 2) 重放已提交事务的 after 页图（正序）。
 	for _, r := range records {
 		if r.Type != walTypePageWrite || !committed[r.TxnID] {
 			continue
