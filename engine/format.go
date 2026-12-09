@@ -246,10 +246,11 @@ type pageWriteHook func(id uint64, before, after Page) (uint64, error)
 
 // PagedFile owns data.nm. Pages are read/written by absolute page number.
 type PagedFile struct {
-	path    string
-	file    *os.File
-	header  DatabaseHeader
-	walHook pageWriteHook
+	path     string
+	file     *os.File
+	header   DatabaseHeader
+	walHook  pageWriteHook
+	readOnly bool
 	// freePages/freeSet track reusable page ids from the NFR1 bitmap chain.
 	// They are rebuilt from disk on open and persisted on every flush.
 	freePages []uint64
@@ -283,6 +284,42 @@ func createPagedFile(path string) (*PagedFile, error) {
 		_ = f.Close()
 		return nil, err
 	}
+	return pf, nil
+}
+
+// openPagedFileReadOnly opens an existing page file without write access. It
+// is used by the JSON engine's read-only mode, where recovery/undo is refused.
+func openPagedFileReadOnly(path string) (*PagedFile, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size()%pageSize != 0 {
+		return nil, fmt.Errorf("database file size is not page aligned")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	pf := &PagedFile{path: path, file: f, readOnly: true, freeSet: make(map[uint64]bool), cache: newPageCache(0)}
+	page0, err := pf.readPage(0)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := pf.header.deserialize(page0); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	stored := pf.header.Checksum
+	pf.header.Checksum = 0
+	pf.header.serialize(page0)
+	actual := calculateChecksum(page0[:dbHeaderSize])
+	if stored != actual {
+		_ = f.Close()
+		return nil, fmt.Errorf("database header checksum mismatch")
+	}
+	pf.header.Checksum = stored
 	return pf, nil
 }
 
@@ -400,6 +437,9 @@ func (pf *PagedFile) pageBeforeImage(id uint64) (Page, error) {
 }
 
 func (pf *PagedFile) writePage(id uint64, p Page) error {
+	if pf.readOnly {
+		return fmt.Errorf("page file is read-only")
+	}
 	if pf.walHook != nil {
 		before, err := pf.pageBeforeImage(id)
 		if err != nil {
@@ -542,6 +582,9 @@ func (pf *PagedFile) close() error {
 	// The final header write must not append to a WAL that the owner may have
 	// already closed; checkpointLocked has already logged the header image.
 	pf.setWALHook(nil)
+	if pf.readOnly {
+		return pf.file.Close()
+	}
 	if err := pf.flushHeader(); err != nil {
 		_ = pf.file.Close()
 		return err

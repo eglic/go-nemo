@@ -174,23 +174,46 @@ func valueToJSONNode(v Value, colType Type) (*jsonNode, error) {
 
 // jsonEngineIfExists opens the JSON engine only when json.nm already exists.
 func (d *DB) jsonEngineIfExists() *jsonEngine {
-	if d.readOnly {
-		return nil
-	}
-	d.jsonMu.Lock()
-	eng := d.jsonEng
-	d.jsonMu.Unlock()
-	if eng != nil {
-		return eng
-	}
-	if _, err := os.Stat(jsonEnginePath(d.dir)); err != nil {
-		return nil
-	}
-	eng, err := d.JSONEngine()
+	eng, err := d.jsonEngineOpen()
 	if err != nil {
 		return nil
 	}
 	return eng
+}
+
+// jsonEngineOpen is jsonEngineIfExists with the open error preserved (read-only
+// mode reports a dirty J WAL here instead of pretending the table is absent).
+func (d *DB) jsonEngineOpen() (*jsonEngine, error) {
+	d.jsonMu.Lock()
+	eng := d.jsonEng
+	d.jsonMu.Unlock()
+	if eng != nil {
+		return eng, nil
+	}
+	if _, err := os.Stat(jsonEnginePath(d.dir)); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return d.JSONEngine()
+}
+
+// jsonCollectionForRead resolves a collection and surfaces engine open errors.
+func (d *DB) jsonCollectionForRead(name string) (*jsonEngine, *jsonCollection, bool, error) {
+	eng, err := d.jsonEngineOpen()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if eng == nil {
+		return nil, nil, false, nil
+	}
+	bare := strings.TrimPrefix(name, "main.")
+	if strings.Contains(bare, ".") {
+		return nil, nil, false, nil
+	}
+	c, ok := eng.collections[bare]
+	return eng, c, ok, nil
 }
 
 // jsonCollection returns the engine and collection for name (main schema).

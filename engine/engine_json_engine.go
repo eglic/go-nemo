@@ -57,6 +57,7 @@ type jsonEngine struct {
 	readMu sync.RWMutex
 	retiredDocs   []uint64
 	retiredTrees  []uint64
+	readOnly      bool
 	closed        bool
 }
 
@@ -120,6 +121,61 @@ func openJSONEngine(dir string) (*jsonEngine, error) {
 	return j, nil
 }
 
+// openJSONEngineReadOnly opens json.nm without writing. Recovery needs page
+// writes, so a database with non-empty J WAL must be opened writable once.
+func openJSONEngineReadOnly(dir string) (*jsonEngine, error) {
+	path := jsonEnginePath(dir)
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	walDir := filepath.Join(dir, "wal")
+	if err := ensureJSONWALClean(walDir); err != nil {
+		return nil, err
+	}
+	pf, err := openPagedFileReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := pf.initFreePages(); err != nil {
+		_ = pf.file.Close()
+		return nil, err
+	}
+	j := &jsonEngine{
+		dir:         dir,
+		pf:          pf,
+		readOnly:    true,
+		collections: make(map[string]*jsonCollection),
+	}
+	j.catalogRoot = pf.header.MetadataRootPage
+	if j.catalogRoot != 0 {
+		cols, err := j.loadCatalog()
+		if err != nil {
+			_ = pf.file.Close()
+			return nil, err
+		}
+		j.collections = cols
+	}
+	return j, nil
+}
+
+// ensureJSONWALClean rejects read-only opens when commits may still need replay.
+func ensureJSONWALClean(walDir string) error {
+	if _, err := os.ReadDir(walDir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	records, _, _, err := readWALRecordsFor(walDir, walPrefixJSON)
+	if err != nil {
+		return fmt.Errorf("JSON WAL needs recovery: %w", err)
+	}
+	if len(records) > 0 {
+		return fmt.Errorf("JSON WAL has %d record(s); open the database writable once to recover before using read-only mode", len(records))
+	}
+	return nil
+}
+
 // Close checkpoints (header + free bitmap already persisted per commit) and
 // removes the J segments, leaving json.nm as the complete database.
 func (j *jsonEngine) Close() error {
@@ -156,6 +212,9 @@ func (j *jsonEngine) logPageWrite(id uint64, before, after Page) (uint64, error)
 // commit record. A failed fn aborts the group (earlier page writes are redone
 // only if a commit record exists, so the group is invisible after recovery).
 func (j *jsonEngine) commit(fn func() error) error {
+	if j.readOnly {
+		return fmt.Errorf("JSON engine is read-only")
+	}
 	if j.closed {
 		return fmt.Errorf("JSON engine is closed")
 	}

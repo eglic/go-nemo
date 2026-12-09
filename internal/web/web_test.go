@@ -256,3 +256,60 @@ func TestJSONCollectionPages(t *testing.T) {
 		t.Fatalf("api rows = %+v", got.Rows)
 	}
 }
+
+// TestJSONReadOnlyWeb checks the read-only console can browse JSON collections
+// and still rejects writes.
+func TestJSONReadOnlyWeb(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE JSON TABLE c PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY, name: VARCHAR(16) } ALLOW EXTRA`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO c(id, $) VALUES (1, '{"id":1,"name":"a"}')`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := engine.OpenWithOptions(dir, engine.OpenOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	srv, err := New(Config{DB: ro, Dir: dir, Bind: "127.0.0.1", Port: 0, ReadOnly: true, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "c") {
+		t.Fatalf("readonly schema page = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/c", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "name") {
+		t.Fatalf("readonly table page = %d", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT id FROM c","schema":"main"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("readonly query = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"INSERT INTO c(id) VALUES (2)","schema":"main"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "只读") {
+		t.Fatalf("readonly write response: %s", rec.Body.String())
+	}
+}

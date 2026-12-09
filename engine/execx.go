@@ -2203,7 +2203,9 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	if strings.HasPrefix(name, "metadata.") {
 		return d.virtualTable(name)
 	}
-	if eng, c, ok := d.jsonCollection(name); ok {
+	if eng, c, ok, err := d.jsonCollectionForRead(name); err != nil {
+		return nil, err
+	} else if ok {
 		return d.jsonVirtualTable(eng, c)
 	}
 	if d.readHook != nil {
@@ -2282,6 +2284,10 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 			t, err = d.readTable(first.Name, tx)
 		}
 		if err != nil {
+			// 非"表不存在"的错误（例如只读模式下 JSON WAL 需要恢复）原样上报。
+			if ErrorKindOf(err) != ErrorNotFound {
+				return nil, nil, err
+			}
 			d.mu.RLock()
 			view, ok := d.views[first.Name]
 			d.mu.RUnlock()

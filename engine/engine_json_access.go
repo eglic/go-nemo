@@ -8,18 +8,22 @@ import (
 	"os"
 )
 
-// JSONEngine opens (once) and returns the JSON engine for this database.
-// Read-only opens are unsupported: recovery rebuilds pages from J*.wal.
+// JSONEngine opens (once) and returns the JSON engine for this database. In
+// read-only mode it opens json.nm read-only and refuses databases whose J WAL
+// still needs recovery.
 func (d *DB) JSONEngine() (*jsonEngine, error) {
-	if d.readOnly {
-		return nil, wrapError(ErrorReadOnly, ErrReadOnly, "JSON engine requires a read-write database")
-	}
 	d.jsonMu.Lock()
 	defer d.jsonMu.Unlock()
 	if d.jsonEng != nil {
 		return d.jsonEng, nil
 	}
-	eng, err := openJSONEngine(d.dir)
+	var eng *jsonEngine
+	var err error
+	if d.readOnly {
+		eng, err = openJSONEngineReadOnly(d.dir)
+	} else {
+		eng, err = openJSONEngine(d.dir)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -30,9 +34,6 @@ func (d *DB) JSONEngine() (*jsonEngine, error) {
 // jsonCollectionsIfAny returns the JSON collections without creating json.nm
 // on databases that never used the JSON engine. read-only opens skip it.
 func (d *DB) jsonCollectionsIfAny() []*jsonCollection {
-	if d.readOnly {
-		return nil
-	}
 	d.jsonMu.Lock()
 	eng := d.jsonEng
 	d.jsonMu.Unlock()
@@ -67,9 +68,6 @@ func (d *DB) hasNemoTable(name string) bool {
 // JSONCollections returns every JSON collection with its prototype, indexes and
 // document count. Read-only opens report none (the JSON engine needs recovery).
 func (d *DB) JSONCollections() ([]JSONCollectionInfo, error) {
-	if d.readOnly {
-		return nil, nil
-	}
 	eng := d.jsonEngineIfExists()
 	if eng == nil {
 		return nil, nil
