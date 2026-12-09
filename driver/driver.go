@@ -22,12 +22,12 @@ import (
 const driverName = "nss-nemo"
 
 func init() {
-	sql.Register(driverName, nssDriver{})
+	sql.Register(driverName, driver{})
 }
 
-type nssDriver struct{}
+type driver struct{}
 
-func (nssDriver) Open(name string) (sqldriver.Conn, error) {
+func (driver) Open(name string) (sqldriver.Conn, error) {
 	h, err := acquire(name)
 	if err != nil {
 		return nil, err
