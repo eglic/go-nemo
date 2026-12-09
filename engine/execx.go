@@ -325,6 +325,13 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 			}
 			d.decimalPrecision.Store(int32(n))
 			return Result{}, nil
+		case "length_overflow":
+			truncate, err := parseLengthOverflow(s.Value)
+			if err != nil {
+				return Result{}, err
+			}
+			d.lengthTruncate.Store(truncate)
+			return Result{}, nil
 		default:
 			return Result{}, fmt.Errorf("system variable @@%s is not writable", s.Name)
 		}
@@ -460,6 +467,50 @@ func nemoColumnTypeError(name string) error {
 		return fmt.Errorf("NEMO 引擎不支持列类型 %s：JSON 文档请改用 JSON 表", strings.ToUpper(name))
 	}
 	return nil
+}
+
+const (
+	maxCharLength    = 512
+	maxVarCharLength = 1024
+	maxByteaLength   = 512
+)
+
+// tableColumnError validates one declared column: the NEMO type policy plus the
+// declared length limits. Omitted lengths are allowed; the row-size limit still
+// bounds the stored value.
+func tableColumnError(c Column) error {
+	if err := tableColumnTypeError(c.Type); err != nil {
+		return err
+	}
+	if c.Length <= 0 {
+		return nil
+	}
+	switch c.Type {
+	case TypeChar:
+		if c.Length > maxCharLength {
+			return fmt.Errorf("NEMO 引擎限制 CHAR 声明长度 ≤ %d，收到 CHAR(%d)", maxCharLength, c.Length)
+		}
+	case TypeVarChar:
+		if c.Length > maxVarCharLength {
+			return fmt.Errorf("NEMO 引擎限制 VARCHAR 声明长度 ≤ %d（UTF-8 码点），收到 VARCHAR(%d)", maxVarCharLength, c.Length)
+		}
+	case TypeBytea:
+		if c.Length > maxByteaLength {
+			return fmt.Errorf("NEMO 引擎限制 BYTEA 声明长度 ≤ %d 字节，收到 BYTEA(%d)", maxByteaLength, c.Length)
+		}
+	}
+	return nil
+}
+
+// parseLengthOverflow parses @@length_overflow: error (default) or truncate.
+func parseLengthOverflow(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "error", "off", "0", "false":
+		return false, nil
+	case "truncate", "on", "1", "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("@@length_overflow expects error|truncate, got %q", v)
 }
 
 func tableColumnTypeError(t Type) error {
@@ -646,7 +697,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		t := &Table{Name: s.Name, Comment: s.TableComment, UniqueGroups: s.TableUniques, PrimaryKey: s.TablePrimaryKey}
 		for i, c := range s.Columns {
-			if err := tableColumnTypeError(c.Type); err != nil {
+			if err := tableColumnError(c); err != nil {
 				d.mu.Unlock()
 				return Result{}, err
 			}
@@ -783,7 +834,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		for _, a := range s.Actions {
 			if a.Op == "ADD" || a.Op == "ALTER_COL" {
-				if err := tableColumnTypeError(a.Column.Type); err != nil {
+				if err := tableColumnError(a.Column); err != nil {
 					return Result{}, err
 				}
 				if a.Column.Type == TypeEnum {
@@ -872,6 +923,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 				}
 				oldType := t.Cols[idx].Type
 				t.Cols[idx].Type = a.Column.Type
+				t.Cols[idx].Length = a.Column.Length
 				if a.SetNullable {
 					t.Cols[idx].Nullable = a.Column.Nullable
 				}
@@ -1127,7 +1179,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		if err := checkNotNull(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
-		if err := checkLengths(s.Table, cols, row); err != nil {
+		if err := d.checkLengths(s.Table, cols, row); err != nil {
 			return d.insertAbort(tx, err)
 		}
 		if err := prepared.validate(s.Table, cols, row); err != nil {
@@ -1362,16 +1414,35 @@ func normalizeCases(cols []Column, row Row) {
 	}
 }
 
-func checkLengths(table string, cols []Column, row Row) error {
+// checkLengths enforces declared CHAR/VARCHAR (UTF-8 codepoint) and BYTEA
+// (byte) lengths. The default is a constraint error; @@length_overflow=truncate
+// instead cuts the value down to the declared length.
+func (d *DB) checkLengths(table string, cols []Column, row Row) error {
+	truncate := d.lengthTruncate.Load()
 	for i, c := range cols {
 		if c.Length <= 0 || i >= len(row) || row[i].IsNull() {
 			continue
 		}
-		if c.Type != TypeChar && c.Type != TypeVarChar {
-			continue
-		}
-		if len([]rune(row[i].S)) > c.Length {
+		switch c.Type {
+		case TypeChar, TypeVarChar:
+			runes := []rune(row[i].S)
+			if len(runes) <= c.Length {
+				continue
+			}
+			if truncate {
+				row[i] = StringOf(c.Type, string(runes[:c.Length]))
+				continue
+			}
 			return wrapError(ErrorConstraint, ErrConstraint, "value too long for %s.%s(%d)", table, c.Name, c.Length)
+		case TypeBytea:
+			if len(row[i].B) <= c.Length {
+				continue
+			}
+			if truncate {
+				row[i] = BytesValue(row[i].B[:c.Length])
+				continue
+			}
+			return wrapError(ErrorConstraint, ErrConstraint, "value too long for %s.%s(%d bytes)", table, c.Name, c.Length)
 		}
 	}
 	return nil
@@ -1515,7 +1586,7 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 			return d.dmlAbort(tx, err)
 		}
 		normalizeCases(t.Cols, next)
-		if err := checkLengths(s.Table, t.Cols, next); err != nil {
+		if err := d.checkLengths(s.Table, t.Cols, next); err != nil {
 			t.mu.Unlock()
 			return d.dmlAbort(tx, err)
 		}

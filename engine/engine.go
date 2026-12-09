@@ -137,7 +137,10 @@ type DB struct {
 	errorLogOn       atomic.Bool
 	pointPrecision   atomic.Int32
 	decimalPrecision atomic.Int32
-	errLog           *errorLogger
+	// lengthTruncate switches length-overflow handling from error (default)
+	// to truncation for CHAR/VARCHAR/BYTEA columns.
+	lengthTruncate atomic.Bool
+	errLog         *errorLogger
 	// rows is the bounded LRU window of decoded rows. Shared tables resolve
 	// rowAt() through it so resident row values stay O(buffer pool).
 	rows            *rowWindow

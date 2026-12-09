@@ -1849,7 +1849,7 @@ func (p *xparser) parseAlter() (xstmt, error) {
 			return nil, err
 		}
 		action := xalterAction{Op: "ALTER_COL", Col: strings.ToLower(col)}
-		action.Column = Column{Name: strings.ToLower(col), Type: typ}
+		action.Column = Column{Name: strings.ToLower(col), Type: typ, Length: typeSpecLength(full)}
 		if p.acceptKw("NOT") {
 			if err := p.expectKw("NULL"); err != nil {
 				return nil, err
@@ -1892,6 +1892,25 @@ func parseExprOnly(sql string) (xexpr, error) {
 		return nil, fmt.Errorf("unexpected trailing token %q", p.cur().text)
 	}
 	return e, nil
+}
+
+// typeSpecLength extracts the first integer argument of a type spec such as
+// VARCHAR(64) or NUMERIC(8,2); it returns 0 when there is none.
+func typeSpecLength(spec string) int {
+	open := strings.IndexByte(spec, '(')
+	closing := strings.IndexByte(spec, ')')
+	if open < 0 || closing <= open {
+		return 0
+	}
+	arg := spec[open+1 : closing]
+	if i := strings.IndexByte(arg, ','); i >= 0 {
+		arg = arg[:i]
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(arg))
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // checkNemoColumnTypeSpelling rejects the long-payload spellings at parse
