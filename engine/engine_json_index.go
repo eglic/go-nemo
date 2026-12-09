@@ -299,7 +299,7 @@ func (j *jsonEngine) DropIndex(coll, name string) error {
 		}
 		for i := range c.Indexes {
 			if c.Indexes[i].Name == name {
-				j.pf.btreeReleaseTree(c.Indexes[i].Root)
+				j.deferFreeTree(c.Indexes[i].Root)
 				c.Indexes = append(c.Indexes[:i], c.Indexes[i+1:]...)
 				return j.persistCatalog()
 			}
@@ -322,6 +322,10 @@ func (j *jsonEngine) DropIndexByName(name string) error {
 
 // LookupIndex returns document ids whose indexed value equals want.
 func (j *jsonEngine) LookupIndex(coll, indexName string, want *jsonNode) ([]uint64, error) {
+	j.readMu.RLock()
+	defer j.readMu.RUnlock()
+	j.beginRead()
+	defer j.endRead()
 	c, err := j.Collection(coll)
 	if err != nil {
 		return nil, err
@@ -363,6 +367,10 @@ func (j *jsonEngine) LookupIndex(coll, indexName string, want *jsonNode) ([]uint
 // (null/bool/string) must be included as candidates; the SQL WHERE pass then
 // rechecks the exact comparison.
 func (j *jsonEngine) LookupIndexRange(coll, indexName string, node *jsonNode, op string) ([]uint64, error) {
+	j.readMu.RLock()
+	defer j.readMu.RUnlock()
+	j.beginRead()
+	defer j.endRead()
 	c, err := j.Collection(coll)
 	if err != nil {
 		return nil, err

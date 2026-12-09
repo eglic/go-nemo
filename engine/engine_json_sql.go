@@ -233,6 +233,10 @@ func (d *DB) jsonVirtualTable(eng *jsonEngine, c *jsonCollection) (*Table, error
 // jsonVirtualTableIDs materialises only the given document ids (planner path
 // index candidates).
 func (d *DB) jsonVirtualTableIDs(eng *jsonEngine, c *jsonCollection, ids map[uint64]bool) (*Table, error) {
+	eng.readMu.RLock()
+	defer eng.readMu.RUnlock()
+	eng.beginRead()
+	defer eng.endRead()
 	sorted := make([]uint64, 0, len(ids))
 	for id := range ids {
 		sorted = append(sorted, id)

@@ -46,14 +46,14 @@ func (d *DB) jsonCollectionsIfAny() []*jsonCollection {
 			return nil
 		}
 	}
-	d.jsonMu.Lock()
-	defer d.jsonMu.Unlock()
+	eng.readMu.RLock()
 	names := sortedKeys(eng.collections)
-	out := make([]*jsonCollection, 0, len(names))
+	clones := make([]*jsonCollection, 0, len(names))
 	for _, name := range names {
-		out = append(out, eng.collections[name])
+		clones = append(clones, eng.collections[name])
 	}
-	return out
+	eng.readMu.RUnlock()
+	return clones
 }
 
 // hasNemoTable reports whether name belongs to the NEMO table engine.

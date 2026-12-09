@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 var jsonCatalogMagic = [4]byte{'J', 'S', 'C', '1'}
@@ -47,7 +48,16 @@ type jsonEngine struct {
 	catalogRoot uint64
 	collections map[string]*jsonCollection
 	writeMu     sync.Mutex
-	closed      bool
+	// retireMu guards activeReaders + the deferred page lists (see
+	// engine_json_concurrent.go).
+	retireMu      sync.Mutex
+	activeReaders int
+	// readMu gives readers a consistent view against writers (commits hold the
+	// write side; it also covers the collections map and tree/page mutation).
+	readMu sync.RWMutex
+	retiredDocs   []uint64
+	retiredTrees  []uint64
+	closed        bool
 }
 
 func jsonEnginePath(dir string) string { return filepath.Join(dir, "json.nm") }
@@ -120,6 +130,12 @@ func (j *jsonEngine) Close() error {
 		return err
 	}
 	j.closed = true
+	// 先把延迟回收的页归入空闲位图，否则重开后这些页不可复用。
+	j.flushRetiredForce()
+	if err := j.pf.persistFreeBitmap(); err != nil {
+		_ = j.pf.file.Close()
+		return err
+	}
 	j.pf.setWALHook(nil)
 	if err := j.pf.flushHeader(); err != nil {
 		_ = j.pf.file.Close()
@@ -143,9 +159,15 @@ func (j *jsonEngine) commit(fn func() error) error {
 	if j.closed {
 		return fmt.Errorf("JSON engine is closed")
 	}
+	j.readMu.Lock()
+	defer j.readMu.Unlock()
 	// 写操作串行化：CAS 的"读版本→写文档"必须是一个不可插队的过程。
 	j.writeMu.Lock()
 	defer j.writeMu.Unlock()
+	// 上一批被替换/删除的页在无读者时才真正回收。
+	if err := j.tryFlushRetired(); err != nil {
+		return err
+	}
 	j.nextTxn++
 	txn := j.nextTxn
 	if _, err := j.wal.appendBatched(walTypeTxnBegin, txn, nil); err != nil {
@@ -317,13 +339,14 @@ func (j *jsonEngine) DropCollection(name string) error {
 			return wrapError(ErrorNotFound, ErrNotFound, "JSON collection %q does not exist", name)
 		}
 		if err := j.forEachRef(c, func(_ uint64, ref jsonDocRef) error {
-			return j.pf.freeJSONDoc(ref.chunkRoot)
+			j.deferFreeDoc(ref.chunkRoot)
+			return nil
 		}); err != nil {
 			return err
 		}
-		j.pf.btreeReleaseTree(c.DocRoot)
+		j.deferFreeTree(c.DocRoot)
 		for _, idx := range c.Indexes {
-			j.pf.btreeReleaseTree(idx.Root)
+			j.deferFreeTree(idx.Root)
 		}
 		delete(j.collections, name)
 		return j.persistCatalog()
@@ -426,9 +449,7 @@ func (j *jsonEngine) replaceLocked(c *jsonCollection, id uint64, payload []byte,
 		}
 	}
 	if oldErr == nil {
-		if err := j.pf.freeJSONDoc(oldRef.chunkRoot); err != nil {
-			return 0, false, err
-		}
+		j.deferFreeDoc(oldRef.chunkRoot)
 	}
 	return version, true, nil
 }
@@ -461,9 +482,7 @@ func (j *jsonEngine) deleteLocked(c *jsonCollection, id uint64, expectedVersion 
 		return false, err
 	}
 	c.DocRoot = newRoot
-	if err := j.pf.freeJSONDoc(ref.chunkRoot); err != nil {
-		return false, err
-	}
+	j.deferFreeDoc(ref.chunkRoot)
 	c.dirtyDeletes++
 	return true, nil
 }
@@ -618,19 +637,33 @@ func (j *jsonEngine) PutDocumentCAS(coll string, id uint64, payload []byte, expe
 }
 
 func (j *jsonEngine) GetDocument(coll string, id uint64) ([]byte, uint64, error) {
-	c, err := j.Collection(coll)
-	if err != nil {
-		return nil, 0, err
+	j.readMu.RLock()
+	defer j.readMu.RUnlock()
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for {
+		j.beginRead()
+		c, err := j.Collection(coll)
+		if err != nil {
+			j.endRead()
+			return nil, 0, err
+		}
+		ref, err := j.lookupRef(c, id)
+		if err != nil {
+			j.endRead()
+			return nil, 0, err
+		}
+		payload, err := j.pf.readJSONDoc(id, ref)
+		j.endRead()
+		if err == nil {
+			return payload, ref.version, nil
+		}
+		// 写者可能正在原地补丁：页已改、DocRef 未换，读到短暂不一致时
+		// 重新取最新 ref 再读。其它错误（不存在）直接返回。
+		if isJSONNotFound(err) || time.Now().After(deadline) {
+			return nil, 0, err
+		}
+		time.Sleep(200 * time.Microsecond)
 	}
-	ref, err := j.lookupRef(c, id)
-	if err != nil {
-		return nil, 0, err
-	}
-	payload, err := j.pf.readJSONDoc(id, ref)
-	if err != nil {
-		return nil, 0, err
-	}
-	return payload, ref.version, nil
 }
 
 func (j *jsonEngine) DeleteDocument(coll string, id uint64) error {
@@ -709,6 +742,24 @@ func (j *jsonEngine) forEachRef(c *jsonCollection, fn func(id uint64, ref jsonDo
 
 // ScanDocuments walks every doc in id order and hands the payload to fn.
 func (j *jsonEngine) ScanDocuments(coll string, fn func(id, version uint64, payload []byte) error) error {
+	j.readMu.RLock()
+	defer j.readMu.RUnlock()
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for {
+		err := j.scanDocumentsOnce(coll, fn)
+		if err == nil {
+			return nil
+		}
+		if isJSONNotFound(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+}
+
+func (j *jsonEngine) scanDocumentsOnce(coll string, fn func(id, version uint64, payload []byte) error) error {
+	j.beginRead()
+	defer j.endRead()
 	c, err := j.Collection(coll)
 	if err != nil {
 		return err
@@ -720,6 +771,11 @@ func (j *jsonEngine) ScanDocuments(coll string, fn func(id, version uint64, payl
 		}
 		return fn(id, ref.version, payload)
 	})
+}
+
+// isJSONNotFound reports lookup misses (not transient read inconsistencies).
+func isJSONNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "not found")
 }
 
 // ---- recovery -------------------------------------------------------------
