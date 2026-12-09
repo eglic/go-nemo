@@ -14,6 +14,36 @@ type jsonEquality struct {
 	valueExpr xexpr
 }
 
+type jsonComparison struct {
+	pathExpr  xexpr
+	valueExpr xexpr
+	op        string
+}
+
+var flipJSONComparison = map[string]string{">": "<", ">=": "<=", "<": ">", "<=": ">="}
+
+func collectJSONComparisons(e xexpr, out *[]jsonComparison) {
+	switch x := e.(type) {
+	case *binaryExpr:
+		if x.Op == "AND" {
+			collectJSONComparisons(x.L, out)
+			collectJSONComparisons(x.R, out)
+			return
+		}
+		flip, isCmp := flipJSONComparison[x.Op]
+		if !isCmp {
+			return
+		}
+		if _, ok := x.L.(*colExpr); ok {
+			*out = append(*out, jsonComparison{pathExpr: x.L, valueExpr: x.R, op: x.Op})
+			return
+		}
+		if _, ok := x.R.(*colExpr); ok {
+			*out = append(*out, jsonComparison{pathExpr: x.R, valueExpr: x.L, op: flip})
+		}
+	}
+}
+
 func collectJSONEqualities(e xexpr, out *[]jsonEquality) {
 	switch x := e.(type) {
 	case *binaryExpr:
@@ -73,12 +103,30 @@ func (d *DB) jsonIndexCandidates(s *xselect, args []any) map[string]map[uint64]b
 	}
 	var equalities []jsonEquality
 	collectJSONEqualities(s.Where, &equalities)
-	if len(equalities) == 0 {
+	var comparisons []jsonComparison
+	collectJSONComparisons(s.Where, &comparisons)
+	if len(equalities) == 0 && len(comparisons) == 0 {
 		return nil
 	}
 	env := &evalEnv{db: d, args: args}
 	var result map[uint64]bool
 	matched := false
+	intersect := func(ids []uint64) {
+		set := make(map[uint64]bool, len(ids))
+		for _, id := range ids {
+			set[id] = true
+		}
+		if !matched {
+			result = set
+			matched = true
+			return
+		}
+		for id := range result {
+			if !set[id] {
+				delete(result, id)
+			}
+		}
+	}
 	for _, eq := range equalities {
 		path, ok := jsonCandidatePath(c, eq.pathExpr)
 		if !ok {
@@ -102,24 +150,44 @@ func (d *DB) jsonIndexCandidates(s *xselect, args []any) map[string]map[uint64]b
 		if err != nil || node == nil {
 			continue
 		}
+		// 字符串等值不下推：数值列可能按文本比较相等，索引无法低成本穷举。
+		if node.tag == jsonTagString {
+			continue
+		}
 		ids, err := eng.LookupIndex(c.Name, idx.Name, node)
 		if err != nil {
 			continue
 		}
-		set := make(map[uint64]bool, len(ids))
-		for _, id := range ids {
-			set[id] = true
-		}
-		if !matched {
-			result = set
-			matched = true
+		intersect(ids)
+	}
+	for _, cmp := range comparisons {
+		path, ok := jsonCandidatePath(c, cmp.pathExpr)
+		if !ok {
 			continue
 		}
-		for id := range result {
-			if !set[id] {
-				delete(result, id)
+		var idx *jsonIndex
+		for i := range c.Indexes {
+			if c.Indexes[i].Path == path {
+				idx = &c.Indexes[i]
+				break
 			}
 		}
+		if idx == nil {
+			continue
+		}
+		v, err := evalX(cmp.valueExpr, &rowCtx{}, env)
+		if err != nil {
+			continue
+		}
+		node, err := valueToJSONNode(v, TypeText)
+		if err != nil || node == nil || (node.tag != jsonTagInt && node.tag != jsonTagDouble) {
+			continue
+		}
+		ids, err := eng.LookupIndexRange(c.Name, idx.Name, node, cmp.op)
+		if err != nil {
+			continue
+		}
+		intersect(ids)
 	}
 	if !matched {
 		return nil

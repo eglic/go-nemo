@@ -370,3 +370,67 @@ func (pf *PagedFile) btreePrefix(root uint64, prefix []byte) ([]uint64, error) {
 func hasPrefixBytes(b, prefix []byte) bool {
 	return len(b) >= len(prefix) && string(b[:len(prefix)]) == string(prefix)
 }
+
+// btreeScanRange returns every value whose full key falls in [lo,hi]. nil
+// bounds mean unbounded on that side; inclusivity flags control the ends.
+func (pf *PagedFile) btreeScanRange(root uint64, lo, hi []byte, loInc, hiInc bool) ([]uint64, error) {
+	if root == 0 {
+		return nil, nil
+	}
+	node, err := pf.btreeFirstLeaf(root)
+	if err != nil {
+		return nil, err
+	}
+	var out []uint64
+	for node != nil {
+		for _, e := range node.entries {
+			key := []byte(e.key)
+			if lo != nil {
+				c := bytesCompare(key, lo)
+				if c < 0 || (c == 0 && !loInc) {
+					continue
+				}
+			}
+			if hi != nil {
+				c := bytesCompare(key, hi)
+				if c > 0 || (c == 0 && !hiInc) {
+					return out, nil
+				}
+			}
+			out = append(out, e.rowIDs...)
+		}
+		if !validPageID(node.next) {
+			break
+		}
+		p, err := pf.readPage(node.next)
+		if err != nil {
+			return nil, err
+		}
+		if node, err = btreeNodeFromPage(p); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func bytesCompare(a, b []byte) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(a) < len(b):
+		return -1
+	case len(a) > len(b):
+		return 1
+	}
+	return 0
+}

@@ -341,7 +341,101 @@ func (j *jsonEngine) LookupIndex(coll, indexName string, want *jsonNode) ([]uint
 		return nil, err
 	}
 	prefix := key[:len(key)-8]
-	return j.pf.btreePrefix(idx.Root, prefix)
+	ids, err := j.pf.btreePrefix(idx.Root, prefix)
+	if err != nil {
+		return nil, err
+	}
+	// 混合类型比较按文本进行（compareValues 不做数值/字符串强制转换）：
+	// 数值/布尔字面量也可能等于同文本的字符串值，并集补齐。
+	if want.tag == jsonTagInt || want.tag == jsonTagDouble || want.tag == jsonTagTrue || want.tag == jsonTagFalse {
+		textKey := append([]byte{jsonIndexTagString}, jsonNodeText(want)...)
+		extra, err := j.pf.btreePrefix(idx.Root, textKey)
+		if err != nil {
+			return nil, err
+		}
+		ids = unionIDs(ids, extra)
+	}
+	return ids, nil
+}
+
+// LookupIndexRange returns document ids for a comparison on a numeric literal.
+// Because cross-type comparisons use text order, all non-numeric tag groups
+// (null/bool/string) must be included as candidates; the SQL WHERE pass then
+// rechecks the exact comparison.
+func (j *jsonEngine) LookupIndexRange(coll, indexName string, node *jsonNode, op string) ([]uint64, error) {
+	c, err := j.Collection(coll)
+	if err != nil {
+		return nil, err
+	}
+	var idx *jsonIndex
+	for i := range c.Indexes {
+		if c.Indexes[i].Name == indexName {
+			idx = &c.Indexes[i]
+			break
+		}
+	}
+	if idx == nil {
+		return nil, wrapError(ErrorNotFound, ErrNotFound, "JSON index %q does not exist", indexName)
+	}
+	if node.tag != jsonTagInt && node.tag != jsonTagDouble {
+		return nil, nil
+	}
+	key, err := encodeJSONIndexKey(node, 0)
+	if err != nil || key == nil {
+		return nil, err
+	}
+	prefix := key[:len(key)-8]
+	minSuffix := make([]byte, 8)
+	maxSuffix := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	var lo, hi []byte
+	var loInc, hiInc bool
+	switch op {
+	case ">":
+		lo = append(append([]byte(nil), prefix...), maxSuffix...)
+	case ">=":
+		lo = append(append([]byte(nil), prefix...), minSuffix...)
+		loInc = true
+	case "<":
+		hi = append(append([]byte(nil), prefix...), minSuffix...)
+	case "<=":
+		hi = append(append([]byte(nil), prefix...), maxSuffix...)
+		hiInc = true
+	default:
+		return nil, fmt.Errorf("unsupported JSON index comparison %q", op)
+	}
+	ids, err := j.pf.btreeScanRange(idx.Root, lo, hi, loInc, hiInc)
+	if err != nil {
+		return nil, err
+	}
+	for _, tag := range []byte{jsonIndexTagNull, jsonIndexTagFalse, jsonIndexTagTrue, jsonIndexTagString} {
+		extra, err := j.pf.btreePrefix(idx.Root, []byte{tag})
+		if err != nil {
+			return nil, err
+		}
+		ids = unionIDs(ids, extra)
+	}
+	return ids, nil
+}
+
+func unionIDs(a, b []uint64) []uint64 {
+	if len(b) == 0 {
+		return a
+	}
+	seen := make(map[uint64]bool, len(a)+len(b))
+	out := make([]uint64, 0, len(a)+len(b))
+	for _, id := range a {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range b {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // forEachDoc decodes every document payload for index building.

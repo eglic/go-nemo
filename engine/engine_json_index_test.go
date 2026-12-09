@@ -5,6 +5,7 @@ package engine
 import (
 	"bytes"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -265,14 +266,14 @@ func TestJSONIndexPlanner(t *testing.T) {
 		t.Fatalf("planner intersection = %+v", observed)
 	}
 
-	// 非等值谓词（范围）：全扫，不触发索引路径
+	// 表达式谓词（非裸列/路径）不下推：全扫，不触发规划器
 	observed = nil
-	rs, err = db.Query(ctx, "SELECT id FROM c WHERE id > 50", nil)
-	if err != nil || len(rs.Rows) != 50 {
-		t.Fatalf("range query = %d rows (err %v)", len(rs.Rows), err)
+	rs, err = db.Query(ctx, "SELECT id FROM c WHERE id / 2 > 20", nil)
+	if err != nil || len(rs.Rows) != 59 {
+		t.Fatalf("expression query = %d rows (err %v)", len(rs.Rows), err)
 	}
 	if len(observed) != 0 {
-		t.Fatalf("range query used planner: %+v", observed)
+		t.Fatalf("expression query used planner: %+v", observed)
 	}
 
 	// 索引谓词 + 非索引谓词：只按索引取候选，另一条仍由 WHERE 复核
@@ -283,5 +284,102 @@ func TestJSONIndexPlanner(t *testing.T) {
 	}
 	if len(observed) != 1 || observed[0].candidates != 1 {
 		t.Fatalf("mixed planner = %+v", observed)
+	}
+}
+
+// TestJSONIndexRangePlanner covers numeric range pushdown and the cross-type
+// safety rule (non-numeric values are still candidates and rechecked by WHERE).
+func TestJSONIndexRangePlanner(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `CREATE JSON TABLE c PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY, num: INT } ALLOW EXTRA`, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 100; i++ {
+		doc := `{"id":` + strconv.Itoa(i) + `,"num":` + strconv.Itoa(i) + `}`
+		if _, err := db.Exec(ctx, `INSERT INTO c(id, $) VALUES (`+strconv.Itoa(i)+`, '`+doc+`')`, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	extras := []string{
+		`{"id":101,"num":"7"}`,
+		`{"id":102,"num":"100"}`,
+		`{"id":103,"num":true}`,
+		`{"id":104,"num":null}`,
+		`{"id":105,"num":"42"}`,
+	}
+	for _, doc := range extras {
+		if _, err := db.Exec(ctx, `INSERT INTO c(id, $) VALUES (`+strings.Split(strings.Split(doc, `"id":`)[1], ",")[0]+`, '`+doc+`')`, nil); err != nil {
+			t.Fatalf("insert extra %s: %v", doc, err)
+		}
+	}
+	if _, err := db.Exec(ctx, `CREATE INDEX i_num ON c ($.num)`, nil); err != nil {
+		t.Fatal(err)
+	}
+	observed := 0
+	db.jsonPlannerHook = func(string, int) { observed++ }
+
+	collect := func(sql string) []int64 {
+		t.Helper()
+		rs, err := db.Query(ctx, sql, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		ids := make([]int64, 0, len(rs.Rows))
+		for _, r := range rs.Rows {
+			ids = append(ids, r[0].I)
+		}
+		return ids
+	}
+
+	// num > 95：只有整数 96..100（布尔按数值 1 比较，字符串按文本比较）
+	if got := collect("SELECT id FROM c WHERE num > 95 ORDER BY id"); len(got) == 0 || got[0] != 96 {
+		t.Fatalf("range > 95 = %v", got)
+	}
+	want := []int64{96, 97, 98, 99, 100}
+	got := collect("SELECT id FROM c WHERE num > 95 ORDER BY id")
+	if len(got) != len(want) {
+		t.Fatalf("range > 95 = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("range > 95 = %v, want %v", got, want)
+		}
+	}
+	if observed == 0 {
+		t.Fatal("range query did not use index")
+	}
+
+	// num < 3：整数 1、2 + 字符串 "100"（文本比较）+ 布尔 true（数值 1）
+	got = collect("SELECT id FROM c WHERE num < 3 ORDER BY id")
+	want = []int64{1, 2, 102, 103}
+	if len(got) != len(want) {
+		t.Fatalf("range < 3 = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("range < 3 = %v, want %v", got, want)
+		}
+	}
+
+	// 等值语义：字符串 "42" 不等于数值 42（equalValues 不做跨类型相等），
+	// 索引并集只作为安全超集，最终由 WHERE 复核
+	got = collect("SELECT id FROM c WHERE num = 42 ORDER BY id")
+	if len(got) != 1 || got[0] != 42 {
+		t.Fatalf("equality 42 = %v", got)
+	}
+
+	// 字符串字面量等值不下推；字符串与数值不相等，只有字符串文档命中
+	before := observed
+	got = collect("SELECT id FROM c WHERE num = '7' ORDER BY id")
+	if len(got) != 1 || got[0] != 101 {
+		t.Fatalf("string equality = %v", got)
+	}
+	if observed != before {
+		t.Fatal("string equality should not use the index")
 	}
 }
