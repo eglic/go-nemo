@@ -37,52 +37,59 @@ func (j *jsonEngine) chunkPageAt(root uint64, index int) (uint64, error) {
 	return id, nil
 }
 
-// PatchDocument tries to apply top-level field updates in place. It returns
-// false (and not an error) when the update is not patchable, so callers can
-// fall back to decoding + re-encoding the document.
+// PatchDocument applies top-level field updates in place when possible.
 func (j *jsonEngine) PatchDocument(coll string, id uint64, updates map[string]*jsonNode) (bool, error) {
+	patched, _, err := j.PatchDocumentCAS(coll, id, updates, 0)
+	return patched, err
+}
+
+// PatchDocumentCAS is PatchDocument with an optional expected version. All
+// checks and writes happen inside one serialized write group, so a concurrent
+// writer cannot change the document between the version check and the patch.
+func (j *jsonEngine) PatchDocumentCAS(coll string, id uint64, updates map[string]*jsonNode, expectedVersion uint64) (patched, declined bool, err error) {
 	if len(updates) == 0 {
-		return false, nil
+		return false, true, nil
 	}
-	c, err := j.Collection(coll)
-	if err != nil {
-		return false, err
-	}
-	ref, err := j.lookupRef(c, id)
-	if err != nil {
-		return false, err
-	}
-	payload, err := j.pf.readJSONDoc(id, ref)
-	if err != nil {
-		return false, err
-	}
-	names := sortedKeys(updates)
-	ups := make([]jsonPatchUpdate, 0, len(names))
-	for _, name := range names {
-		ups = append(ups, jsonPatchUpdate{field: name, value: updates[name]})
-	}
-	patched, spans, err := jsonBuildPatchSpans(payload, ups)
-	if err != nil {
-		return false, nil
-	}
-	for _, span := range spans {
-		if span.start < 1 || span.end > len(patched) || span.start >= span.end {
-			return false, nil
+	err = j.commit(func() error {
+		c, err := j.Collection(coll)
+		if err != nil {
+			return err
 		}
-		// ponytail: 不跨 chunk 才原地改；跨块或变长就整文档重写。
-		if span.start/jsonChunkCapacity != (span.end-1)/jsonChunkCapacity {
-			return false, nil
+		ref, err := j.lookupRef(c, id)
+		if err != nil {
+			return err
 		}
-	}
-	newRef := jsonDocRef{
-		chunkRoot: ref.chunkRoot,
-		version:   ref.version + 1,
-		totalLen:  uint32(len(patched)),
-		crc:       jsonDocChecksum(patched),
-	}
-	// ponytail: 页先写、树后改；中途失败会留下已改的 chunk，靠下次整文档
-	// 重写自愈，不引入 undo。
-	if err := j.commit(func() error {
+		if expectedVersion != 0 && ref.version != expectedVersion {
+			return errJSONCASMiss
+		}
+		payload, err := j.pf.readJSONDoc(id, ref)
+		if err != nil {
+			return err
+		}
+		names := sortedKeys(updates)
+		ups := make([]jsonPatchUpdate, 0, len(names))
+		for _, name := range names {
+			ups = append(ups, jsonPatchUpdate{field: name, value: updates[name]})
+		}
+		patchedPayload, spans, err := jsonBuildPatchSpans(payload, ups)
+		if err != nil {
+			return errJSONCASDecline
+		}
+		for _, span := range spans {
+			if span.start < 1 || span.end > len(patchedPayload) || span.start >= span.end {
+				return errJSONCASDecline
+			}
+			// ponytail: 不跨 chunk 才原地改；跨块或变长就整文档重写。
+			if span.start/jsonChunkCapacity != (span.end-1)/jsonChunkCapacity {
+				return errJSONCASDecline
+			}
+		}
+		newRef := jsonDocRef{
+			chunkRoot: ref.chunkRoot,
+			version:   ref.version + 1,
+			totalLen:  uint32(len(patchedPayload)),
+			crc:       jsonDocChecksum(patchedPayload),
+		}
 		for _, span := range spans {
 			chunkIdx := span.start / jsonChunkCapacity
 			pageID, err := j.chunkPageAt(ref.chunkRoot, chunkIdx)
@@ -94,7 +101,7 @@ func (j *jsonEngine) PatchDocument(coll string, id uint64, updates map[string]*j
 				return err
 			}
 			off := pageHeaderSize + jsonChunkHeaderSize + span.start%jsonChunkCapacity
-			copy(p[off:off+(span.end-span.start)], patched[span.start:span.end])
+			copy(p[off:off+(span.end-span.start)], patchedPayload[span.start:span.end])
 			if err := j.pf.writePageDirty(pageID, p); err != nil {
 				return err
 			}
@@ -104,9 +111,17 @@ func (j *jsonEngine) PatchDocument(coll string, id uint64, updates map[string]*j
 			return err
 		}
 		c.DocRoot = newRoot
-		return j.persistCatalog()
-	}); err != nil {
-		return false, err
+		if err := j.persistCatalog(); err != nil {
+			return err
+		}
+		patched = true
+		return nil
+	})
+	if err == errJSONCASMiss {
+		return false, false, nil
 	}
-	return true, nil
+	if err == errJSONCASDecline {
+		return false, true, nil
+	}
+	return patched, false, err
 }

@@ -197,3 +197,26 @@ func (d *DB) jsonIndexCandidates(s *xselect, args []any) map[string]map[uint64]b
 	}
 	return map[string]map[uint64]bool{c.Name: result}
 }
+
+// jsonCASVersion extracts an ANDed "__version = <literal|param>" predicate.
+func jsonCASVersion(where xexpr, env *evalEnv) uint64 {
+	if where == nil {
+		return 0
+	}
+	var equalities []jsonEquality
+	collectJSONEqualities(where, &equalities)
+	for _, eq := range equalities {
+		col, ok := eq.pathExpr.(*colExpr)
+		if !ok || !strings.EqualFold(strings.TrimSpace(col.Name), "__version") {
+			continue
+		}
+		v, err := evalX(eq.valueExpr, &rowCtx{}, env)
+		if err != nil {
+			return 0
+		}
+		if n := int64(valueNumber(v)); n > 0 {
+			return uint64(n)
+		}
+	}
+	return 0
+}

@@ -12,9 +12,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 var jsonCatalogMagic = [4]byte{'J', 'S', 'C', '1'}
+
+// errJSONCASMiss is internal: the expected version did not match.
+var (
+	errJSONCASMiss    = fmt.Errorf("json cas version mismatch")
+	errJSONCASDecline = fmt.Errorf("json in-place patch declined")
+)
 
 const jsonCatalogVersion uint32 = 2
 
@@ -36,6 +43,7 @@ type jsonEngine struct {
 	nextTxn     uint64
 	catalogRoot uint64
 	collections map[string]*jsonCollection
+	writeMu     sync.Mutex
 	closed      bool
 }
 
@@ -129,6 +137,9 @@ func (j *jsonEngine) commit(fn func() error) error {
 	if j.closed {
 		return fmt.Errorf("JSON engine is closed")
 	}
+	// 写操作串行化：CAS 的"读版本→写文档"必须是一个不可插队的过程。
+	j.writeMu.Lock()
+	defer j.writeMu.Unlock()
 	j.nextTxn++
 	txn := j.nextTxn
 	if _, err := j.wal.append(walTypeTxnBegin, txn, nil); err != nil {
@@ -365,13 +376,26 @@ func (j *jsonEngine) NewDocument(coll string, payload []byte) (uint64, error) {
 
 // PutDocument inserts or replaces a document, bumping its version.
 func (j *jsonEngine) PutDocument(coll string, id uint64, payload []byte) (uint64, error) {
+	v, _, err := j.PutDocumentCAS(coll, id, payload, 0)
+	return v, err
+}
+
+// PutDocumentCAS is PutDocument with optimistic concurrency: expectedVersion
+// (when non-zero) must match the stored version, otherwise nothing is written
+// and applied=false. Writes are serialized so check+write cannot interleave.
+func (j *jsonEngine) PutDocumentCAS(coll string, id uint64, payload []byte, expectedVersion uint64) (uint64, bool, error) {
 	var version uint64
+	applied := false
 	err := j.commit(func() error {
 		c, err := j.Collection(coll)
 		if err != nil {
 			return err
 		}
 		oldRef, oldErr := j.lookupRef(c, id)
+		if expectedVersion != 0 && (oldErr != nil || oldRef.version != expectedVersion) {
+			return errJSONCASMiss
+		}
+		applied = true
 		version = 1
 		var oldDoc *jsonNode
 		if oldErr == nil {
@@ -418,7 +442,10 @@ func (j *jsonEngine) PutDocument(coll string, id uint64, payload []byte) (uint64
 		}
 		return j.persistCatalog()
 	})
-	return version, err
+	if err == errJSONCASMiss {
+		return 0, false, nil
+	}
+	return version, applied, err
 }
 
 func (j *jsonEngine) GetDocument(coll string, id uint64) ([]byte, uint64, error) {
@@ -438,7 +465,14 @@ func (j *jsonEngine) GetDocument(coll string, id uint64) ([]byte, uint64, error)
 }
 
 func (j *jsonEngine) DeleteDocument(coll string, id uint64) error {
-	return j.commit(func() error {
+	_, err := j.DeleteDocumentCAS(coll, id, 0)
+	return err
+}
+
+// DeleteDocumentCAS deletes only when the stored version matches (non-zero).
+func (j *jsonEngine) DeleteDocumentCAS(coll string, id uint64, expectedVersion uint64) (bool, error) {
+	deleted := false
+	err := j.commit(func() error {
 		c, err := j.Collection(coll)
 		if err != nil {
 			return err
@@ -446,6 +480,9 @@ func (j *jsonEngine) DeleteDocument(coll string, id uint64) error {
 		ref, err := j.lookupRef(c, id)
 		if err != nil {
 			return err
+		}
+		if expectedVersion != 0 && ref.version != expectedVersion {
+			return errJSONCASMiss
 		}
 		if len(c.Indexes) > 0 {
 			payload, err := j.pf.readJSONDoc(id, ref)
@@ -468,8 +505,13 @@ func (j *jsonEngine) DeleteDocument(coll string, id uint64) error {
 		if err := j.pf.freeJSONDoc(ref.chunkRoot); err != nil {
 			return err
 		}
+		deleted = true
 		return j.persistCatalog()
 	})
+	if err == errJSONCASMiss {
+		return false, nil
+	}
+	return deleted, err
 }
 
 func (j *jsonEngine) lookupRef(c *jsonCollection, id uint64) (jsonDocRef, error) {

@@ -208,20 +208,21 @@ func (d *DB) jsonCollection(name string) (*jsonEngine, *jsonCollection, bool) {
 }
 
 type jsonDocRow struct {
-	id  uint64
-	doc *jsonNode
+	id      uint64
+	version uint64
+	doc     *jsonNode
 }
 
 // jsonVirtualTable materialises a collection as a read-only table with the
 // prototype fields, the raw `$` document, and an internal __id column.
 func (d *DB) jsonVirtualTable(eng *jsonEngine, c *jsonCollection) (*Table, error) {
 	var docs []jsonDocRow
-	if err := eng.ScanDocuments(c.Name, func(id uint64, _ uint64, payload []byte) error {
+	if err := eng.ScanDocuments(c.Name, func(id, version uint64, payload []byte) error {
 		node, err := decodeJSONDocument(payload)
 		if err != nil {
 			return err
 		}
-		docs = append(docs, jsonDocRow{id: id, doc: node})
+		docs = append(docs, jsonDocRow{id: id, version: version, doc: node})
 		return nil
 	}); err != nil {
 		return nil, err
@@ -251,7 +252,7 @@ func (d *DB) jsonVirtualTableIDs(eng *jsonEngine, c *jsonCollection, ids map[uin
 		if err != nil {
 			return nil, err
 		}
-		docs = append(docs, jsonDocRow{id: id, doc: node})
+		docs = append(docs, jsonDocRow{id: id, version: ref.version, doc: node})
 	}
 	return d.jsonTableFromDocs(c, docs)
 }
@@ -273,6 +274,7 @@ func (d *DB) jsonTableFromDocs(c *jsonCollection, docs []jsonDocRow) (*Table, er
 		cols = append(cols, Column{Name: f.Name, Type: t, Nullable: !f.Required})
 	}
 	cols = append(cols, Column{Name: "$", Type: TypeJSONB, Nullable: true})
+	cols = append(cols, Column{Name: "__version", Type: TypeBigInt, Nullable: false})
 	cols = append(cols, Column{Name: "__id", Type: TypeBigInt, Nullable: false})
 	table := &Table{Name: c.Name, Cols: cols}
 	for _, entry := range docs {
@@ -281,6 +283,7 @@ func (d *DB) jsonTableFromDocs(c *jsonCollection, docs []jsonDocRow) (*Table, er
 			row = append(row, jsonFieldValue(entry.doc, f))
 		}
 		row = append(row, JSONBValue(entry.doc))
+		row = append(row, IntValue(int64(entry.version)))
 		row = append(row, IntValue(int64(entry.id)))
 		table.Rows = append(table.Rows, row)
 		table.Flags = append(table.Flags, flagCommitted)
@@ -448,6 +451,7 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 		return Result{}, err
 	}
 	env := &evalEnv{db: d, args: args}
+	expectedVersion := jsonCASVersion(s.Where, env)
 	idIdx := len(table.Cols) - 1
 	updated := 0
 	for _, row := range table.Rows {
@@ -481,12 +485,16 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 			patchMap[set.Col] = node
 		}
 		if patchable {
-			patched, err := eng.PatchDocument(c.Name, id, patchMap)
+			patched, declined, err := eng.PatchDocumentCAS(c.Name, id, patchMap, expectedVersion)
 			if err != nil {
 				return Result{}, err
 			}
 			if patched {
 				updated++
+				continue
+			}
+			if !declined {
+				// 版本不匹配：整行放弃，不覆盖别人的新版本。
 				continue
 			}
 		}
@@ -521,8 +529,12 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 		if err != nil {
 			return Result{}, err
 		}
-		if _, err := eng.PutDocument(c.Name, id, newPayload); err != nil {
+		_, applied, err := eng.PutDocumentCAS(c.Name, id, newPayload, expectedVersion)
+		if err != nil {
 			return Result{}, err
+		}
+		if !applied {
+			continue
 		}
 		updated++
 	}
@@ -536,6 +548,7 @@ func (d *DB) jsonDeleteSQL(eng *jsonEngine, c *jsonCollection, s *xdelete, args 
 		return Result{}, err
 	}
 	env := &evalEnv{db: d, args: args}
+	expectedVersion := jsonCASVersion(s.Where, env)
 	idIdx := len(table.Cols) - 1
 	var ids []uint64
 	for _, row := range table.Rows {
@@ -550,12 +563,17 @@ func (d *DB) jsonDeleteSQL(eng *jsonEngine, c *jsonCollection, s *xdelete, args 
 		}
 		ids = append(ids, uint64(row[idIdx].I))
 	}
+	deleted := 0
 	for _, id := range ids {
-		if err := eng.DeleteDocument(c.Name, id); err != nil {
+		ok, err := eng.DeleteDocumentCAS(c.Name, id, expectedVersion)
+		if err != nil {
 			return Result{}, err
 		}
+		if ok {
+			deleted++
+		}
 	}
-	return Result{RowsAffected: int64(len(ids))}, nil
+	return Result{RowsAffected: int64(deleted)}, nil
 }
 
 // jsonPathValue resolves a `$.a.b[0]` path against JSON text. It is kept for
