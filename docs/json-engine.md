@@ -345,7 +345,7 @@ API 下用独立基准跑，而不是放进 CI。
 | 原型校验 | ✅ 已覆盖 `$` 插入、列方式插入、整文档 UPDATE、嵌套对象与 OBJECT ARRAY；REQUIRED/默认值/ALLOW EXTRA/标量类型均校验；嵌套层级不限制额外字段 | 新的嵌套原型严格校验；旧目录里未解析子字段的原型保持不透明 JSONB |
 | `metadata.columns` | ✅ 列出 JSON 集合原型字段（名称/类型/可空/主键） | — |
 | `SELECT *` 内部列 | ✅ 已隐藏（Column.Hidden），显式 `__id`/`__version` 仍可查 | — |
-| `ALTER JSON TABLE` | 只支持 `MODIFY PROTOTYPE ADD`；MODIFY/DROP 未实现 | 原型演进受限 |
+| `ALTER JSON TABLE` | ✅ 支持 ADD / MODIFY / DROP（顶层字段）：旧文档按新原型校验、回填默认值、DROP 时从文档移除该键；不兼容改动整体失败且原型不变。嵌套字段的 MODIFY 需 DROP+ADD | 嵌套原型演进仍需两步 |
 | WAL 运行时截断 | ✅ 每次提交 flushHeader（数据文件 fsync）后删除已关闭段，长会话只保留当前段 | — |
 | B+ 树删除/压缩 | ✅ 删除时摘除空叶/空内部页、单孩子根折叠；`Compact()` 从存活文档重建文档树与索引树，Close 在删除数 ≥64 时自动压缩 | 部分填充叶仍可能碎片化（靠 Compact 整理） |
 | 崩溃测试 | ✅ 子进程真实硬杀（Windows TerminateProcess / Unix SIGKILL）后重开验证；未提交页图的 undo 有独立用例（flushHeader 后、commit 前崩溃） | — |

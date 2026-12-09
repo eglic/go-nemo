@@ -557,25 +557,67 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		if !ok {
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "JSON table %q does not exist", s.Name)
 		}
-		f := s.JSONAddField
-		if f == nil {
-			return Result{}, fmt.Errorf("missing prototype field")
-		}
 		def, err := parseJSONPrototype(c.Prototype)
 		if err != nil {
 			return Result{}, err
 		}
-		for _, oldField := range def.Fields {
-			if oldField.Name == f.Name {
-				return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "prototype field %q already exists", f.Name)
-			}
+		op := s.JSONFieldOp
+		if op == "" {
+			op = "ADD"
 		}
-		def.Fields = append(def.Fields, *f)
+		dropField := ""
+		switch op {
+		case "ADD":
+			f := s.JSONAddField
+			if f == nil {
+				return Result{}, fmt.Errorf("missing prototype field")
+			}
+			for _, old := range def.Fields {
+				if old.Name == f.Name {
+					return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "prototype field %q already exists", f.Name)
+				}
+			}
+			def.Fields = append(def.Fields, *f)
+		case "MODIFY":
+			f := s.JSONAddField
+			if f == nil {
+				return Result{}, fmt.Errorf("missing prototype field")
+			}
+			idx := -1
+			for i := range def.Fields {
+				if def.Fields[i].Name == f.Name {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return Result{}, wrapError(ErrorNotFound, ErrNotFound, "prototype field %q does not exist", f.Name)
+			}
+			if len(def.Fields[idx].Children) > 0 || def.Fields[idx].ObjectArray {
+				return Result{}, fmt.Errorf("nested prototype field %q must be dropped and re-added", f.Name)
+			}
+			def.Fields[idx] = *f
+		case "DROP":
+			dropField = s.JSONDropField
+			idx := -1
+			for i := range def.Fields {
+				if def.Fields[i].Name == dropField {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return Result{}, wrapError(ErrorNotFound, ErrNotFound, "prototype field %q does not exist", dropField)
+			}
+			def.Fields = append(def.Fields[:idx], def.Fields[idx+1:]...)
+		default:
+			return Result{}, fmt.Errorf("unsupported ALTER JSON TABLE operation %q", op)
+		}
 		data, err := marshalJSONPrototype(def)
 		if err != nil {
 			return Result{}, err
 		}
-		return Result{}, eng.SetPrototype(c.Name, string(data))
+		return Result{}, eng.AlterPrototype(c.Name, string(data), dropField)
 	case "CREATE_JSON_TABLE":
 		d.mu.RLock()
 		_, nemoExists := d.tables[s.Name]

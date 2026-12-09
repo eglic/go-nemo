@@ -213,6 +213,8 @@ type xddl struct {
 	JSONKey         string
 	JSONFields      []JSONFieldDef
 	JSONAddField    *JSONFieldDef
+	JSONFieldOp     string // ADD/MODIFY/DROP for ALTER JSON TABLE
+	JSONDropField   string
 	AllowExtra      bool
 	Extra           string
 }
@@ -1854,8 +1856,16 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		if err := p.expectKw("PROTOTYPE"); err != nil {
 			return nil, err
 		}
-		if err := p.expectKw("ADD"); err != nil {
-			return nil, err
+		op := ""
+		switch {
+		case p.acceptKw("ADD"):
+			op = "ADD"
+		case p.acceptKw("MODIFY"):
+			op = "MODIFY"
+		case p.acceptKw("DROP"):
+			op = "DROP"
+		default:
+			return nil, fmt.Errorf("ALTER JSON TABLE expects ADD, MODIFY or DROP")
 		}
 		dollar, err := p.ident()
 		if err != nil || dollar != "$" {
@@ -1867,6 +1877,10 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		fieldName, err := p.ident()
 		if err != nil {
 			return nil, err
+		}
+		if op == "DROP" {
+			return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name),
+				JSONFieldOp: "DROP", JSONDropField: strings.ToLower(fieldName)}, nil
 		}
 		typeSpec, err := p.parseTypeSpec()
 		if err != nil {
@@ -1896,10 +1910,12 @@ func (p *xparser) parseAlter() (xstmt, error) {
 				p.next()
 				p.next()
 			default:
-				return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name), JSONAddField: &field}, nil
+				return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name),
+					JSONFieldOp: op, JSONAddField: &field}, nil
 			}
 		}
-		return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name), JSONAddField: &field}, nil
+		return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name),
+			JSONFieldOp: op, JSONAddField: &field}, nil
 	}
 	if err := p.expectKw("TABLE"); err != nil {
 		return nil, err
