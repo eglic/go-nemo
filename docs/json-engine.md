@@ -11,7 +11,7 @@
 | 主存储 | `id → 文档头` 的 B+ 树 + chunk 链；新文件 `json.nm` | 复用现有 PagedFile/WAL/B+ 树，只需参数化文件与 WAL 前缀 |
 | WAL | 独立 `wal/J*.wal`，redo-only 页图日志，无 undo | 按既定策略：JSON 引擎不做多文档事务，WAL 只保证可用性 |
 | 读一致性 | 读已提交（不做文档快照） | 需求确认：不需要快照隔离 |
-| 部分更新 | 标量固定 32B 槽、`STRING` 预留 10% 余量，范围内原地更新；超出或结构变化整文档重写 | 避免"改一个字段重写整个文档"；MongoDB 单字段更新 / MySQL 8 部分更新的同类目标 |
+| 部分更新 | 标量固定 32B 槽、`STRING` 预留 10% 余量，范围内原地更新；超出或结构变化整文档重写。**编码 v2 引入**，v1（P1）为紧凑编码，读取端兼容两版 | 避免"改一个字段重写整个文档"；MongoDB 单字段更新 / MySQL 8 部分更新的同类目标 |
 | 原子性 | 单文档原子（一次提交组） | MongoDB 单文档原子模型；跨引擎/跨文档不承诺 |
 | 索引 | 路径表达式索引（标量等值/范围，数组多值）；二期加倒排（containment） | MySQL 函数索引 + MongoDB multikey + PostgreSQL `jsonb_path_ops` 三条路线取长 |
 | 模式 | `CREATE JSON TABLE ... PROTOTYPE` 作为集合定义；原型字段作为"生成列"投影 | MySQL functional index / MariaDB virtual column / PG generated column 的同一思路 |
@@ -147,7 +147,7 @@ double:  tag(4) 8 字节 IEEE754
 
 文档整体走 chunk 链；**不额外做值级 TOAST**（一期）。若后续出现"大文档里大量小字段、单字段很大"的场景，再引入值级外置（PostgreSQL TOAST 思路），chunk 头留 `flags` 位即可。
 
-### 4.4 原地更新（in-place patch）
+### 4.4 原地更新（in-place patch，编码 v2 起）
 
 目标：改一个字段不重写整个文档（对齐 MongoDB 单字段更新 / MySQL 8 部分更新）。
 
@@ -270,9 +270,9 @@ ALLOW EXTRA;
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
-| P1 | 二进制编解码（含 `ord` 键序、32B 标量槽、STRING 10% 余量）+ chunk 存储 + id 树 + CRUD + 原型校验 + `json.nm`/`J*.wal` + checkpoint | 1 万文档随机读写、kill -9 恢复、`go test -race`、槽式编码基准 |
+| P1 | 二进制编解码 v1（`ord` 键序、off 表、嵌套数组）+ chunk 存储 + id 树 + CRUD + 原型校验 + `json.nm`/`J*.wal` + checkpoint | 1 万文档随机读写、kill -9 恢复、`go test -race` |
 | P2 | 路径索引（单值 + multikey）+ 规划器接入 + metadata 投影 | 索引命中率与全扫对比基准；索引维护与崩溃测试 |
-| P3 | 原地更新（chunk 内 patch）+ 生成列投影 + `JSON_TABLE` 表函数 + **一次性删除隐藏子表** | 部分更新后文档/索引一致；旧 JSON TABLE 测试全绿迁移 |
+| P3 | 编码 v2（32B 标量槽 + STRING 余量）+ 原地更新（chunk 内 patch）+ 生成列投影 + `JSON_TABLE` 表函数 + **一次性删除隐藏子表** | v1/v2 读取兼容；部分更新后文档/索引一致；旧 JSON TABLE 测试全绿迁移 |
 | P4 | 倒排/containment 索引、版本 CAS、压缩（可选，纯 Go） | 基准与回归 |
 | P5 | 删除 NEMO 里的旧 JSON TABLE 实现、迁移文档 | 全仓无遗留类型与死代码 |
 

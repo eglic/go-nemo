@@ -293,11 +293,13 @@ Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/col
 | 20 | array | u32 count + offTable[count](u32) + values |
 | 21 | object | u32 count + ordTable[count](u16) + offTable[count](u32) + 排序后的 key/value |
 
-### 7.2 对象与数组
+### 7.2 编码版本与对象/数组
+
+文档首字节是**编码版本**（当前 `1`）。v1 为紧凑编码（本规范描述）；32B 标量槽与 STRING 10% 余量（原地 patch 所需）规划为 **v2**，读取端需同时支持 v1/v2。
 
 - 对象键按字节序排序存储，`offTable[i]` 是第 i 个（排序后）字段相对负载起点的偏移；`ordTable[i]` 是该字段的原始插入序号，输出时按 `ord` 还原顺序（不存原文也能保序）。
 - 重复键在写入时拒绝（`duplicate JSON key`）；字段数 ≤ 65535。
-- 数组元素不得是数组（不支持嵌套数组），元素上限另行约定。
+- JSON 文档里的数组**允许嵌套**（JSON 标准，深度上限 64）；"不支持嵌套数组"只针对 SQL 的 `ARRAY` 类型。
 - **标量槽 32B**：null/bool/int64/double/numeric/date/time/timestamp/uuid 等标量固定占 32B 槽（1B tag + 载荷 + 0 填充），编码 ≤31B 的小字符串也放槽内。
 - **STRING 余量**：变长字符串分配 `ceil(len×1.1)`（至少 +8B）容量，记录容量，用于原地更新。
 - 原地 patch：新值编码 ≤ 旧容量且不跨 chunk 时，只改该 chunk 字节区间；否则整文档重写。
