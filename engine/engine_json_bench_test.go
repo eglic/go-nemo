@@ -170,3 +170,43 @@ func jsonTestNodeB(b *testing.B, src string) *jsonNode {
 }
 
 var _ = bytes.Equal
+
+func BenchmarkJSONDocBatchInsert100(b *testing.B) {
+	j, cleanup := benchJSONEngine(b)
+	defer cleanup()
+	if err := j.CreateCollection("c", nil); err != nil {
+		b.Fatal(err)
+	}
+	payload, err := encodeJSONDocument(jsonTestNodeB(b, `{"id":1,"n":1,"s":"hello"}`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	batch := make([][]byte, 100)
+	for i := range batch {
+		batch[i] = payload
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := j.InsertDocuments("c", batch); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkJSONDocBatchUpdate100(b *testing.B) {
+	j, cleanup := benchJSONEngine(b)
+	defer cleanup()
+	seedJSONDocs(b, j, "c", 100)
+	updates := make([]jsonDocUpdate, 100)
+	for i := range updates {
+		updates[i] = jsonDocUpdate{ID: uint64(i + 1), Sets: map[string]*jsonNode{"n": jsonIntNode(int64(i))}}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := j.UpdateDocuments("c", updates); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

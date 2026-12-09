@@ -5,8 +5,7 @@ package engine
 // JSON v2 in-place document patch: scalar fields live in fixed 32B cells and
 // strings reserve 10% slack, so top-level field updates can overwrite bytes in
 // the existing chunk page instead of rewriting the whole document chain.
-// Anything that does not fit (longer string, type change, new field, crossing
-// a chunk boundary) falls back to the full rewrite path.
+// Anything that does not fit falls back to the full rewrite path.
 
 import (
 	"fmt"
@@ -44,8 +43,7 @@ func (j *jsonEngine) PatchDocument(coll string, id uint64, updates map[string]*j
 }
 
 // PatchDocumentCAS is PatchDocument with an optional expected version. All
-// checks and writes happen inside one serialized write group, so a concurrent
-// writer cannot change the document between the version check and the patch.
+// checks and writes happen inside one serialized write group.
 func (j *jsonEngine) PatchDocumentCAS(coll string, id uint64, updates map[string]*jsonNode, expectedVersion uint64) (patched, declined bool, err error) {
 	if len(updates) == 0 {
 		return false, true, nil
@@ -55,73 +53,74 @@ func (j *jsonEngine) PatchDocumentCAS(coll string, id uint64, updates map[string
 		if err != nil {
 			return err
 		}
-		ref, err := j.lookupRef(c, id)
-		if err != nil {
-			return err
+		var cerr error
+		patched, declined, cerr = j.patchDocLocked(c, id, updates, expectedVersion)
+		if cerr != nil {
+			return cerr
 		}
-		if expectedVersion != 0 && ref.version != expectedVersion {
-			return errJSONCASMiss
-		}
-		payload, err := j.pf.readJSONDoc(id, ref)
-		if err != nil {
-			return err
-		}
-		names := sortedKeys(updates)
-		ups := make([]jsonPatchUpdate, 0, len(names))
-		for _, name := range names {
-			ups = append(ups, jsonPatchUpdate{field: name, value: updates[name]})
-		}
-		patchedPayload, spans, err := jsonBuildPatchSpans(payload, ups)
-		if err != nil {
-			return errJSONCASDecline
-		}
-		for _, span := range spans {
-			if span.start < 1 || span.end > len(patchedPayload) || span.start >= span.end {
-				return errJSONCASDecline
-			}
-			// ponytail: 不跨 chunk 才原地改；跨块或变长就整文档重写。
-			if span.start/jsonChunkCapacity != (span.end-1)/jsonChunkCapacity {
-				return errJSONCASDecline
-			}
-		}
-		newRef := jsonDocRef{
-			chunkRoot: ref.chunkRoot,
-			version:   ref.version + 1,
-			totalLen:  uint32(len(patchedPayload)),
-			crc:       jsonDocChecksum(patchedPayload),
-		}
-		for _, span := range spans {
-			chunkIdx := span.start / jsonChunkCapacity
-			pageID, err := j.chunkPageAt(ref.chunkRoot, chunkIdx)
-			if err != nil {
-				return err
-			}
-			p, err := j.pf.readPage(pageID)
-			if err != nil {
-				return err
-			}
-			off := pageHeaderSize + jsonChunkHeaderSize + span.start%jsonChunkCapacity
-			copy(p[off:off+(span.end-span.start)], patchedPayload[span.start:span.end])
-			if err := j.pf.writePageDirty(pageID, p); err != nil {
-				return err
-			}
-		}
-		newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), newRef.encode(), true)
-		if err != nil {
-			return err
-		}
-		c.DocRoot = newRoot
-		if err := j.persistCatalog(); err != nil {
-			return err
-		}
-		patched = true
-		return nil
+		return j.persistCatalog()
 	})
-	if err == errJSONCASMiss {
+	return patched, declined, err
+}
+
+// patchDocLocked executes the in-place patch inside the caller's write group.
+// It returns declined=true when the update must go through a full rewrite.
+func (j *jsonEngine) patchDocLocked(c *jsonCollection, id uint64, updates map[string]*jsonNode, expectedVersion uint64) (patched, declined bool, err error) {
+	ref, err := j.lookupRef(c, id)
+	if err != nil {
+		return false, false, err
+	}
+	if expectedVersion != 0 && ref.version != expectedVersion {
 		return false, false, nil
 	}
-	if err == errJSONCASDecline {
+	payload, err := j.pf.readJSONDoc(id, ref)
+	if err != nil {
+		return false, false, err
+	}
+	names := sortedKeys(updates)
+	ups := make([]jsonPatchUpdate, 0, len(names))
+	for _, name := range names {
+		ups = append(ups, jsonPatchUpdate{field: name, value: updates[name]})
+	}
+	patchedPayload, spans, err := jsonBuildPatchSpans(payload, ups)
+	if err != nil {
 		return false, true, nil
 	}
-	return patched, false, err
+	for _, span := range spans {
+		if span.start < 1 || span.end > len(patchedPayload) || span.start >= span.end {
+			return false, true, nil
+		}
+		// ponytail: 不跨 chunk 才原地改；跨块或变长就整文档重写。
+		if span.start/jsonChunkCapacity != (span.end-1)/jsonChunkCapacity {
+			return false, true, nil
+		}
+	}
+	newRef := jsonDocRef{
+		chunkRoot: ref.chunkRoot,
+		version:   ref.version + 1,
+		totalLen:  uint32(len(patchedPayload)),
+		crc:       jsonDocChecksum(patchedPayload),
+	}
+	for _, span := range spans {
+		chunkIdx := span.start / jsonChunkCapacity
+		pageID, err := j.chunkPageAt(ref.chunkRoot, chunkIdx)
+		if err != nil {
+			return false, false, err
+		}
+		p, err := j.pf.readPage(pageID)
+		if err != nil {
+			return false, false, err
+		}
+		off := pageHeaderSize + jsonChunkHeaderSize + span.start%jsonChunkCapacity
+		copy(p[off:off+(span.end-span.start)], patchedPayload[span.start:span.end])
+		if err := j.pf.writePageDirty(pageID, p); err != nil {
+			return false, false, err
+		}
+	}
+	newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), newRef.encode(), true)
+	if err != nil {
+		return false, false, err
+	}
+	c.DocRoot = newRoot
+	return true, false, nil
 }

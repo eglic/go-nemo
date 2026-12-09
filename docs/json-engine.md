@@ -292,6 +292,7 @@ ALLOW EXTRA;
 | 规划器等值下推 | ✅ | `engine_json_planner.go`：单表 AND 等值 → 索引候选 id 集（交集），WHERE 仍复核 |
 | 规划器范围下推 | ✅ | `>`/`>=`/`<`/`<=` + 数值字面量；键序可比较，非数值标签（null/bool/字符串）作为安全超集并集，WHERE 复核 |
 | 编码 v2（32B 槽/原地 patch） | ✅ | 默认写 v2；v1 可读；SQL UPDATE 先走 patch 快路径，不满足则整文档重写 |
+| 批量写 + WAL 组提交 | ✅ | `InsertDocuments`/`UpdateDocuments`/`DeleteDocuments`；每次提交一次 fsync |
 | 对象数组子表 → `JSON_TABLE` 表函数 | ✅ | `FROM JSON_TABLE(json, path COLUMNS (col type PATH ...))`，支持 JOIN/空数组/JSONB 列；旧子表已删 |
 | 版本 CAS | ✅ | DocRef.version + `WHERE __version = n`；写操作串行化，检查/写入不可插队 |
 | 倒排索引 / 压缩 | ⏳ P4 | |
@@ -301,20 +302,26 @@ ALLOW EXTRA;
 
 ## 10.2 当前基准（2026-12-09，Windows / Intel Ultra 5 125H）
 
-`go test ./engine -run '^$' -bench BenchmarkJSON -benchtime=200ms`：
+`go test ./engine -run '^$' -bench BenchmarkJSON -benchtime=300ms`：
 
 | 基准 | 结果 | 说明 |
 | :-- | :-- | :-- |
-| `BenchmarkJSONCodec`（编+解） | ~1.7–2.0 µs/op，43 allocs | 小文档（~120B） |
-| `BenchmarkJSONDocPut` | ~13.8 ms/doc | 每文档一次提交：WAL begin/页图/commit 多次 fsync + 空闲页 bitmap + 目录重写 |
-| `BenchmarkJSONDocGet` | ~87 µs/doc，296 allocs | B+ 树查找 + chunk 读 + 解码 |
-| `BenchmarkJSONDocPatchInPlace` | ~9.2 ms/次 | 原地补丁本身很小，提交成本占绝大部分 |
-| `BenchmarkJSONScanTable5000` | ~150 ms/5000 行，~18 KB/行 | 解码 + 渲染 `$`/JSONB 并物化虚拟表 |
+| `BenchmarkJSONCodec`（编+解） | ~1.6–2.0 µs/op，43 allocs | 小文档（~120B） |
+| `BenchmarkJSONDocPut` | ~3–4.5 ms/doc | 每文档一次提交（**已组提交**：整组 WAL 一次 fsync） |
+| `BenchmarkJSONDocBatchInsert100` | ~50 ms/100 文档（**~0.5 ms/doc**） | 批量 API，单次提交 |
+| `BenchmarkJSONDocBatchUpdate100` | ~24 ms/100 文档（**~0.24 ms/doc**） | 批量 API，含原地补丁/回退 |
+| `BenchmarkJSONDocPatchInPlace` | ~3.1 ms/次 | 原地补丁本身很小，提交成本占主导 |
+| `BenchmarkJSONDocGet` | ~63 µs/doc，292 allocs | B+ 树查找 + chunk 读 + 解码 |
+| `BenchmarkJSONScanTable5000` | ~173 ms/5000 行，~18 KB/行 | 解码 + 渲染并物化虚拟表 |
 
-结论：**读写路径正确性已覆盖，性能瓶颈在每次写提交的 fsync 与目录/bitmap 重写，不在编解码**。
-下一步（未做）：批量写 API（一次提交多文档）、WAL group commit、仅目录变化时重写目录、
-读路径避免重复解码/渲染。10 万文档未跑：按每文档 ~1 个 8KB chunk 估算约 800MB，
-且逐文档提交需要数十分钟，应在批量写 API 落地后按批测。
+优化已完成：WAL 组提交（每条记录不再各自 fsync）、批量写 API（`InsertDocuments` /
+`UpdateDocuments` / `DeleteDocuments`，SQL 的 INSERT/UPDATE/DELETE 已按语句走批量）。
+单文档写入从 ~13.8 ms 降到 ~3–4.5 ms；批量插入 100 条约 50 ms。
+
+剩余瓶颈：每条文档仍要写 chunk 页图 + B+ 树页图（每条约 2–4 个 8 KB 页图进 WAL）、
+逐条 B+ 树插入的页读写、以及每次提交的目录/bitmap 重写。10 万文档按批量写估算
+（~0.5 ms/doc + 每文档 ~1 个 8 KB chunk）约 1 分钟量级、文件 ~800 MB，应在批量
+API 下用独立基准跑，而不是放进 CI。
 
 ## 11. 风险与开放问题
 

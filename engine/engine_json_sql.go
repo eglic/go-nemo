@@ -330,8 +330,7 @@ func (d *DB) jsonInsertSQL(eng *jsonEngine, c *jsonCollection, s *xinsert, args 
 		return Result{}, err
 	}
 	env := &evalEnv{db: d, args: args}
-	last := int64(0)
-	count := 0
+	payloads := make([][]byte, 0, len(s.Values))
 	for _, exprs := range s.Values {
 		doc := &jsonNode{tag: jsonTagObject}
 		suppliedDollar := false
@@ -364,14 +363,17 @@ func (d *DB) jsonInsertSQL(eng *jsonEngine, c *jsonCollection, s *xinsert, args 
 		if err != nil {
 			return Result{}, err
 		}
-		id, err := eng.NewDocument(c.Name, payload)
-		if err != nil {
-			return Result{}, err
-		}
-		last = int64(id)
-		count++
+		payloads = append(payloads, payload)
 	}
-	return Result{RowsAffected: int64(count), LastInsertID: last}, nil
+	ids, err := eng.InsertDocuments(c.Name, payloads)
+	if err != nil {
+		return Result{}, err
+	}
+	last := int64(0)
+	if len(ids) > 0 {
+		last = int64(ids[len(ids)-1])
+	}
+	return Result{RowsAffected: int64(len(ids)), LastInsertID: last}, nil
 }
 
 func jsonTableFieldType(def *JSONTableDef, name string) Type {
@@ -453,7 +455,7 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 	env := &evalEnv{db: d, args: args}
 	expectedVersion := jsonCASVersion(s.Where, env)
 	idIdx := len(table.Cols) - 1
-	updated := 0
+	updates := make([]jsonDocUpdate, 0, len(table.Rows))
 	for _, row := range table.Rows {
 		if s.Where != nil {
 			v, err := evalX(s.Where, d.jsonRowCtx(table, row), env)
@@ -464,48 +466,7 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 				continue
 			}
 		}
-		id := uint64(row[idIdx].I)
-		// 先尝试 v2 原地补丁（标量固定 32B 槽、字符串 10% 余量）；
-		// 不满足条件（变长/新字段/整文档 $ 赋值）再走解码重写。
-		patchable := true
-		patchMap := make(map[string]*jsonNode, len(s.Sets))
-		for _, set := range s.Sets {
-			if set.Col == "$" {
-				patchable = false
-				break
-			}
-			v, err := evalX(set.E, d.jsonRowCtx(table, row), env)
-			if err != nil {
-				return Result{}, err
-			}
-			node, err := valueToJSONNode(v, TypeJSONB)
-			if err != nil {
-				return Result{}, err
-			}
-			patchMap[set.Col] = node
-		}
-		if patchable {
-			patched, declined, err := eng.PatchDocumentCAS(c.Name, id, patchMap, expectedVersion)
-			if err != nil {
-				return Result{}, err
-			}
-			if patched {
-				updated++
-				continue
-			}
-			if !declined {
-				// 版本不匹配：整行放弃，不覆盖别人的新版本。
-				continue
-			}
-		}
-		payload, _, err := eng.GetDocument(c.Name, id)
-		if err != nil {
-			return Result{}, err
-		}
-		doc, err := decodeJSONDocument(payload)
-		if err != nil {
-			return Result{}, err
-		}
+		up := jsonDocUpdate{ID: uint64(row[idIdx].I), Sets: map[string]*jsonNode{}, ExpectedVersion: expectedVersion}
 		for _, set := range s.Sets {
 			v, err := evalX(set.E, d.jsonRowCtx(table, row), env)
 			if err != nil {
@@ -516,27 +477,29 @@ func (d *DB) jsonUpdateSQL(eng *jsonEngine, c *jsonCollection, s *xupdate, args 
 				if err != nil {
 					return Result{}, err
 				}
-				doc = node
+				up.Document = node
 				continue
 			}
 			node, err := valueToJSONNode(v, TypeJSONB)
 			if err != nil {
 				return Result{}, err
 			}
-			setJSONField(doc, set.Col, node)
+			up.Sets[set.Col] = node
 		}
-		newPayload, err := encodeJSONDocument(doc)
-		if err != nil {
-			return Result{}, err
+		if up.Document != nil {
+			up.Sets = nil
 		}
-		_, applied, err := eng.PutDocumentCAS(c.Name, id, newPayload, expectedVersion)
-		if err != nil {
-			return Result{}, err
+		updates = append(updates, up)
+	}
+	applied, err := eng.UpdateDocuments(c.Name, updates)
+	if err != nil {
+		return Result{}, err
+	}
+	updated := 0
+	for _, ok := range applied {
+		if ok {
+			updated++
 		}
-		if !applied {
-			continue
-		}
-		updated++
 	}
 	return Result{RowsAffected: int64(updated)}, nil
 }
@@ -563,12 +526,12 @@ func (d *DB) jsonDeleteSQL(eng *jsonEngine, c *jsonCollection, s *xdelete, args 
 		}
 		ids = append(ids, uint64(row[idIdx].I))
 	}
+	deletedFlags, err := eng.DeleteDocuments(c.Name, ids, expectedVersion)
+	if err != nil {
+		return Result{}, err
+	}
 	deleted := 0
-	for _, id := range ids {
-		ok, err := eng.DeleteDocumentCAS(c.Name, id, expectedVersion)
-		if err != nil {
-			return Result{}, err
-		}
+	for _, ok := range deletedFlags {
 		if ok {
 			deleted++
 		}
@@ -576,9 +539,6 @@ func (d *DB) jsonDeleteSQL(eng *jsonEngine, c *jsonCollection, s *xdelete, args 
 	return Result{RowsAffected: int64(deleted)}, nil
 }
 
-// jsonPathValue resolves a `$.a.b[0]` path against JSON text. It is kept for
-// the SQL member-access expression form; nested prototype projection goes
-// through the virtual table instead.
 func jsonPathValue(doc string, path []string) (Value, error) {
 	var root any
 	if err := json.Unmarshal([]byte(doc), &root); err != nil {

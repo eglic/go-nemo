@@ -353,6 +353,33 @@ func (w *walManager) append(typ uint8, txnID uint64, payload []byte) (uint64, er
 func (w *walManager) appendWithUndo(typ uint8, txnID, undoNext uint64, payload []byte) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.appendRecordLocked(typ, txnID, undoNext, payload, true)
+}
+
+// appendBatched writes a record without fsync; the caller must call
+// flushPending once all records of the group are written (JSON engine does one
+// sync per commit group instead of one per page image).
+func (w *walManager) appendBatched(typ uint8, txnID uint64, payload []byte) (uint64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.appendRecordLocked(typ, txnID, 0, payload, false)
+}
+
+// flushPending makes every appended record durable.
+func (w *walManager) flushPending() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	if err := w.file.Sync(); err != nil {
+		return err
+	}
+	w.flushedLSN = w.nextLSN - 1
+	return nil
+}
+
+func (w *walManager) appendRecordLocked(typ uint8, txnID, undoNext uint64, payload []byte, syncRecord bool) (uint64, error) {
 	var prev uint64
 	if txnID != 0 && undoNext == 0 {
 		prev = w.txnLast[txnID]
@@ -378,11 +405,13 @@ func (w *walManager) appendWithUndo(typ uint8, txnID, undoNext uint64, payload [
 	if _, err := w.file.Write(b); err != nil {
 		return 0, err
 	}
-	if err := w.file.Sync(); err != nil {
-		return 0, err
+	if syncRecord {
+		if err := w.file.Sync(); err != nil {
+			return 0, err
+		}
+		w.flushedLSN = r.LSN
 	}
 	w.updateStateLocked(r)
-	w.flushedLSN = r.LSN
 	w.nextLSN++
 	rng := w.segments[w.segmentID]
 	if rng[0] == 0 {

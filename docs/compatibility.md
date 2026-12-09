@@ -65,3 +65,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-09 | 0.4 | 旧 `JSON` 类型并入 `JSONB`（`JSON` 关键字成为别名），删除传统 JSON 节点编码；`TypeJSON` 常量移除 |
 | 2026-12-09 | 0.4 | `JSON_TABLE` 表函数取代 JSON TABLE 隐藏子表（`<table>__<field>`） |
 | 2026-12-09 | 0.4 | JSON 版本 CAS：虚拟表暴露 `__version`，`UPDATE/DELETE ... WHERE __version = n` 原子校验 |
+| 2026-12-09 | 0.4 | JSON 批量写 API 与 WAL 组提交；SQL INSERT/UPDATE/DELETE 按语句单次提交 |

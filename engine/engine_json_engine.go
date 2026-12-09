@@ -127,7 +127,7 @@ func (j *jsonEngine) Close() error {
 // logPageWrite is the WAL hook for json.nm page images.
 func (j *jsonEngine) logPageWrite(id uint64, before, after Page) (uint64, error) {
 	payload := makePageImagePayload(id, before, after)
-	return j.wal.append(walTypePageWrite, j.walTxn, payload)
+	return j.wal.appendBatched(walTypePageWrite, j.walTxn, payload)
 }
 
 // commit runs one atomic write group: begin → fn → free bitmap → header →
@@ -142,7 +142,7 @@ func (j *jsonEngine) commit(fn func() error) error {
 	defer j.writeMu.Unlock()
 	j.nextTxn++
 	txn := j.nextTxn
-	if _, err := j.wal.append(walTypeTxnBegin, txn, nil); err != nil {
+	if _, err := j.wal.appendBatched(walTypeTxnBegin, txn, nil); err != nil {
 		return err
 	}
 	old := j.walTxn
@@ -156,13 +156,15 @@ func (j *jsonEngine) commit(fn func() error) error {
 	}
 	j.walTxn = old
 	if err != nil {
-		_, _ = j.wal.append(walTypeTxnAbort, txn, nil)
+		_, _ = j.wal.appendBatched(walTypeTxnAbort, txn, nil)
+		_ = j.wal.flushPending()
 		return err
 	}
-	if _, err := j.wal.append(walTypeTxnCommit, txn, nil); err != nil {
+	if _, err := j.wal.appendBatched(walTypeTxnCommit, txn, nil); err != nil {
 		return err
 	}
-	return nil
+	// 组提交：整组记录一次 fsync，页图与 commit 顺序由文件追加顺序保证。
+	return j.wal.flushPending()
 }
 
 // ---- catalog --------------------------------------------------------------
@@ -336,6 +338,123 @@ func (j *jsonEngine) Collection(name string) (*jsonCollection, error) {
 	return c, nil
 }
 
+// insertLocked stores one new document inside the caller's write group.
+func (j *jsonEngine) insertLocked(c *jsonCollection, payload []byte) (uint64, error) {
+	id := c.NextDocID
+	if id == 0 {
+		id = 1
+	}
+	c.NextDocID = id + 1
+	root, err := j.pf.writeJSONDoc(id, payload)
+	if err != nil {
+		return 0, err
+	}
+	ref := jsonDocRef{chunkRoot: root, version: 1, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
+	newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), ref.encode(), true)
+	if err != nil {
+		_ = j.pf.freeJSONDoc(root)
+		return 0, err
+	}
+	c.DocRoot = newRoot
+	if len(c.Indexes) > 0 {
+		doc, err := decodeJSONDocument(payload)
+		if err != nil {
+			return 0, err
+		}
+		if err := j.indexDocAdd(c, id, doc); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
+}
+
+// replaceLocked upserts one document inside the caller's write group.
+func (j *jsonEngine) replaceLocked(c *jsonCollection, id uint64, payload []byte, expectedVersion uint64) (uint64, bool, error) {
+	oldRef, oldErr := j.lookupRef(c, id)
+	if expectedVersion != 0 && (oldErr != nil || oldRef.version != expectedVersion) {
+		return 0, false, nil
+	}
+	version := uint64(1)
+	var oldDoc *jsonNode
+	if oldErr == nil {
+		version = oldRef.version + 1
+		if len(c.Indexes) > 0 {
+			oldPayload, err := j.pf.readJSONDoc(id, oldRef)
+			if err != nil {
+				return 0, false, err
+			}
+			if oldDoc, err = decodeJSONDocument(oldPayload); err != nil {
+				return 0, false, err
+			}
+		}
+	}
+	root, err := j.pf.writeJSONDoc(id, payload)
+	if err != nil {
+		return 0, false, err
+	}
+	ref := jsonDocRef{chunkRoot: root, version: version, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
+	newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), ref.encode(), true)
+	if err != nil {
+		_ = j.pf.freeJSONDoc(root)
+		return 0, false, err
+	}
+	c.DocRoot = newRoot
+	if len(c.Indexes) > 0 {
+		doc, err := decodeJSONDocument(payload)
+		if err != nil {
+			return 0, false, err
+		}
+		if oldDoc != nil {
+			if err := j.indexDocRemove(c, id, oldDoc); err != nil {
+				return 0, false, err
+			}
+		}
+		if err := j.indexDocAdd(c, id, doc); err != nil {
+			return 0, false, err
+		}
+	}
+	if oldErr == nil {
+		if err := j.pf.freeJSONDoc(oldRef.chunkRoot); err != nil {
+			return 0, false, err
+		}
+	}
+	return version, true, nil
+}
+
+// deleteLocked removes one document inside the caller's write group.
+func (j *jsonEngine) deleteLocked(c *jsonCollection, id uint64, expectedVersion uint64) (bool, error) {
+	ref, err := j.lookupRef(c, id)
+	if err != nil {
+		// 不存在的文档按"未删除"处理，批量删除不应因个别 id 失败。
+		return false, nil
+	}
+	if expectedVersion != 0 && ref.version != expectedVersion {
+		return false, nil
+	}
+	if len(c.Indexes) > 0 {
+		payload, err := j.pf.readJSONDoc(id, ref)
+		if err != nil {
+			return false, err
+		}
+		doc, err := decodeJSONDocument(payload)
+		if err != nil {
+			return false, err
+		}
+		if err := j.indexDocRemove(c, id, doc); err != nil {
+			return false, err
+		}
+	}
+	newRoot, err := j.pf.btreeRemove(c.DocRoot, jsonDocKey(id), nil)
+	if err != nil {
+		return false, err
+	}
+	c.DocRoot = newRoot
+	if err := j.pf.freeJSONDoc(ref.chunkRoot); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // NewDocument allocates an id and stores payload atomically.
 func (j *jsonEngine) NewDocument(coll string, payload []byte) (uint64, error) {
 	var id uint64
@@ -344,37 +463,123 @@ func (j *jsonEngine) NewDocument(coll string, payload []byte) (uint64, error) {
 		if err != nil {
 			return err
 		}
-		id = c.NextDocID
-		if id == 0 {
-			id = 1
-		}
-		c.NextDocID = id + 1
-		root, err := j.pf.writeJSONDoc(id, payload)
-		if err != nil {
+		if id, err = j.insertLocked(c, payload); err != nil {
 			return err
-		}
-		ref := jsonDocRef{chunkRoot: root, version: 1, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
-		newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), ref.encode(), true)
-		if err != nil {
-			_ = j.pf.freeJSONDoc(root)
-			return err
-		}
-		c.DocRoot = newRoot
-		if len(c.Indexes) > 0 {
-			doc, err := decodeJSONDocument(payload)
-			if err != nil {
-				return err
-			}
-			if err := j.indexDocAdd(c, id, doc); err != nil {
-				return err
-			}
 		}
 		return j.persistCatalog()
 	})
 	return id, err
 }
 
-// PutDocument inserts or replaces a document, bumping its version.
+// InsertDocuments inserts many payloads in one write group (one WAL commit).
+func (j *jsonEngine) InsertDocuments(coll string, payloads [][]byte) ([]uint64, error) {
+	ids := make([]uint64, len(payloads))
+	err := j.commit(func() error {
+		c, err := j.Collection(coll)
+		if err != nil {
+			return err
+		}
+		for i, payload := range payloads {
+			if ids[i], err = j.insertLocked(c, payload); err != nil {
+				return err
+			}
+		}
+		return j.persistCatalog()
+	})
+	return ids, err
+}
+
+// jsonDocUpdate is one document update in a batch.
+type jsonDocUpdate struct {
+	ID              uint64
+	Sets            map[string]*jsonNode
+	Document        *jsonNode
+	ExpectedVersion uint64
+}
+
+// UpdateDocuments applies many updates in one write group.
+func (j *jsonEngine) UpdateDocuments(coll string, updates []jsonDocUpdate) ([]bool, error) {
+	applied := make([]bool, len(updates))
+	err := j.commit(func() error {
+		c, err := j.Collection(coll)
+		if err != nil {
+			return err
+		}
+		for i, up := range updates {
+			if up.Document != nil {
+				payload, err := encodeJSONDocument(up.Document)
+				if err != nil {
+					return err
+				}
+				ok := false
+				if _, ok, err = j.replaceLocked(c, up.ID, payload, up.ExpectedVersion); err != nil {
+					return err
+				}
+				applied[i] = ok
+				continue
+			}
+			patched, declined, err := j.patchDocLocked(c, up.ID, up.Sets, up.ExpectedVersion)
+			if err != nil {
+				return err
+			}
+			if patched {
+				applied[i] = true
+				continue
+			}
+			if !declined {
+				continue // CAS mismatch
+			}
+			ref, err := j.lookupRef(c, up.ID)
+			if err != nil {
+				return err
+			}
+			if up.ExpectedVersion != 0 && ref.version != up.ExpectedVersion {
+				continue
+			}
+			payload, err := j.pf.readJSONDoc(up.ID, ref)
+			if err != nil {
+				return err
+			}
+			doc, err := decodeJSONDocument(payload)
+			if err != nil {
+				return err
+			}
+			for name, node := range up.Sets {
+				setJSONField(doc, name, node)
+			}
+			newPayload, err := encodeJSONDocument(doc)
+			if err != nil {
+				return err
+			}
+			ok := false
+			if _, ok, err = j.replaceLocked(c, up.ID, newPayload, up.ExpectedVersion); err != nil {
+				return err
+			}
+			applied[i] = ok
+		}
+		return j.persistCatalog()
+	})
+	return applied, err
+}
+
+// DeleteDocuments deletes many ids in one write group.
+func (j *jsonEngine) DeleteDocuments(coll string, ids []uint64, expectedVersion uint64) ([]bool, error) {
+	deleted := make([]bool, len(ids))
+	err := j.commit(func() error {
+		c, err := j.Collection(coll)
+		if err != nil {
+			return err
+		}
+		for i, id := range ids {
+			if deleted[i], err = j.deleteLocked(c, id, expectedVersion); err != nil {
+				return err
+			}
+		}
+		return j.persistCatalog()
+	})
+	return deleted, err
+}
+
 func (j *jsonEngine) PutDocument(coll string, id uint64, payload []byte) (uint64, error) {
 	v, _, err := j.PutDocumentCAS(coll, id, payload, 0)
 	return v, err
@@ -382,7 +587,7 @@ func (j *jsonEngine) PutDocument(coll string, id uint64, payload []byte) (uint64
 
 // PutDocumentCAS is PutDocument with optimistic concurrency: expectedVersion
 // (when non-zero) must match the stored version, otherwise nothing is written
-// and applied=false. Writes are serialized so check+write cannot interleave.
+// and applied=false.
 func (j *jsonEngine) PutDocumentCAS(coll string, id uint64, payload []byte, expectedVersion uint64) (uint64, bool, error) {
 	var version uint64
 	applied := false
@@ -391,60 +596,11 @@ func (j *jsonEngine) PutDocumentCAS(coll string, id uint64, payload []byte, expe
 		if err != nil {
 			return err
 		}
-		oldRef, oldErr := j.lookupRef(c, id)
-		if expectedVersion != 0 && (oldErr != nil || oldRef.version != expectedVersion) {
-			return errJSONCASMiss
-		}
-		applied = true
-		version = 1
-		var oldDoc *jsonNode
-		if oldErr == nil {
-			version = oldRef.version + 1
-			if len(c.Indexes) > 0 {
-				oldPayload, err := j.pf.readJSONDoc(id, oldRef)
-				if err != nil {
-					return err
-				}
-				if oldDoc, err = decodeJSONDocument(oldPayload); err != nil {
-					return err
-				}
-			}
-		}
-		root, err := j.pf.writeJSONDoc(id, payload)
-		if err != nil {
+		if version, applied, err = j.replaceLocked(c, id, payload, expectedVersion); err != nil {
 			return err
-		}
-		ref := jsonDocRef{chunkRoot: root, version: version, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
-		newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), ref.encode(), true)
-		if err != nil {
-			_ = j.pf.freeJSONDoc(root)
-			return err
-		}
-		c.DocRoot = newRoot
-		if len(c.Indexes) > 0 {
-			doc, err := decodeJSONDocument(payload)
-			if err != nil {
-				return err
-			}
-			if oldDoc != nil {
-				if err := j.indexDocRemove(c, id, oldDoc); err != nil {
-					return err
-				}
-			}
-			if err := j.indexDocAdd(c, id, doc); err != nil {
-				return err
-			}
-		}
-		if oldErr == nil {
-			if err := j.pf.freeJSONDoc(oldRef.chunkRoot); err != nil {
-				return err
-			}
 		}
 		return j.persistCatalog()
 	})
-	if err == errJSONCASMiss {
-		return 0, false, nil
-	}
 	return version, applied, err
 }
 
@@ -471,46 +627,19 @@ func (j *jsonEngine) DeleteDocument(coll string, id uint64) error {
 
 // DeleteDocumentCAS deletes only when the stored version matches (non-zero).
 func (j *jsonEngine) DeleteDocumentCAS(coll string, id uint64, expectedVersion uint64) (bool, error) {
-	deleted := false
+	var deleted bool
 	err := j.commit(func() error {
 		c, err := j.Collection(coll)
 		if err != nil {
 			return err
 		}
-		ref, err := j.lookupRef(c, id)
-		if err != nil {
-			return err
+		var err2 error
+		deleted, err2 = j.deleteLocked(c, id, expectedVersion)
+		if err2 != nil {
+			return err2
 		}
-		if expectedVersion != 0 && ref.version != expectedVersion {
-			return errJSONCASMiss
-		}
-		if len(c.Indexes) > 0 {
-			payload, err := j.pf.readJSONDoc(id, ref)
-			if err != nil {
-				return err
-			}
-			doc, err := decodeJSONDocument(payload)
-			if err != nil {
-				return err
-			}
-			if err := j.indexDocRemove(c, id, doc); err != nil {
-				return err
-			}
-		}
-		newRoot, err := j.pf.btreeRemove(c.DocRoot, jsonDocKey(id), nil)
-		if err != nil {
-			return err
-		}
-		c.DocRoot = newRoot
-		if err := j.pf.freeJSONDoc(ref.chunkRoot); err != nil {
-			return err
-		}
-		deleted = true
 		return j.persistCatalog()
 	})
-	if err == errJSONCASMiss {
-		return false, nil
-	}
 	return deleted, err
 }
 
