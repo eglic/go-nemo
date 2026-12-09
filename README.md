@@ -17,7 +17,7 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 | --- | --- |
 | SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING |
 | 事务 | 快照隔离、savepoint；先写 WAL 再发布 |
-| 存储 | 自有 8KB 页格式 `data.nm`；页缓存、粗粒度行窗口、磁盘 B+ 树 |
+| 存储 | 自有 8KB 页格式 `data.nm`；页缓存、粗粒度行窗口、磁盘 B+ 树；单行须放进一个表页（上限约 8KB，超出直接报错，不建溢出链） |
 | 完整性 | 主键、单列/复合 UNIQUE、复合 PRIMARY KEY、NOT NULL、外键、列级 CHECK |
 | 元数据 | 表/列 COMMENT、VARCHAR(N)、UPPER/LOWER 列修饰、全局 ENUM；state v7 |
 | Schema | 多 schema、`metadata` 只读虚拟 schema、外部 SQLite 只读 schema |

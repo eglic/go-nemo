@@ -72,6 +72,9 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := checkRecordSize(b); err != nil {
+			return nil, err
+		}
 		placed := false
 		for _, p := range chain {
 			id, err := asTablePage(p).insert(b)
@@ -332,6 +335,9 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		}
 		b, err := serializeRecordWithID(normalized, layout, rowID)
 		if err != nil {
+			return RecordID{}, err
+		}
+		if err := checkRecordSize(b); err != nil {
 			return RecordID{}, err
 		}
 		for _, p := range chain {

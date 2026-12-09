@@ -577,6 +577,10 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					t.mu.Unlock()
 					return err
 				}
+				if err := checkRecordSize(b); err != nil {
+					t.mu.Unlock()
+					return err
+				}
 				placed := false
 				for _, p := range chain {
 					id, err := asTablePage(p).insert(b)

@@ -81,6 +81,8 @@ flowchart LR
 
 `data.nm` 页 0 是 128 字节 `DatabaseHeader`，页大小 8192 字节。表页是 slotted page；记录由记录头、null bitmap、定长区与变长 offset 数组组成。表数据由表页 slot 定位，记录头保存逻辑 RowID；state 只保存根页与 schema。
 
+单条记录必须能放进一个空表页（页 8192B 扣页头、表页头、slot 与记录头后约 8KB）。NM 表引擎不实现溢出页：超限记录在分配任何页之前就被拒绝并报 `row too large`，因此失败插入不会增长文件。TEXT/BLOB/JSON 这类长内容规划到独立的 FT/LFS/JSON 表引擎，不塞进 NM 表。
+
 数据库目录只有 `data.nm`、`wal/` 和 checkpoint 后的 `master.nm`。约束、逻辑行 ID、B+ 树根、version-log 根和 content version 都在 `data.nm` 内；不再生成 JSON sidecar。
 
 WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存 before/after 全页镜像，page 0 也纳入 WAL。

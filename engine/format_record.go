@@ -33,6 +33,27 @@ const (
 	slotFlagDeleted = 1 << 1
 )
 
+// maxRecordBytes is the largest serialized record that fits in an empty
+// table page: page payload minus the slotted-page header and one slot entry.
+// Records above this can never be stored inline, so writers must reject them
+// before allocating a page; an oversized insert must not grow the file.
+var maxRecordBytes = func() int {
+	p := newPage(0)
+	tp := asTablePage(p)
+	tp.init()
+	return int(tp.freeSpace()) - slotSize
+}()
+
+// checkRecordSize rejects records that cannot fit an empty table page. The
+// NM table engine keeps rows short; long payloads belong to the FT/LFS/JSON
+// engines instead of overflow chains.
+func checkRecordSize(b []byte) error {
+	if len(b) > maxRecordBytes {
+		return fmt.Errorf("row too large: record needs %d bytes, maximum is %d bytes (~8KB page)", len(b), maxRecordBytes)
+	}
+	return nil
+}
+
 // RecordID is a stable physical (page, slot) pair.
 type RecordID struct {
 	Page uint64
