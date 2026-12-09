@@ -68,7 +68,7 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 | `.help` | 输出 SQL shell 命令帮助 |
 | `.quit`、`.exit`、`Ctrl+D` | 退出 |
 
-交互提示符为 `nemo[<数据库名>.<schema>]>`，例如 `nemo[nss.main]>`。stdin 不是终端时按脚本模式读取全部输入。当前没有 readline 行编辑与多行续行，长语句建议放进 `-f` 文件。
+交互提示符为 `nemo[<数据库名>.<schema>]>`，例如 `nemo[nss.main]>`。交互模式使用 readline：方向键、历史、`Ctrl+U`、`Ctrl+D`；stdin 不是终端时按脚本模式读取全部输入（长语句建议放进 `-f` 文件）。
 
 ### dump
 
@@ -160,7 +160,7 @@ CLI 已合并到主线 0.4。当前状态：
 | `vacuum` | 可用 | 全表压缩并 checkpoint |
 | 外部 SQLite schema | 可用 | `*.db` 只读挂载，名称受限，不支持热插拔 |
 | `@@ERROR_LOG` / error.log | 可用 | 数据库级持久开关，只记失败 |
-| readline、多行编辑 | 未实现 | 后续接入纯 Go readline |
+| readline | 已实现 | 方向键、历史、`Ctrl+U`；无多行续行 |
 | `web` | 可用 | 页面、查询历史与只读控制 |
 | `Tx.InsertRows` | 待主线 | 用于多 batch 原子导入 |
 

@@ -17,14 +17,14 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 | --- | --- |
 | SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING |
 | 事务 | 快照隔离、savepoint；先写 WAL 再发布 |
-| 存储 | 自有 8KB 页格式 `data.nm`；页缓存、粗粒度行窗口、磁盘 B+ 树；单行须放进一个表页（上限约 8KB，超出直接报错，不建溢出链） |
+| 存储 | NEMO 表：自有 8KB 页格式 `data.nm`，单行须放进一个表页（约 8KB，超出报错）；JSON 引擎：`json.nm` + 文档 chunk 链 |
 | 完整性 | 主键、单列/复合 UNIQUE、复合 PRIMARY KEY、NOT NULL、外键、列级 CHECK |
-| 元数据 | 表/列 COMMENT、VARCHAR(N)、UPPER/LOWER 列修饰、全局 ENUM；state v7 |
+| 元数据 | 表/列 COMMENT、VARCHAR(N)、UPPER/LOWER 列修饰、全局 ENUM、`ARRAY(SUBTYPE,LEN)`；state v8 |
 | Schema | 多 schema、`metadata` 只读虚拟 schema、外部 SQLite 只读 schema |
-| JSON | JSON TABLE、PROTOTYPE、路径查询、对象数组隐藏子表 |
+| JSON | 独立 JSON 引擎：`CREATE JSON TABLE` 原型、JSONB 二进制值、原型校验、`JSON_TABLE` 表函数、路径索引（等值/范围下推）、版本 CAS、批量写 |
 | 外部数据 | 只读 SQLite，简单 SELECT 下推；CSV 导入导出 |
 | 安全 | 16 位数据库密码盐、MD5/SHA1/PASSWD、口令生成/强度评估 |
-| 接入 | `database/sql`、CLI、本地 Web 控制台 |
+| 接入 | `database/sql`、CLI、本地 Web 控制台（CLI/Web 对 JSON 表的浏览能力仍在补齐，见文末说明） |
 
 ## 快速开始
 
@@ -95,7 +95,8 @@ _, err = db.Exec(`CREATE TABLE account (
 
 ```text
 data.nm
-wal/
+json.nm          # 可选，JSON 引擎
+wal/             # N*.wal / J*.wal（按引擎前缀）
 master.nm
 lock
 error.log        # 可选，默认开启
@@ -177,7 +178,7 @@ CREATE TABLE account (
     id BIGINT PRIMARY KEY DEFAULT nextval('account_id_seq'),
     login VARCHAR(64) NOT NULL UNIQUE COMMENT '登录名',
     display_name VARCHAR(64) LOWER COMMENT '显示名',
-    passwd TEXT,
+    passwd VARCHAR(129),
     status account_status NOT NULL DEFAULT 'active',
     created_at TIMESTAMP,
     UNIQUE (login, status)
@@ -189,20 +190,14 @@ CREATE TABLE account (
 - `UPPER` / `LOWER` 在写入和更新时规范化
 - 复合 UNIQUE/PRIMARY KEY 目前是 CHECK 语义，没有复合 B+ 树
 
-### JSON TABLE
+### JSON TABLE（JSON 引擎）
 
 ```sql
 CREATE JSON TABLE user_setting
 PROTOTYPE {
     user_id: BIGINT REQUIRED PRIMARY KEY,
-    view: {
-        size: INT,
-        lang: TEXT
-    },
-    items: OBJECT ARRAY {
-        sku: TEXT,
-        qty: INT
-    }
+    view: { size: INT, lang: TEXT },
+    items: OBJECT ARRAY { sku: TEXT, qty: INT }
 }
 ALLOW EXTRA;
 
@@ -212,17 +207,32 @@ VALUES (1, '{"user_id":1,"view":{"size":2},"items":[{"sku":"A","qty":1}]}');
 SELECT user_setting.$.view.size
 FROM user_setting
 WHERE user_id = 1;
+
+-- 把每个文档的 items 摊平成行（相关 JSON_TABLE）
+SELECT u.user_id, jt.sku, jt.qty
+FROM user_setting u,
+     JSON_TABLE(u.$, '$.items[*]'
+       COLUMNS (sku TEXT PATH '$.sku', qty INT PATH '$.qty')) jt;
+
+-- 路径索引（等值/数值范围会下推）
+CREATE INDEX user_setting_items ON user_setting ($.items[*]);
+
+-- 版本 CAS：版本不匹配返回 0 行
+UPDATE user_setting SET $ = '…' WHERE user_id = 1 AND __version = 1;
 ```
 
 支持：
 
-- 原始 `$` JSONB 文档
-- 原型默认值和必填校验
-- 顶层、嵌套、数组下标路径
-- 对象数组隐藏子表 `<table>__<field>`
-- `ALTER JSON TABLE ... MODIFY PROTOTYPE ADD`
+- 独立 JSON 引擎（`json.nm` + `J*.wal`），JSONB 二进制值（`$` 即整篇文档）
+- 原型校验：`REQUIRED`/`DEFAULT`/`ALLOW EXTRA`/标量与嵌套类型，`INSERT` 与 `UPDATE` 都强制
+- 嵌套与数组下标路径、`JSON_TABLE`（相关展开、LEFT JOIN、JSONB 列）
+- 路径索引（`$.a`、`$.a.b`、`$.a[0]`、`$.items[*]`），等值与数值范围下推
+- `ALTER JSON TABLE ... MODIFY PROTOTYPE ADD/MODIFY/DROP`，带存量文档迁移
+- 版本 CAS（隐藏列 `__version`）、批量写、删除后在关闭时自动压缩
 
-尚未支持：对象数组到 SQL 路径的自动 JOIN、完整 JSON_TABLE、已有行原型回填。
+限制：对象数组不再建隐藏子表（用 `JSON_TABLE`）；无倒排/唯一索引；不做压缩；
+JSON 集合不支持显式事务（单文档原子）；CLI/Web 目前只能通过 SQL 访问 JSON 表，
+列表/导出/浏览支持仍在补齐（见 [CLI](docs/tools.md)、[Web](docs/web.md)）。
 
 ### 口令函数
 
@@ -286,7 +296,7 @@ inventory.db   -> inventory schema
 - `INSERT ... DEFAULT VALUES` 不支持。
 - 没有存储过程；不支持连接级或过程式 `IF ... ELSE`，只有 `CASE` 表达式。
 - 没有复合索引；复合唯一性为 CHECK 语义。
-- JSON 对象数组子表已物化，但 SQL 路径 JOIN 尚未自动映射。
+- JSON 集合不支持显式事务（单文档原子）；CLI/Web 的列表、导出与浏览支持仍在补齐。
 - ENUM/SEQUENCE 当前是数据库级，不是 schema 级。
 - 不提供 Python 绑定/C ABI。
 - 不建议直接承载生产数据。
@@ -308,6 +318,7 @@ inventory.db   -> inventory schema
 | [Web](docs/web.md) | 页面、查询历史、探活与关闭 |
 | [SQL 待办](docs/sql-todo.md) | 已知未实现/受限能力 |
 | [实现来源](docs/provenance.md) | 独立实现与来源声明 |
+| [JSON 引擎](docs/json-engine.md) | 文档格式、chunk 存储、路径索引、恢复与阶段进度 |
 
 ## 许可
 
