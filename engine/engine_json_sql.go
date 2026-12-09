@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -194,9 +195,56 @@ func (d *DB) jsonCollection(name string) (*jsonEngine, *jsonCollection, bool) {
 	return eng, c, true
 }
 
+type jsonDocRow struct {
+	id  uint64
+	doc *jsonNode
+}
+
 // jsonVirtualTable materialises a collection as a read-only table with the
 // prototype fields, the raw `$` document, and an internal __id column.
 func (d *DB) jsonVirtualTable(eng *jsonEngine, c *jsonCollection) (*Table, error) {
+	var docs []jsonDocRow
+	if err := eng.ScanDocuments(c.Name, func(id uint64, _ uint64, payload []byte) error {
+		node, err := decodeJSONDocument(payload)
+		if err != nil {
+			return err
+		}
+		docs = append(docs, jsonDocRow{id: id, doc: node})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return d.jsonTableFromDocs(c, docs)
+}
+
+// jsonVirtualTableIDs materialises only the given document ids (planner path
+// index candidates).
+func (d *DB) jsonVirtualTableIDs(eng *jsonEngine, c *jsonCollection, ids map[uint64]bool) (*Table, error) {
+	sorted := make([]uint64, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	docs := make([]jsonDocRow, 0, len(sorted))
+	for _, id := range sorted {
+		ref, err := eng.lookupRef(c, id)
+		if err != nil {
+			continue
+		}
+		payload, err := eng.pf.readJSONDoc(id, ref)
+		if err != nil {
+			return nil, err
+		}
+		node, err := decodeJSONDocument(payload)
+		if err != nil {
+			return nil, err
+		}
+		docs = append(docs, jsonDocRow{id: id, doc: node})
+	}
+	return d.jsonTableFromDocs(c, docs)
+}
+
+func (d *DB) jsonTableFromDocs(c *jsonCollection, docs []jsonDocRow) (*Table, error) {
 	def, err := parseJSONPrototype(c.Prototype)
 	if err != nil {
 		return nil, err
@@ -215,24 +263,17 @@ func (d *DB) jsonVirtualTable(eng *jsonEngine, c *jsonCollection) (*Table, error
 	cols = append(cols, Column{Name: "$", Type: TypeJSONB, Nullable: true})
 	cols = append(cols, Column{Name: "__id", Type: TypeBigInt, Nullable: false})
 	table := &Table{Name: c.Name, Cols: cols}
-	if err := eng.ScanDocuments(c.Name, func(id uint64, _ uint64, payload []byte) error {
-		node, err := decodeJSONDocument(payload)
-		if err != nil {
-			return err
-		}
+	for _, entry := range docs {
 		row := make(Row, 0, len(cols))
 		for _, f := range def.Fields {
-			row = append(row, jsonFieldValue(node, f))
+			row = append(row, jsonFieldValue(entry.doc, f))
 		}
-		row = append(row, StringOf(TypeJSONB, jsonNodeText(node)))
-		row = append(row, IntValue(int64(id)))
+		row = append(row, StringOf(TypeJSONB, jsonNodeText(entry.doc)))
+		row = append(row, IntValue(int64(entry.id)))
 		table.Rows = append(table.Rows, row)
 		table.Flags = append(table.Flags, flagCommitted)
-		table.RowIDs = append(table.RowIDs, id)
+		table.RowIDs = append(table.RowIDs, entry.id)
 		table.RecordIDs = append(table.RecordIDs, RecordID{})
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return table, nil
 }

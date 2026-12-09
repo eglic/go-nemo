@@ -143,7 +143,9 @@ type DB struct {
 	// json engine is opened lazily; jsonMu guards the lazy open.
 	jsonMu  sync.Mutex
 	jsonEng *jsonEngine
-	errLog  *errorLogger
+	// jsonPlannerHook is a test-only observation hook for index planning.
+	jsonPlannerHook func(coll string, candidates int)
+	errLog          *errorLogger
 	// rows is the bounded LRU window of decoded rows. Shared tables resolve
 	// rowAt() through it so resident row values stay O(buffer pool).
 	rows            *rowWindow
