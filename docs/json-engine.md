@@ -86,6 +86,32 @@ DocChunk 链（每页 ~8KB 文档片段，头含 docID、offset、len、next、c
 | 元数据虚拟 schema | `engine/virtual.go` | `metadata.tables/columns/indexes` 增补 `json` 集合 |
 | 原型/路径解析 | `engine/jsontable.go` | 迁入 JSON 引擎，成为文档编解码与校验的一部分 |
 
+## 3.5 与 NEMO 引擎的格式边界（确认项）
+
+结论：**文档的记录格式与编解码是全新的，和 NEMO 的"行元组 + slotted 表页"完全不同；只共享页容器、页缓存、WAL、空闲页与 B+ 树的字节格式。** 两者不能混用同一套记录解码器，也不共享事务/MVCC 状态。
+
+| 层 | NEMO 表引擎 | JSON 引擎 | 是否共享 |
+| --- | --- | --- | --- |
+| 页容器 | 8192B，36B `PageHeader`，CRC32C `seal()` | 相同 | ✅ 共享 `format.go` |
+| 页文件与缓存 | `PagedFile` + 页缓存 + WAL 钩子 | `json.nm` 再开一个 `PagedFile` 实例 | ✅ 共享代码 |
+| WAL | 页图 before/after + txn 记录，`N*.wal` | 页图 before/after + 提交组，`J*.wal` | ✅ 共享 `wal.go`（前缀参数化） |
+| 空闲页 | NFR1 bitmap 链 | 相同 | ✅ 共享 `free_pages.go` |
+| B+ 树页格式 | 键=字符串，叶子值=u64 列表 | 同页格式；主键树值=DocRef，路径索引树值=docID | ✅ 共享 `btree.go` |
+| 表/集合的物理组织 | **slotted 表页**：36B 页头 + 32B 表页头 + 12B/槽 + 记录；记录 ≤ 一页 | **chunk 链**：B+ 树 id → `DocRef{chunkRoot,len,version,crc}`，文档按 ~8KB 切块串联 | ❌ 全新 |
+| 记录格式 | 40B 记录头（长度/flag/rowID）+ null bitmap + 定长区 + 变长偏移数组 + 变长数据；按列序 | 节点树：1B tag + 对象(ord 表/offset 表/键值) + 数组(offset 表) + 32B 标量槽 + STRING(10% 余量)；按路径访问 | ❌ 全新 |
+| 行/文档标识 | `RecordID{page,slot}` + RowID + 版本链 | `docID` + `version`（CAS）+ chunk 链；无 slot | ❌ 全新 |
+| 元数据 | schema/行状态在 `data.nm` 的 state payload（NST1） | 集合定义/索引定义在 `json.nm` 自己的 catalog 页；`master.nm` 只登记 engine+名字 | ❌ 全新（state 格式不复用） |
+| 事务/MVCC | 快照隔离、version store、savepoint | 无事务/无 MVCC，单文档原子，读已提交 | ❌ 不共享 |
+| 索引维护 | 提交时整表重建或 fast path 增量（表页内） | 路径表达式索引，随文档写组增量删旧/插新，multikey 多条目 | ❌ 全新逻辑（仅复用树格式） |
+| 值编解码 | `serializeValue`：列值按类型标签写字节，无结构 | 标量叶子沿用同样的类型标签语义（int64/double/string/…），但嵌入节点树 | ⚠️ 只复用"标量字节约定"，不复用元组序列化器 |
+| 大值 | 不支持（行长 ~8KB，超出报错） | chunk 链，单文档 ≤16MB；标量原地 patch | ❌ 全新 |
+
+实现含义：
+
+- 不能把 NEMO 的 `serializeRecordWithID`/`deserializeRecord` 用到 JSON 上；JSON 需要独立的 `json_encoding.go`（节点读写、规范化、ord 表、槽/patch）。
+- 可以放心复用 `PagedFile`、`walManager`、`btree*.go`、`free_pages.go`，但 `walManager` 要加前缀参数、`btree` 需要新的键编码（路径值 + docID）。
+- 两者在同一 DB 目录共存但**互不读取对方文件**：崩溃恢复、checkpoint、VACUUM 都按引擎各管各的；`metadata.tables.engine` 是唯一的逻辑关联。
+
 ## 4. 文档编码
 
 ### 4.1 类型标签
