@@ -170,6 +170,9 @@ func TestLogRotateAndChain(t *testing.T) {
 	if err != nil || rs.Rows[0][0].I != 3 {
 		t.Fatalf("chain count = %+v (err %v)", rs.Rows, err)
 	}
+	if got := db.LogArchives("audit"); len(got) != 1 || got[0].Archive != "audit_"+time.Now().AddDate(0, 0, 1).Format("20060102") {
+		t.Fatalf("master archives = %+v", got)
+	}
 	archive := "audit_" + time.Now().AddDate(0, 0, 1).Format("20060102")
 	rs, err = db.Query(ctx, "SELECT count(*) FROM "+archive, nil)
 	if err != nil || rs.Rows[0][0].I != 3 {

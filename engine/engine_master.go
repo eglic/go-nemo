@@ -32,10 +32,19 @@ type MasterSchema struct {
 	Defaults map[string]string `json:"defaults"` // engine -> space name
 }
 
+type MasterLogArchive struct {
+	Source  string `json:"source"`
+	Archive string `json:"archive"`
+	Space   string `json:"space"`
+	File    string `json:"file"`
+	Cutoff  int64  `json:"cutoff"`
+}
+
 type masterCatalog struct {
-	Version int            `json:"version"`
-	Spaces  []MasterSpace  `json:"spaces"`
-	Schemas []MasterSchema `json:"schemas"`
+	Version     int                `json:"version"`
+	Spaces      []MasterSpace      `json:"spaces"`
+	Schemas     []MasterSchema     `json:"schemas"`
+	LogArchives []MasterLogArchive `json:"log_archives,omitempty"`
 }
 
 func masterPath(dir string) string { return filepath.Join(dir, "master.ms") }
@@ -451,4 +460,50 @@ func (d *DB) DropSchema(name string) error {
 	}
 	d.master.Schemas = append(d.master.Schemas[:i], d.master.Schemas[i+1:]...)
 	return d.masterSaveLocked()
+}
+
+func (d *DB) RegisterLogArchive(a MasterLogArchive) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	for _, old := range d.master.LogArchives {
+		if old.Source == a.Source && old.Archive == a.Archive {
+			return nil
+		}
+	}
+	d.master.LogArchives = append(d.master.LogArchives, a)
+	return d.masterSaveLocked()
+}
+
+func (d *DB) RemoveLogArchives(source string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	out := d.master.LogArchives[:0]
+	for _, a := range d.master.LogArchives {
+		if a.Source != source {
+			out = append(out, a)
+		}
+	}
+	d.master.LogArchives = out
+	return d.masterSaveLocked()
+}
+
+func (d *DB) LogArchives(source string) []MasterLogArchive {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return nil
+	}
+	var out []MasterLogArchive
+	for _, a := range d.master.LogArchives {
+		if source == "" || a.Source == source {
+			out = append(out, a)
+		}
+	}
+	return out
 }

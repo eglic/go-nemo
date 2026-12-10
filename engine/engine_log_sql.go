@@ -83,7 +83,7 @@ func (d *DB) dropLogTableSQL(s *xddl) (Result, error) {
 		}
 		return Result{}, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", s.Name)
 	}
-	ok, err := eng.DropTable(s.Name)
+	ok, err := eng.DropTableChain(s.Name)
 	if err != nil {
 		return Result{}, err
 	}

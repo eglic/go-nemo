@@ -26,6 +26,8 @@ func (d *DB) rotateX(s *xrotate) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	_ = archive
+	if err := d.RegisterLogArchive(MasterLogArchive{Source: s.Name, Archive: archive, Space: "main", File: "main.lg", Cutoff: day.UnixNano()}); err != nil {
+		return Result{}, err
+	}
 	return Result{RowsAffected: moved}, nil
 }

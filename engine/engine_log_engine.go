@@ -876,3 +876,34 @@ func (e *logEngine) ChainRows(name string) ([]logRow, bool) {
 	}
 	return out, true
 }
+
+// DropTableChain drops a source table and all archives.
+func (e *logEngine) DropTableChain(name string) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	src := e.tables[name]
+	if src == nil {
+		return false, nil
+	}
+	var archives []string
+	for n, t := range e.tables {
+		if t.Parent == name {
+			archives = append(archives, n)
+		}
+	}
+	for _, n := range archives {
+		w := &logWriter{}
+		w.str(n)
+		if err := e.appendFrameLocked(logOpDrop, w.b); err != nil {
+			return false, err
+		}
+		delete(e.tables, n)
+	}
+	w := &logWriter{}
+	w.str(name)
+	if err := e.appendFrameLocked(logOpDrop, w.b); err != nil {
+		return false, err
+	}
+	delete(e.tables, name)
+	return true, nil
+}
