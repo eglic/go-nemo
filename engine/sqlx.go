@@ -2512,6 +2512,8 @@ func (p *xparser) parseDrop() (xstmt, error) {
 		kind = "DROP_INDEX"
 	case p.acceptKw("SEQUENCE"):
 		kind = "DROP_SEQUENCE"
+	case p.acceptKw("TYPE"):
+		kind = "DROP_TYPE"
 	default:
 		return nil, fmt.Errorf("unsupported DROP statement")
 	}

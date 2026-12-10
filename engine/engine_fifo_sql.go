@@ -84,12 +84,6 @@ func (d *DB) createFIFOSQL(s *xddl) (Result, error) {
 	if s.FIFORetrySet {
 		retry = uint32(s.FIFORetry)
 	}
-	if err := f.CreateQueueFull(s.Name, cols, capacity, delay, lease, retry, s.FIFOFailAction); err != nil {
-		if s.IfNotExists && ErrorKindOf(err) == ErrorAlreadyExists {
-			return Result{}, nil
-		}
-		return Result{}, err
-	}
 	mcols := make([]Column, 0, len(cols))
 	for _, c := range cols {
 		mcols = append(mcols, Column{Name: c.Name, Type: c.Type, Length: c.Length, Nullable: c.Nullable})
@@ -98,10 +92,18 @@ func (d *DB) createFIFOSQL(s *xddl) (Result, error) {
 	if fifoSpaceName != "" {
 		space = fifoSpaceName
 	}
-	if _, err := d.RegisterMasterTable(schema, name, "fifo", space, "", mcols); err != nil {
+	if _, err := d.RegisterMasterTableState(schema, name, "fifo", space, "", "creating", mcols); err != nil {
 		return Result{}, err
 	}
-	return Result{}, nil
+	if err := f.CreateQueueFull(s.Name, cols, capacity, delay, lease, retry, s.FIFOFailAction); err != nil {
+		if s.IfNotExists && ErrorKindOf(err) == ErrorAlreadyExists {
+			_ = d.RemoveMasterTable(schema, name)
+			return Result{}, nil
+		}
+		_ = d.RemoveMasterTable(schema, name)
+		return Result{}, err
+	}
+	return Result{}, d.SetMasterTableState(schema, name, "active")
 }
 
 func (d *DB) dropFIFOSQL(s *xddl) (Result, error) {

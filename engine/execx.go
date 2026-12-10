@@ -480,9 +480,14 @@ func (d *DB) setComment(target, value string) error {
 			return wrapError(ErrorNotFound, ErrNotFound, "column %q does not exist", name)
 		}
 	}
+	tName := t.Name
 	t.mu.Unlock()
 	d.mu.Unlock()
-	return d.Flush()
+	if err := d.Flush(); err != nil {
+		return err
+	}
+	schema, name, _ := d.masterTableParts(tName, "nemo")
+	return d.BumpMasterTableVersion(schema, name)
 }
 
 func (d *DB) normalizeEnums(cols []Column, row Row) error {
@@ -751,9 +756,6 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if err := eng.CreateCollection(s.Name, data); err != nil {
-			return Result{}, err
-		}
 		cols := make([]Column, 0, len(s.JSONFields))
 		for _, f := range s.JSONFields {
 			cols = append(cols, Column{Name: f.Name, Type: f.Type, Nullable: !f.Required})
@@ -762,10 +764,14 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		if jsonSpace != "" {
 			space = jsonSpace
 		}
-		if _, err := d.RegisterMasterTable(schema, name, "json", space, string(data), cols); err != nil {
+		if _, err := d.RegisterMasterTableState(schema, name, "json", space, string(data), "creating", cols); err != nil {
 			return Result{}, err
 		}
-		return Result{}, nil
+		if err := eng.CreateCollection(s.Name, data); err != nil {
+			_ = d.RemoveMasterTable(schema, name)
+			return Result{}, err
+		}
+		return Result{}, d.SetMasterTableState(schema, name, "active")
 	case "CREATE_ENUM":
 		if len(s.EnumValues) == 0 {
 			return Result{}, fmt.Errorf("ENUM %q must have at least one value", s.Name)
@@ -1267,13 +1273,38 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			}
 		}
 		d.mu.Lock()
+		idx := d.indexes[s.Name]
 		_, ok := d.indexes[s.Name]
 		delete(d.indexes, s.Name)
 		d.mu.Unlock()
 		if !ok && !s.IfExists {
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "index %q does not exist", s.Name)
 		}
+		if ok && idx != nil && idx.Table != "" {
+			schema, name, _ := d.masterTableParts(idx.Table, "nemo")
+			_ = d.BumpMasterTableVersion(schema, name)
+		}
 		return Result{}, d.Flush()
+	case "DROP_TYPE":
+		d.mu.Lock()
+		for _, t := range d.tables {
+			for _, c := range t.Cols {
+				if strings.EqualFold(c.EnumName, s.Name) {
+					d.mu.Unlock()
+					return Result{}, fmt.Errorf("type %q is still used by table %q", s.Name, t.Name)
+				}
+			}
+		}
+		_, ok := d.enums[s.Name]
+		delete(d.enums, s.Name)
+		d.mu.Unlock()
+		if !ok && !s.IfExists {
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "type %q does not exist", s.Name)
+		}
+		if err := d.Flush(); err != nil {
+			return Result{}, err
+		}
+		return Result{}, d.RemoveMasterType(s.Name)
 	case "CREATE_VIEW":
 		d.mu.Lock()
 		d.views[strings.ToLower(s.Name)] = s.ViewSQL

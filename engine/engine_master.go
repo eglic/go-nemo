@@ -645,6 +645,51 @@ func (d *DB) masterSpaceName(engine string, id uint64) string {
 	return "main"
 }
 
+// masterSpaceByName returns one registered space record.
+func (d *DB) masterSpaceByName(engine, name string) (MasterSpace, bool) {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return MasterSpace{}, false
+	}
+	for _, sp := range d.master.Spaces {
+		if sp.Engine == engine && sp.Name == name {
+			return sp, true
+		}
+	}
+	return MasterSpace{}, false
+}
+
+// engineHasTable reports whether a JSON/FIFO space engine already holds a
+// registered table (used by the DDL crash-window repair).
+func (d *DB) engineHasTable(mt MasterTable) bool {
+	sp, ok := d.masterSpaceByName(mt.Engine, mt.Space)
+	if !ok {
+		return false
+	}
+	switch mt.Engine {
+	case "json":
+		eng, err := d.jsonSpaceEngine(sp)
+		if err != nil {
+			return false
+		}
+		eng.readMu.RLock()
+		defer eng.readMu.RUnlock()
+		_, ok := eng.collections[mt.Name]
+		return ok
+	case "fifo":
+		eng, err := d.fifoSpaceEngine(sp)
+		if err != nil {
+			return false
+		}
+		eng.readMu.RLock()
+		defer eng.readMu.RUnlock()
+		_, ok := eng.queues[mt.Name]
+		return ok
+	}
+	return true
+}
+
 // masterSpaceForTable resolves the space record that owns a registered table.
 func (d *DB) masterSpaceForTable(engine, name string) (MasterSpace, bool) {
 	d.masterMu.Lock()
@@ -1027,6 +1072,24 @@ func (d *DB) RemoveLogArchives(source string) error {
 	return d.masterSaveLocked()
 }
 
+// LogArchiveIssues reports master archive records whose local archive table is
+// missing. ROTATE is idempotent, so a mismatch points at a lost file or a
+// half-copied database rather than normal operation.
+func (d *DB) LogArchiveIssues() []string {
+	var out []string
+	for _, a := range d.LogArchives("") {
+		eng, err := d.logEngineAt(filepath.Join(d.dir, a.File))
+		if err != nil {
+			out = append(out, fmt.Sprintf("%s: %v", a.Archive, err))
+			continue
+		}
+		if _, ok := eng.Table(a.Archive); !ok {
+			out = append(out, fmt.Sprintf("archive %s missing from %s", a.Archive, a.File))
+		}
+	}
+	return out
+}
+
 func (d *DB) LogArchives(source string) []MasterLogArchive {
 	d.masterMu.Lock()
 	defer d.masterMu.Unlock()
@@ -1219,23 +1282,32 @@ func (d *DB) repairMasterStates() error {
 	}
 	var changes []change
 	for _, mt := range d.master.Tables {
-		if mt.Engine != "nemo" {
-			continue
-		}
-		t := d.tables[masterTableInternalName(mt)]
-		switch mt.State {
-		case "creating":
-			if t != nil && t.ObjectID == mt.ObjectID {
+		switch mt.Engine {
+		case "nemo":
+			t := d.tables[masterTableInternalName(mt)]
+			switch mt.State {
+			case "creating":
+				if t != nil && t.ObjectID == mt.ObjectID {
+					changes = append(changes, change{mt.Schema, mt.Name, "active"})
+				} else {
+					changes = append(changes, change{mt.Schema, mt.Name, "drop"})
+				}
+			case "active":
+				if t == nil {
+					return fmt.Errorf("master table %s.%s has no local object in space %s", mt.Schema, mt.Name, mt.Space)
+				}
+				if t.ObjectID == 0 {
+					t.ObjectID = mt.ObjectID
+				}
+			}
+		case "json", "fifo":
+			if mt.State != "creating" {
+				continue
+			}
+			if d.engineHasTable(mt) {
 				changes = append(changes, change{mt.Schema, mt.Name, "active"})
 			} else {
 				changes = append(changes, change{mt.Schema, mt.Name, "drop"})
-			}
-		case "active":
-			if t == nil {
-				return fmt.Errorf("master table %s.%s has no local object in space %s", mt.Schema, mt.Name, mt.Space)
-			}
-			if t.ObjectID == 0 {
-				t.ObjectID = mt.ObjectID
 			}
 		}
 	}

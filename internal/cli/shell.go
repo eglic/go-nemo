@@ -272,6 +272,13 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 			fmt.Fprintf(stdout, "%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n", sp.Engine, sp.Name, sp.PageSize, tableCount, s.db.SpaceFileSize(sp.Engine, sp.Name), sp.File, strings.Join(names, ","), sp.State)
 		}
 		return nil
+	case ".archives":
+		archives := s.db.LogArchives("")
+		fmt.Fprintln(stdout, "source\tarchive\tspace\tfile\tcutoff")
+		for _, a := range archives {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%d\n", a.Source, a.Archive, a.Space, a.File, a.Cutoff)
+		}
+		return nil
 	case ".enums":
 		if catErr != nil {
 			return catErr
@@ -540,6 +547,7 @@ func shellHelp(w io.Writer) {
   .use [schema]       switch current schema (no arg: main)
   .tables [prefix]    list tables in current schema
   .spaces             list tablespaces (engine/name/page/file)
+  .archives           list LOG archive records (source/archive/space/file)
   .enums [prefix]     list enum types
   .sequences [prefix] list sequences
   .views [prefix]     list views in current schema

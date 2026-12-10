@@ -282,7 +282,9 @@ space 路由；`TableRef.LocalID` 是过渡占位字段（等于 object_id），
 - 物理文件物化；✅ `CREATE ... SPACE` 即建空文件，WAL 放 `wal/json-<id>`、`wal/fifo-<id>`
 - DROP SPACE 关闭实例；✅
 - 多 space 测试；✅ 建表/写入/重开/删除 + dump DDL 保留 IN SPACE
-- 一个 space 承载多个 schema 仍待做（FIFO 仍限 main schema）。
+- JSON/FIFO DDL 也是 master `creating` → 引擎对象 → `active`，启动修复同 NEMO；
+- 一个 space 承载多个 schema；✅ NEMO/JSON 已验证（FIFO 仍限 main schema；
+  NEMO 不同 schema 下的同名表仍被 NCT1 裸名镜像的旧守卫拒绝）。
 
 ### Phase 5：工具与运维
 

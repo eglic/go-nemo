@@ -107,6 +107,17 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "tablespaces:     %d\n", len(db.MasterSpaces()))
 	fmt.Fprintf(stdout, "tablespace_bytes: %d\n", db.SpaceFileSizeTotal())
+	fmt.Fprintf(stdout, "log_archive_issues: %d\n", len(db.LogArchiveIssues()))
+	masterTables := db.MasterTables()
+	for _, sp := range db.MasterSpaces() {
+		tableCount := 0
+		for _, mt := range masterTables {
+			if mt.Engine == sp.Engine && mt.Space == sp.Name {
+				tableCount++
+			}
+		}
+		fmt.Fprintf(stdout, "space.%s.%s: tables=%d bytes=%d\n", sp.Engine, sp.Name, tableCount, db.SpaceFileSize(sp.Engine, sp.Name))
+	}
 	fmt.Fprintf(stdout, "external_spaces: %d\n", len(db.ExternalSpaces()))
 	fmt.Fprintf(stdout, "external_tables: %d\n", externalTables)
 	fmt.Fprintf(stdout, "views:           %d\n", len(cat.Views))

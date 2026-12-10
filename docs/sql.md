@@ -212,7 +212,8 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | `SHOW TABLES [FROM schema]` | 列出当前/指定模式中的表 |
 | `DESCRIBE table` / `DESC table` | 列出字段、类型、NULL、键、默认值和 Extra |
 | `CHECKPOINT` | 落盘 state/header/master 并截断旧 WAL 段 |
-| `COMMENT ON TABLE/COLUMN` | 持久化表/列注释 |
+| `COMMENT ON TABLE/COLUMN` | 持久化表/列注释，并递增表 version |
+| `DROP TYPE` | `DROP TYPE [IF EXISTS] name`；被表列引用时拒绝 |
 | `VACUUM [FULL] [NEMO|JSON|FIFO|ALL]` | 在线整理；FIFO 只允许离线，选引擎只整理该引擎 |
 
 列类型说明：NEMO 表只收短类型。`TEXT` 请改用 FT 表、`BLOB` 用 LFS 引擎、`JSON`/`JSONB` 用 JSON 表；`ALTER TABLE ... ADD COLUMN` 与 `ALTER COLUMN ... TYPE` 同样拒绝。`CREATE JSON TABLE` 原型字段不受此限制。声明长度上限：`CHAR(N)` N ≤ 512、`VARCHAR(N)` N ≤ 1024 码点、`BYTEA(N)` N ≤ 512 字节，超限在 DDL 阶段直接拒绝。`ARRAY(SUBTYPE, LEN)` 只接受标量子类型（见[类型参考](types.md)），LEN 为 1..128。

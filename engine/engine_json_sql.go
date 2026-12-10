@@ -209,11 +209,10 @@ func (d *DB) jsonCollectionForRead(name string) (*jsonEngine, *jsonCollection, b
 	if eng == nil {
 		return nil, nil, false, nil
 	}
-	bare := strings.TrimPrefix(name, "main.")
-	if strings.Contains(bare, ".") {
-		return nil, nil, false, nil
+	c, ok := eng.collections[name]
+	if !ok {
+		c, ok = eng.collections[strings.TrimPrefix(name, "main.")]
 	}
-	c, ok := eng.collections[bare]
 	return eng, c, ok, nil
 }
 
@@ -223,11 +222,10 @@ func (d *DB) jsonCollection(name string) (*jsonEngine, *jsonCollection, bool) {
 	if err != nil || eng == nil {
 		return nil, nil, false
 	}
-	bare := strings.TrimPrefix(name, "main.")
-	if strings.Contains(bare, ".") {
-		return nil, nil, false
+	c, ok := eng.collections[name]
+	if !ok {
+		c, ok = eng.collections[strings.TrimPrefix(name, "main.")]
 	}
-	c, ok := eng.collections[bare]
 	if !ok {
 		return nil, nil, false
 	}

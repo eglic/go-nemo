@@ -107,6 +107,16 @@ type pageData struct {
 	KVKeys                                 int
 	KVBytes                                int64
 	Spaces                                 []spaceView
+	Archives                               []archiveView
+}
+
+// archiveView is one master log_archives record on the space page.
+type archiveView struct {
+	Source  string
+	Archive string
+	Space   string
+	File    string
+	Cutoff  string
 }
 
 type spaceView struct {
@@ -343,6 +353,13 @@ func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
 	for _, sp := range external {
 		v := spaceView{Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, State: sp.State, Schemas: []string{sp.Name}, Size: "read-only", External: true}
 		data.Spaces = append(data.Spaces, v)
+	}
+	for _, a := range s.cfg.DB.LogArchives("") {
+		cutoff := "-"
+		if a.Cutoff > 0 {
+			cutoff = time.Unix(0, a.Cutoff).Format("2006-01-02 15:04")
+		}
+		data.Archives = append(data.Archives, archiveView{Source: a.Source, Archive: a.Archive, Space: a.Space, File: a.File, Cutoff: cutoff})
 	}
 	s.render(w, r, "spaces", data)
 }

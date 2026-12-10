@@ -43,12 +43,12 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 每 space 一个 jsonEngine / fifoEngine 实例
 - [x] JSON/FIFO 自定义 space 物理文件物化
 - [x] 每 space 独立 catalog/WAL/checkpoint（WAL 在 wal/<engine>-<id>）
-- [ ] 一个 space 文件承载多个 schema（FIFO 仍限 main schema）
+- [x] 一个 space 文件承载多个 schema（NEMO/JSON 已验；FIFO 仍限 main schema；NEMO 不同 schema 下同名表仍被旧格式守卫拒绝）
 - [x] CREATE JSON/FIFO TABLE ... IN ... SPACE
 - [x] 查询/insert/drop 按 TableRef 路由
 - [x] DROP SPACE 前关闭引擎实例
 - [x] 多 space 并存测试
-- [ ] JSON/FIFO DDL creating→active 状态机（当前创建后直接 active）
+- [x] JSON/FIFO DDL creating→active 状态机与启动修复
 
 ### Phase 5 一致性与工具
 - [x] master table 与本地 catalog 的 object_id 校验（local_id 已取消）
@@ -75,10 +75,10 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [ ] 50 万 / 100 万行压测
 - [ ] 大批量 ROTATE 分块（单帧 64MB 上限）
 - [ ] 部分复制后的自动修复工具
-- [ ] DROP LOG TABLE 跨文件清理完整回归
+- [x] DROP LOG TABLE 跨文件清理完整回归
 - [ ] TRUNCATE LOG TABLE 是否保留归档的策略确认
-- [ ] master log archive 与本地 archive 表一致性校验
-- [ ] Web/CLI 的 LOG archive 展示与操作
+- [x] master log archive 与本地 archive 表一致性校验（LogArchiveIssues + info）
+- [x] Web/CLI 的 LOG archive 展示（.archives + /spaces 面板；操作未做）
 
 ## P1 master.ms
 - [x] MST1 v1 二进制
@@ -88,8 +88,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 完整注册表 payload v2：tables/types/sequences/functions + id 计数器持久化
 - [x] 表 DDL 自动递增 version
 - [ ] 逐操作 WAL（当前是完整快照 WAL）
-- [ ] DROP INDEX / COMMENT 的 version 递增
-- [ ] DROP TYPE
+- [x] DROP INDEX / COMMENT 的 version 递增
+- [x] DROP TYPE
 - [ ] 函数定义执行（当前只有元数据）
 - [ ] sequence 当前值存放位置冻结
 - [ ] master 与 space 文件的 DDL 原子性/崩溃测试

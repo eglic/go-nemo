@@ -37,4 +37,27 @@
 <div class="empty"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><strong>还没有空间</strong><span>当前数据库没有 tablespace。</span></div>
 {{end}}
 </section>
+
+{{if .Archives}}
+<section class="panel">
+<div class="panel-head">
+<div><h2>LOG archive</h2><p class="panel-sub">ROTATE 后的归档链，登记在 master。</p></div>
+<span class="count">{{len .Archives}}</span>
+</div>
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">源表</th><th scope="col">归档</th><th scope="col">space</th><th scope="col">文件</th><th scope="col">截止</th></tr></thead>
+<tbody>
+{{range .Archives}}<tr>
+<td><span class="mono">{{.Source}}</span></td>
+<td><span class="mono">{{.Archive}}</span></td>
+<td><span class="mono">{{.Space}}</span></td>
+<td><span class="mono">{{.File}}</span></td>
+<td>{{.Cutoff}}</td>
+</tr>{{end}}
+</tbody>
+</table>
+</div>
+</section>
+{{end}}
 {{template "foot" .}}{{end}}

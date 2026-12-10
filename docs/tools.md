@@ -129,7 +129,7 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 
 ### info 与 checkpoint
 
-- `info <db>` 输出路径、引擎版本、content version、`main.nm`/`main.jb`/`main.mq`/`main.lg`/`master.ms` 大小、WAL 段数、schema/table/view/index/sequence 数量。
+- `info <db>` 输出路径、引擎版本、content version、`main.nm`/`main.jb`/`main.mq`/`main.lg`/`master.ms` 大小、WAL 段数、schema/table/view/index/sequence 数量；另给每个 space 的 `tables=`/`bytes=` 与 `log_archive_issues`。
 - `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
 - `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header、写 `master.nm` 指针并截断安全 WAL；SQL 也可执行 `CHECKPOINT`。存在活跃事务时失败。`master.ms` 由 DDL 独立原子写入。
 - `info` 会显示外部 SQLite schema 和表的数量；外部表不参与 checkpoint 或 dump DDL。
