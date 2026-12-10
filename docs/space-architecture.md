@@ -1,6 +1,6 @@
 # 多 Space 架构设计（0.4）
 
-状态：**架构冻结，待实现**。本文只定抽象和边界，不描述当前补丁式实现。
+状态：**架构冻结；Phase 1 路由骨架已实现，引擎仍单实例。**本文只定抽象和边界，不描述当前补丁式实现。
 表分区、跨引擎表移动不在范围内。
 
 ## 1. 目标
@@ -239,6 +239,9 @@ archive 必须：
 - SpaceManager、tableRouter；
 - 仍只有默认 space，行为不变；
 - 全量回归通过。
+
+当前：`ResolveTable` / `ResolveQualifiedTable` / `Spaces()` 已实现，`LocalID` 暂用 object_id 占位；
+尚未接 read/write 路由。
 
 ### Phase 2：NEMO 单 space 拆分
 
