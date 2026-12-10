@@ -243,6 +243,12 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 					}
 				}
 			}
+			logs, _ := s.db.LogTables()
+			for _, lt := range logs {
+				if strings.HasPrefix(strings.ToLower(lt.Name), prefix) {
+					fmt.Fprintf(stdout, "%s (log)\n", lt.Name)
+				}
+			}
 		}
 		return nil
 	case ".enums":

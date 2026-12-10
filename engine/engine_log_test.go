@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLogEngineSQL(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE main.task_log (id BIGINT, level VARCHAR(8), module VARCHAR(32)) SEGMENT 64K INDEX (level) INDEX (module)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO main.task_log (id,level,module) VALUES (1,'error','auth'),(2,'info','db')", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT id,level,__seq FROM main.task_log ORDER BY __seq", nil)
+	if err != nil || len(rs.Rows) != 2 || rs.Rows[0][1].S != "error" || rs.Rows[0][2].I != 1 {
+		t.Fatalf("select = %+v (err %v)", rs.Rows, err)
+	}
+	rs, err = db.Query(ctx, "SELECT count(*) FROM main.task_log WHERE level='error'", nil)
+	if err != nil || rs.Rows[0][0].I != 1 {
+		t.Fatalf("where = %+v (err %v)", rs.Rows, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE main.task_log SET level='x' WHERE id=1", nil); err == nil {
+		t.Fatal("UPDATE accepted")
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM main.task_log WHERE id=1", nil); err == nil {
+		t.Fatal("DELETE accepted")
+	}
+	if _, err := db.Exec(ctx, "TRUNCATE LOG TABLE main.task_log", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, _ = db.Query(ctx, "SELECT count(*) FROM main.task_log", nil)
+	if rs.Rows[0][0].I != 0 {
+		t.Fatalf("truncate count = %v", rs.Rows)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rs, err = db.Query(ctx, "SELECT count(*) FROM main.task_log", nil)
+	if err != nil || rs.Rows[0][0].I != 0 {
+		t.Fatalf("reopen count = %+v (err %v)", rs.Rows, err)
+	}
+	if _, err := db.Exec(ctx, "DROP LOG TABLE main.task_log", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Query(ctx, "SELECT * FROM main.task_log", nil); err == nil {
+		t.Fatal("dropped log table still selectable")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "main.lg")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLogPersistsAndPagination(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE lg (id BIGINT, level VARCHAR(8))", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO lg (id,level) VALUES (?,?)", []any{int64(i), "info"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := db.Query(ctx, "SELECT id FROM lg ORDER BY __seq LIMIT 3 OFFSET 2", nil)
+	if err != nil || len(rs.Rows) != 3 || rs.Rows[0][0].I != 2 {
+		t.Fatalf("page = %+v (err %v)", rs.Rows, err)
+	}
+	rs, err = db.Query(ctx, "SELECT * FROM lg LIMIT 1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rs.Columns {
+		if c == "__seq" || c == "__timestamp" {
+			t.Fatalf("hidden column leaked: %v", rs.Columns)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rs, err = db.Query(ctx, "SELECT count(*) FROM lg", nil)
+	if err != nil || rs.Rows[0][0].I != 10 {
+		t.Fatalf("persist count = %+v (err %v)", rs.Rows, err)
+	}
+}

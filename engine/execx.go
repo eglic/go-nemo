@@ -594,6 +594,12 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 	}
 	switch s.Kind {
+	case "CREATE_LOG_TABLE":
+		return d.createLogTableSQL(s)
+	case "DROP_LOG_TABLE":
+		return d.dropLogTableSQL(s)
+	case "TRUNCATE_LOG_TABLE":
+		return d.truncateLogTableSQL(s)
 	case "CREATE_FIFO_TABLE":
 		return d.createFIFOSQL(s)
 	case "DROP_FIFO_TABLE":
@@ -1146,6 +1152,15 @@ func zeroForType(t Type) Value {
 // ---- INSERT / UPDATE / DELETE ----------------------------------------------
 
 func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
+	if le, lt, ok := d.logTableForRead(s.Table); ok {
+		if tx != nil && !tx.implicit {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "LOG tables do not support explicit transactions")
+		}
+		if s.Select != nil {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "INSERT INTO LOG cannot read from another table/engine")
+		}
+		return d.logInsertSQL(le, lt.Name, s, args)
+	}
 	if f, q, ok, err := d.fifoQueueForRead(s.Table); err != nil {
 		return Result{}, err
 	} else if ok {
@@ -1770,6 +1785,9 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
+	if _, _, ok := d.logTableForRead(s.Table); ok {
+		return Result{}, wrapError(ErrorInvalid, ErrInvalid, "LOG tables are append-only; UPDATE is not allowed")
+	}
 	if _, _, ok, err := d.fifoQueueForRead(s.Table); err != nil {
 		return Result{}, err
 	} else if ok {
@@ -1949,6 +1967,9 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
+	if _, _, ok := d.logTableForRead(s.Table); ok {
+		return Result{}, wrapError(ErrorInvalid, ErrInvalid, "LOG tables are append-only; DELETE is not allowed")
+	}
 	if _, _, ok, err := d.fifoQueueForRead(s.Table); err != nil {
 		return Result{}, err
 	} else if ok {
@@ -2289,6 +2310,9 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 		} else if ok {
 			return nil, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
 		}
+	}
+	if le, lt, ok := d.logTableForRead(name); ok {
+		return d.logVirtualTable(le, lt.Name, lt.Columns)
 	}
 	if f, q, ok, err := d.fifoQueueForRead(name); err != nil {
 		return nil, err

@@ -224,6 +224,9 @@ type xddl struct {
 	FIFORetry       int
 	FIFORetrySet    bool
 	FIFOFailAction  uint8
+	Log             bool
+	LogSegment      int
+	LogIndexes      [][]string
 }
 
 type xalterAction struct {
@@ -677,9 +680,14 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		p.ident()
 		st = &xcontrol{Kind: "ANALYZE"}
 	case p.acceptKw("TRUNCATE"):
+		logTable := p.acceptKw("LOG")
 		p.acceptKw("TABLE")
-		name, _ := p.ident()
-		st = &xddl{Kind: "TRUNCATE_TABLE", Name: name}
+		name, _ := p.qualifiedTableName()
+		kind := "TRUNCATE_TABLE"
+		if logTable {
+			kind = "TRUNCATE_LOG_TABLE"
+		}
+		st = &xddl{Kind: kind, Name: name, Log: logTable}
 	case p.acceptKw("KV"):
 		s := &xkv{}
 		switch {
@@ -1487,16 +1495,29 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		s.Name = strings.ToLower(name)
 		return s, nil
 	}
-	createTable := p.acceptKw("TABLE")
-	if !createTable && p.acceptKw("NEMO") {
+	createTable := false
+	logTable := false
+	if p.acceptKw("TABLE") {
+		createTable = true
+	} else if p.acceptKw("NEMO") {
 		// CREATE NEMO TABLE 是默认引擎的显式写法，与 CREATE TABLE 同义。
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}
 		createTable = true
+	} else if p.acceptKw("LOG") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		createTable = true
+		logTable = true
 	}
 	if createTable {
-		s := &xddl{Kind: "CREATE_TABLE"}
+		kind := "CREATE_TABLE"
+		if logTable {
+			kind = "CREATE_LOG_TABLE"
+		}
+		s := &xddl{Kind: kind, Log: logTable}
 		if p.acceptKw("IF") {
 			if err := p.expectKw("NOT"); err != nil {
 				return nil, err
@@ -1581,6 +1602,60 @@ func (p *xparser) parseCreate() (xstmt, error) {
 				s.HasTableComment = true
 			} else {
 				return nil, fmt.Errorf("COMMENT expects a string")
+			}
+		}
+		if logTable {
+			for p.cur().kind != tokEOF && !p.sym(";") {
+				switch {
+				case p.acceptKw("SEGMENT"):
+					t := p.next()
+					num := strings.TrimSuffix(strings.ToUpper(t.text), "B")
+					mult := 1
+					if strings.HasSuffix(num, "K") {
+						mult = 1024
+						num = strings.TrimSuffix(num, "K")
+					}
+					if strings.HasSuffix(num, "M") {
+						mult = 1024 * 1024
+						num = strings.TrimSuffix(num, "M")
+					}
+					if p.cur().kind == tokIdent {
+						switch strings.ToUpper(p.cur().text) {
+						case "K", "KB":
+							mult = 1024
+							p.next()
+						case "M", "MB":
+							mult = 1024 * 1024
+							p.next()
+						}
+					}
+					if n, err := strconv.Atoi(num); err == nil && n > 0 {
+						s.LogSegment = n * mult
+					}
+				case p.acceptKw("INDEX"):
+					if err := p.expectSym("("); err != nil {
+						return nil, err
+					}
+					var cols []string
+					for !p.sym(")") && p.cur().kind != tokEOF {
+						c, err := p.ident()
+						if err != nil {
+							return nil, err
+						}
+						cols = append(cols, strings.ToLower(c))
+						if !p.acceptSym(",") {
+							break
+						}
+					}
+					if err := p.expectSym(")"); err != nil {
+						return nil, err
+					}
+					if len(cols) > 0 {
+						s.LogIndexes = append(s.LogIndexes, cols)
+					}
+				default:
+					return nil, fmt.Errorf("unexpected LOG TABLE option %q", p.cur().text)
+				}
 			}
 		}
 		return s, nil
@@ -2084,6 +2159,11 @@ func (p *xparser) parseDrop() (xstmt, error) {
 			return nil, err
 		}
 		s.Kind = "DROP_FIFO_TABLE"
+	} else if p.acceptKw("LOG") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		s.Kind = "DROP_LOG_TABLE"
 	} else if p.acceptKw("TABLE") {
 		s.Kind = "DROP_TABLE"
 	} else if p.acceptKw("VIEW") {

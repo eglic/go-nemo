@@ -1,0 +1,566 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+// LOG engine v1: a standalone append-only main.lg. Rows are immutable; the
+// only writes are CREATE TABLE, APPEND, TRUNCATE and DROP. The first version
+// keeps decoded rows in memory and replays the AOF on open; segment pruning
+// and per-column segment indexes come next.
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+const (
+	logMagic     = "LGD1"
+	logVersion   = uint16(1)
+	logHeaderLen = 32
+	logFrameLen  = 12
+	logMaxName   = 1024
+	logMaxFrame  = 64 << 20
+
+	logOpCreate   = uint8(1)
+	logOpAppend   = uint8(2)
+	logOpTruncate = uint8(3)
+	logOpDrop     = uint8(4)
+)
+
+type logRow struct {
+	Seq       int64
+	Timestamp int64
+	Vals      []Value
+}
+
+type logTable struct {
+	Name    string
+	Columns []Column
+	Rows    []logRow
+	NextSeq uint64
+}
+
+type logEngine struct {
+	path     string
+	file     *os.File
+	mu       sync.RWMutex
+	tables   map[string]*logTable
+	readOnly bool
+	closed   bool
+}
+
+func logEnginePath(dir string) string { return filepath.Join(dir, "main.lg") }
+
+func encodeLogHeader(createdAt int64) []byte {
+	b := make([]byte, logHeaderLen)
+	copy(b[0:4], logMagic)
+	binary.LittleEndian.PutUint16(b[4:6], logVersion)
+	binary.LittleEndian.PutUint64(b[8:16], uint64(createdAt))
+	binary.LittleEndian.PutUint32(b[24:28], calculateChecksum(b[:24]))
+	return b
+}
+
+func decodeLogHeader(b []byte) error {
+	if len(b) < logHeaderLen || string(b[:4]) != logMagic {
+		return fmt.Errorf("invalid LOG header magic")
+	}
+	if v := binary.LittleEndian.Uint16(b[4:6]); v != logVersion {
+		return fmt.Errorf("unsupported LOG format version %d", v)
+	}
+	if binary.LittleEndian.Uint32(b[24:28]) != calculateChecksum(b[:24]) {
+		return fmt.Errorf("LOG header checksum mismatch")
+	}
+	return nil
+}
+
+func encodeLogFrame(op uint8, payload []byte) ([]byte, error) {
+	if len(payload) > logMaxFrame {
+		return nil, fmt.Errorf("LOG frame too large: %d", len(payload))
+	}
+	b := make([]byte, logFrameLen+len(payload))
+	b[0] = op
+	binary.LittleEndian.PutUint32(b[4:8], uint32(len(payload)))
+	copy(b[logFrameLen:], payload)
+	crc := calculateChecksum(append(append([]byte(nil), b[:8]...), payload...))
+	binary.LittleEndian.PutUint32(b[8:12], crc)
+	return b, nil
+}
+
+func decodeLogFrame(b []byte) (op uint8, payload []byte, total int, err error) {
+	if len(b) < logFrameLen {
+		return 0, nil, 0, io.ErrUnexpectedEOF
+	}
+	op = b[0]
+	n := int(binary.LittleEndian.Uint32(b[4:8]))
+	if n < 0 || n > logMaxFrame {
+		return 0, nil, 0, fmt.Errorf("invalid LOG frame length")
+	}
+	total = logFrameLen + n
+	if len(b) < total {
+		return 0, nil, 0, io.ErrUnexpectedEOF
+	}
+	want := binary.LittleEndian.Uint32(b[8:12])
+	got := calculateChecksum(append(append([]byte(nil), b[:8]...), b[logFrameLen:total]...))
+	if want != got {
+		return 0, nil, 0, fmt.Errorf("LOG frame checksum mismatch")
+	}
+	return op, b[logFrameLen:total], total, nil
+}
+
+func openLogEngine(dir string) (*logEngine, error)         { return openLogEngineMode(dir, false) }
+func openLogEngineReadOnly(dir string) (*logEngine, error) { return openLogEngineMode(dir, true) }
+
+func openLogEngineMode(dir string, readOnly bool) (*logEngine, error) {
+	path := logEnginePath(dir)
+	st, err := os.Stat(path)
+	fresh := false
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+		if readOnly {
+			return nil, os.ErrNotExist
+		}
+		fresh = true
+	} else if st.Size() == 0 {
+		fresh = true
+	}
+	flags := os.O_RDWR
+	if readOnly {
+		flags = os.O_RDONLY
+	}
+	f, err := os.OpenFile(path, flags|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	e := &logEngine{path: path, file: f, tables: make(map[string]*logTable), readOnly: readOnly}
+	if fresh {
+		if readOnly {
+			_ = f.Close()
+			return nil, os.ErrNotExist
+		}
+		if _, err := f.Write(encodeLogHeader(time.Now().UnixNano())); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		return e, nil
+	}
+	if err := e.replay(); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return e, nil
+}
+
+func (e *logEngine) replay() error {
+	st, err := e.file.Stat()
+	if err != nil {
+		return err
+	}
+	size := st.Size()
+	if size < logHeaderLen {
+		return fmt.Errorf("LOG file is truncated (header)")
+	}
+	h := make([]byte, logHeaderLen)
+	if _, err := e.file.ReadAt(h, 0); err != nil {
+		return err
+	}
+	if err := decodeLogHeader(h); err != nil {
+		return err
+	}
+	off := int64(logHeaderLen)
+	hdr := make([]byte, logFrameLen)
+	for off < size {
+		if size-off < logFrameLen {
+			if e.readOnly {
+				return fmt.Errorf("LOG file has a partial tail frame")
+			}
+			return e.file.Truncate(off)
+		}
+		if _, err := e.file.ReadAt(hdr, off); err != nil {
+			return err
+		}
+		n := int64(binary.LittleEndian.Uint32(hdr[4:8]))
+		if n < 0 || n > logMaxFrame {
+			return fmt.Errorf("LOG corruption at %d: invalid frame length", off)
+		}
+		total := int64(logFrameLen) + n
+		if off+total > size {
+			if e.readOnly {
+				return fmt.Errorf("LOG file has a partial tail frame")
+			}
+			return e.file.Truncate(off)
+		}
+		buf := make([]byte, total)
+		if _, err := e.file.ReadAt(buf, off); err != nil {
+			return err
+		}
+		op, payload, _, err := decodeLogFrame(buf)
+		if err != nil {
+			return fmt.Errorf("LOG corruption at %d: %w", off, err)
+		}
+		if err := e.applyFrameLocked(op, payload); err != nil {
+			return fmt.Errorf("LOG replay at %d: %w", off, err)
+		}
+		off += total
+	}
+	return nil
+}
+
+// --- payload codec -------------------------------------------------------
+
+type logWriter struct{ b []byte }
+
+func (w *logWriter) u8(v uint8)     { w.b = append(w.b, v) }
+func (w *logWriter) u16(v uint16)   { w.b = binary.LittleEndian.AppendUint16(w.b, v) }
+func (w *logWriter) u32(v uint32)   { w.b = binary.LittleEndian.AppendUint32(w.b, v) }
+func (w *logWriter) u64(v uint64)   { w.b = binary.LittleEndian.AppendUint64(w.b, v) }
+func (w *logWriter) i64(v int64)    { w.b = binary.LittleEndian.AppendUint64(w.b, uint64(v)) }
+func (w *logWriter) str(s string)   { w.u32(uint32(len(s))); w.b = append(w.b, s...) }
+func (w *logWriter) bytes(p []byte) { w.u32(uint32(len(p))); w.b = append(w.b, p...) }
+
+type logReader struct {
+	b   []byte
+	off int
+	err error
+}
+
+func (r *logReader) take(n int) []byte {
+	if r.err != nil || n < 0 || r.off+n > len(r.b) {
+		r.err = io.ErrUnexpectedEOF
+		return nil
+	}
+	p := r.b[r.off : r.off+n]
+	r.off += n
+	return p
+}
+func (r *logReader) u8() uint8 {
+	p := r.take(1)
+	if p == nil {
+		return 0
+	}
+	return p[0]
+}
+func (r *logReader) u16() uint16 {
+	p := r.take(2)
+	if p == nil {
+		return 0
+	}
+	return binary.LittleEndian.Uint16(p)
+}
+func (r *logReader) u32() uint32 {
+	p := r.take(4)
+	if p == nil {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(p)
+}
+func (r *logReader) u64() uint64 {
+	p := r.take(8)
+	if p == nil {
+		return 0
+	}
+	return binary.LittleEndian.Uint64(p)
+}
+func (r *logReader) i64() int64    { return int64(r.u64()) }
+func (r *logReader) str() string   { p := r.take(int(r.u32())); return string(p) }
+func (r *logReader) bytes() []byte { p := r.take(int(r.u32())); return append([]byte(nil), p...) }
+
+func encodeLogCreate(t *logTable) []byte {
+	w := &logWriter{}
+	w.str(t.Name)
+	w.u32(uint32(len(t.Columns)))
+	for _, c := range t.Columns {
+		w.str(c.Name)
+		w.u16(uint16(c.Type))
+		w.u32(uint32(c.Length))
+		if c.Nullable {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
+	}
+	return w.b
+}
+
+func decodeLogCreate(p []byte) (*logTable, error) {
+	r := &logReader{b: p}
+	t := &logTable{Name: r.str(), NextSeq: 1}
+	n := int(r.u32())
+	if r.err != nil || n < 0 || n > 4096 || t.Name == "" {
+		return nil, fmt.Errorf("invalid LOG table definition")
+	}
+	for i := 0; i < n; i++ {
+		c := Column{Name: r.str(), Type: Type(r.u16()), Length: int(r.u32())}
+		c.Nullable = r.u8() != 0
+		if r.err != nil || c.Name == "" {
+			return nil, fmt.Errorf("invalid LOG column")
+		}
+		c.Table = t.Name
+		t.Columns = append(t.Columns, c)
+	}
+	return t, r.err
+}
+
+func encodeLogAppend(t *logTable, row logRow) ([]byte, error) {
+	w := &logWriter{}
+	w.str(t.Name)
+	w.i64(row.Timestamp)
+	w.i64(row.Seq)
+	w.u32(uint32(len(row.Vals)))
+	for i, v := range row.Vals {
+		if i >= len(t.Columns) {
+			return nil, fmt.Errorf("too many values")
+		}
+		if v.IsNull() {
+			w.u8(0)
+			continue
+		}
+		w.u8(1)
+		p, err := serializeValue(v)
+		if err != nil {
+			return nil, err
+		}
+		w.bytes(p)
+	}
+	return w.b, nil
+}
+
+func decodeLogAppend(p []byte, t *logTable) (logRow, error) {
+	r := &logReader{b: p}
+	name := r.str()
+	if r.err != nil || name != t.Name {
+		return logRow{}, fmt.Errorf("LOG append table mismatch")
+	}
+	row := logRow{Timestamp: r.i64(), Seq: r.i64()}
+	n := int(r.u32())
+	if r.err != nil || n != len(t.Columns) {
+		return logRow{}, fmt.Errorf("LOG append column count mismatch")
+	}
+	row.Vals = make([]Value, 0, n)
+	for i := 0; i < n; i++ {
+		has := r.u8()
+		if has == 0 {
+			row.Vals = append(row.Vals, NullValue())
+			continue
+		}
+		b := r.bytes()
+		if r.err != nil {
+			return logRow{}, r.err
+		}
+		v, err := deserializeValue(b, t.Columns[i].Type)
+		if err != nil {
+			return logRow{}, err
+		}
+		row.Vals = append(row.Vals, v)
+	}
+	return row, r.err
+}
+
+func (e *logEngine) applyFrameLocked(op uint8, p []byte) error {
+	switch op {
+	case logOpCreate:
+		t, err := decodeLogCreate(p)
+		if err != nil {
+			return err
+		}
+		e.tables[t.Name] = t
+	case logOpAppend:
+		r := &logReader{b: p}
+		name := r.str()
+		if r.err != nil {
+			return r.err
+		}
+		t := e.tables[name]
+		if t == nil {
+			return fmt.Errorf("LOG table %q does not exist", name)
+		}
+		row, err := decodeLogAppend(p, t)
+		if err != nil {
+			return err
+		}
+		t.Rows = append(t.Rows, row)
+		if uint64(row.Seq) >= t.NextSeq {
+			t.NextSeq = uint64(row.Seq) + 1
+		}
+	case logOpTruncate:
+		r := &logReader{b: p}
+		name := r.str()
+		if r.err != nil {
+			return r.err
+		}
+		if t := e.tables[name]; t != nil {
+			t.Rows = nil
+			t.NextSeq = 1
+		}
+	case logOpDrop:
+		r := &logReader{b: p}
+		name := r.str()
+		if r.err != nil {
+			return r.err
+		}
+		delete(e.tables, name)
+	}
+	return nil
+}
+
+func (e *logEngine) appendFrameLocked(op uint8, payload []byte) error {
+	frame, err := encodeLogFrame(op, payload)
+	if err != nil {
+		return err
+	}
+	if _, err := e.file.Write(frame); err != nil {
+		return err
+	}
+	return e.file.Sync()
+}
+
+func (e *logEngine) CreateTable(name string, cols []Column) error {
+	if name == "" || len(name) > logMaxName {
+		return fmt.Errorf("invalid LOG table name")
+	}
+	if len(cols) == 0 || len(cols) > 4096 {
+		return fmt.Errorf("LOG table needs 1..4096 columns")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return fmt.Errorf("LOG engine is closed")
+	}
+	if _, ok := e.tables[name]; ok {
+		return fmt.Errorf("LOG table %q already exists", name)
+	}
+	t := &logTable{Name: name, NextSeq: 1, Columns: append([]Column(nil), cols...)}
+	for i := range t.Columns {
+		t.Columns[i].Table = name
+	}
+	if err := e.appendFrameLocked(logOpCreate, encodeLogCreate(t)); err != nil {
+		return err
+	}
+	e.tables[name] = t
+	return nil
+}
+
+func (e *logEngine) Append(name string, vals []Value) (int64, int64, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return 0, 0, fmt.Errorf("LOG engine is closed")
+	}
+	t := e.tables[name]
+	if t == nil {
+		return 0, 0, fmt.Errorf("LOG table %q does not exist", name)
+	}
+	if len(vals) != len(t.Columns) {
+		return 0, 0, fmt.Errorf("LOG table %q expects %d values", name, len(t.Columns))
+	}
+	row := logRow{Seq: int64(t.NextSeq), Timestamp: time.Now().UnixNano(), Vals: append([]Value(nil), vals...)}
+	payload, err := encodeLogAppend(t, row)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := e.appendFrameLocked(logOpAppend, payload); err != nil {
+		return 0, 0, err
+	}
+	t.Rows = append(t.Rows, row)
+	t.NextSeq++
+	return row.Seq, row.Timestamp, nil
+}
+
+func (e *logEngine) Truncate(name string) (int64, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return 0, fmt.Errorf("LOG engine is closed")
+	}
+	t := e.tables[name]
+	if t == nil {
+		return 0, fmt.Errorf("LOG table %q does not exist", name)
+	}
+	n := int64(len(t.Rows))
+	w := &logWriter{}
+	w.str(name)
+	if err := e.appendFrameLocked(logOpTruncate, w.b); err != nil {
+		return 0, err
+	}
+	t.Rows = nil
+	t.NextSeq = 1
+	return n, nil
+}
+
+func (e *logEngine) DropTable(name string) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return false, fmt.Errorf("LOG engine is closed")
+	}
+	if e.tables[name] == nil {
+		return false, nil
+	}
+	w := &logWriter{}
+	w.str(name)
+	if err := e.appendFrameLocked(logOpDrop, w.b); err != nil {
+		return false, err
+	}
+	delete(e.tables, name)
+	return true, nil
+}
+
+func (e *logEngine) Table(name string) ([]Column, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	t := e.tables[name]
+	if t == nil {
+		return nil, false
+	}
+	return append([]Column(nil), t.Columns...), true
+}
+
+func (e *logEngine) Rows(name string) ([]logRow, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	t := e.tables[name]
+	if t == nil {
+		return nil, false
+	}
+	out := make([]logRow, len(t.Rows))
+	for i, r := range t.Rows {
+		out[i] = logRow{Seq: r.Seq, Timestamp: r.Timestamp, Vals: append([]Value(nil), r.Vals...)}
+	}
+	return out, true
+}
+
+func (e *logEngine) TableNames() []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]string, 0, len(e.tables))
+	for name := range e.tables {
+		out = append(out, name)
+	}
+	return out
+}
+
+func (e *logEngine) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil
+	}
+	e.closed = true
+	if e.readOnly {
+		return e.file.Close()
+	}
+	if err := e.file.Sync(); err != nil {
+		_ = e.file.Close()
+		return err
+	}
+	return e.file.Close()
+}
