@@ -135,6 +135,12 @@ func (d *DB) execX(ctx context.Context, st xstmt, args []any, tx *Tx) (Result, e
 		return d.deleteX(s, args, tx)
 	case *xddl:
 		return d.ddlX(s, args)
+	case *xfifo:
+		if tx != nil && !tx.implicit {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
+		}
+		_, res, err := d.fifoStatementX(ctx, s, args)
+		return res, err
 	case *xcontrol:
 		return d.controlX(s, args, tx)
 	default:
@@ -159,6 +165,9 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 		return explainStatement(s.Stmt), nil
 	case *xshow:
 		return d.showX(ctx, s)
+	case *xfifo:
+		rs, _, err := d.fifoStatementX(ctx, s, args)
+		return rs, err
 	case *xcontrol:
 		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
 	case *xinsert:
@@ -552,6 +561,10 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 	}
 	switch s.Kind {
+	case "CREATE_FIFO_TABLE":
+		return d.createFIFOSQL(s)
+	case "DROP_FIFO_TABLE":
+		return d.dropFIFOSQL(s)
 	case "ALTER_JSON_TABLE":
 		eng, c, ok := d.jsonCollection(s.Name)
 		if !ok {
@@ -1100,6 +1113,14 @@ func zeroForType(t Type) Value {
 // ---- INSERT / UPDATE / DELETE ----------------------------------------------
 
 func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
+	if f, q, ok, err := d.fifoQueueForRead(s.Table); err != nil {
+		return Result{}, err
+	} else if ok {
+		if tx != nil && !tx.implicit {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
+		}
+		return d.fifoInsertSQL(f, q, s, args)
+	}
 	if eng, c, ok := d.jsonCollection(s.Table); ok {
 		if tx != nil {
 			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "JSON collections do not support explicit transactions")
@@ -1708,6 +1729,11 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
+	if _, _, ok, err := d.fifoQueueForRead(s.Table); err != nil {
+		return Result{}, err
+	} else if ok {
+		return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables are append-only; use FIFO POP to dequeue")
+	}
 	if eng, c, ok := d.jsonCollection(s.Table); ok {
 		if tx != nil {
 			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "JSON collections do not support explicit transactions")
@@ -1882,6 +1908,11 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
+	if _, _, ok, err := d.fifoQueueForRead(s.Table); err != nil {
+		return Result{}, err
+	} else if ok {
+		return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables are append-only; use FIFO POP to dequeue")
+	}
 	if eng, c, ok := d.jsonCollection(s.Table); ok {
 		if tx != nil {
 			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "JSON collections do not support explicit transactions")
@@ -2202,6 +2233,18 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 	}
 	if strings.HasPrefix(name, "metadata.") {
 		return d.virtualTable(name)
+	}
+	if tx != nil && !tx.implicit {
+		if _, _, ok, err := d.fifoQueueForRead(name); err != nil {
+			return nil, err
+		} else if ok {
+			return nil, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
+		}
+	}
+	if f, q, ok, err := d.fifoQueueForRead(name); err != nil {
+		return nil, err
+	} else if ok {
+		return d.fifoVirtualTable(f, q)
 	}
 	if eng, c, ok, err := d.jsonCollectionForRead(name); err != nil {
 		return nil, err

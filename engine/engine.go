@@ -144,6 +144,9 @@ type DB struct {
 	jsonMu             sync.Mutex
 	jsonEng            *jsonEngine
 	jsonPageSizeOption int
+	fifoMu             sync.Mutex
+	fifoEng            *fifoEngine
+	fifoPageSizeOption int
 	// jsonPlannerHook is a test-only observation hook for index planning.
 	jsonPlannerHook func(coll string, candidates int)
 	errLog          *errorLogger
@@ -194,6 +197,9 @@ type OpenOptions struct {
 	// JSONPageSize sets json.nm's page size when the file is first created.
 	// Zero uses the 1536 default; existing files keep their header value.
 	JSONPageSize int
+	// FifoPageSize sets fifo.nm's page size when the file is first created.
+	// Zero uses the 1024 default; existing files keep their header value.
+	FifoPageSize int
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
@@ -273,6 +279,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		versionLogRoot:    pf.header.VersionLogRoot,
 		contentVersion:    pf.header.ContentVersion,
 		jsonPageSizeOption: opts.JSONPageSize,
+		fifoPageSizeOption: opts.FifoPageSize,
 		errLog:            newErrorLogger(dir),
 		rowWindow:         opts.RowWindowCapacity,
 		rows:              newRowWindow(opts.RowWindowCapacity),
@@ -379,6 +386,11 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	// header 持久化，后续会话无需再传 DSN 选项。
 	if fresh && !opts.ReadOnly && opts.JSONPageSize > 0 {
 		if _, err := d.JSONEngine(); err != nil {
+			return cleanup(err)
+		}
+	}
+	if fresh && !opts.ReadOnly && opts.FifoPageSize > 0 {
+		if _, err := d.FIFOEngine(); err != nil {
 			return cleanup(err)
 		}
 	}
@@ -945,6 +957,12 @@ func (d *DB) Close() error {
 			err = e
 		}
 		d.jsonEng = nil
+	}
+	if d.fifoEng != nil {
+		if e := d.fifoEng.Close(); err == nil {
+			err = e
+		}
+		d.fifoEng = nil
 	}
 	d.jsonMu.Unlock()
 	_ = d.errLog.close()

@@ -49,6 +49,10 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if st, err := os.Stat(filepath.Join(dir, "json.nm")); err == nil {
 		jsonSize = st.Size()
 	}
+	fifoSize := int64(0)
+	if st, err := os.Stat(filepath.Join(dir, "fifo.nm")); err == nil {
+		fifoSize = st.Size()
+	}
 	walSegments := 0
 	if entries, err := os.ReadDir(filepath.Join(dir, "wal")); err == nil {
 		for _, e := range entries {
@@ -62,6 +66,7 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "content_version: %d\n", db.ContentVersion())
 	fmt.Fprintf(stdout, "data.nm:         %d bytes\n", dataSize)
 	fmt.Fprintf(stdout, "json.nm:         %d bytes\n", jsonSize)
+	fmt.Fprintf(stdout, "fifo.nm:         %d bytes\n", fifoSize)
 	fmt.Fprintf(stdout, "wal:             %d segment(s)\n", walSegments)
 	externalTables := 0
 	for _, table := range cat.Tables {
@@ -74,6 +79,11 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "tables:          %d\n", len(cat.Tables))
 	jsonTables, _ := db.JSONCollections()
 	fmt.Fprintf(stdout, "json_tables:     %d\n", len(jsonTables))
+	fifoQueues := 0
+	if fe := db.FIFOEngineIfAny(); fe != nil {
+		fifoQueues = len(fe.Queues())
+	}
+	fmt.Fprintf(stdout, "fifo_queues:     %d\n", fifoQueues)
 	fmt.Fprintf(stdout, "external_tables: %d\n", externalTables)
 	fmt.Fprintf(stdout, "views:           %d\n", len(cat.Views))
 	fmt.Fprintf(stdout, "indexes:         %d\n", len(cat.Indexes))

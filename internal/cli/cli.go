@@ -131,6 +131,12 @@ func parseDBTarget(arg string) (dbTarget, error) {
 							return dbTarget{}, err
 						}
 						opts.JSONPageSize = n
+					case "fifopagesize":
+						n, err := parsePageSizeOption(key, value)
+						if err != nil {
+							return dbTarget{}, err
+						}
+						opts.FifoPageSize = n
 					default:
 						return dbTarget{}, fmt.Errorf("unknown connection option %q", key)
 					}

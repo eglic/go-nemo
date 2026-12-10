@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+
+package cli
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestFIFOCLIAndArchive(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbArg := filepath.Join(dir, "fifo-db")
+	dsn := "nss-nemo://" + filepath.ToSlash(dbArg) + "?FifoPageSize=2048"
+	if code := runCLIInput(ctx, []string{dsn, "--create"}, `CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20));
+INSERT INTO q (id,name) VALUES (1,'a'),(2,'b');`); code != exitOK {
+		t.Fatalf("create FIFO seed = %d", code)
+	}
+	var out bytes.Buffer
+	if code := runCLIWith(ctx, []string{"-c", "FIFO PEEK q LIMIT 1", dbArg}, &out); code != exitOK {
+		t.Fatalf("peek = %d", code)
+	}
+	if !strings.Contains(out.String(), "a") {
+		t.Fatalf("peek output = %s", out.String())
+	}
+	archive := filepath.Join(dir, "out.nmz")
+	if code := runCLI(ctx, []string{"archive", dbArg, "-o", archive}); code != exitOK {
+		t.Fatalf("archive = %d", code)
+	}
+	var info bytes.Buffer
+	if code := runCLIWith(ctx, []string{"info", archive}, &info); code != exitOK {
+		t.Fatalf("archive info = %d", code)
+	}
+	if !strings.Contains(info.String(), "fifo.nm:") {
+		t.Fatalf("archive info missing fifo.nm: %s", info.String())
+	}
+	target := filepath.Join(dir, "restored")
+	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitOK {
+		t.Fatalf("extract = %d", code)
+	}
+	var popped bytes.Buffer
+	if code := runCLIWith(ctx, []string{"-c", "FIFO POP q LIMIT 1", target}, &popped); code != exitOK {
+		t.Fatalf("restored pop = %d", code)
+	}
+	if !strings.Contains(popped.String(), "a") {
+		t.Fatalf("restored pop output = %s", popped.String())
+	}
+	var vars bytes.Buffer
+	if code := runCLIWith(ctx, []string{"-c", "SELECT @@fifo_page_size", target}, &vars); code != exitOK {
+		t.Fatalf("vars = %d", code)
+	}
+	if !strings.Contains(vars.String(), "2048") {
+		t.Fatalf("fifo page size = %s", vars.String())
+	}
+}

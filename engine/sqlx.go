@@ -237,10 +237,19 @@ func (*xddl) xstmtNode()     {}
 func (*xcontrol) xstmtNode() {}
 func (*xexplain) xstmtNode() {}
 func (*xshow) xstmtNode()    {}
+func (*xfifo) xstmtNode()    {}
 
 type xcontrol struct{ Kind, Name, Value string }
 
 type xshow struct{ Kind, Schema, Name string }
+
+// xfifo is FIFO POP / FIFO STAT. POP is the only destructive dequeue path;
+// SELECT on a queue is read-only management.
+type xfifo struct {
+	Kind  string // POP, STAT
+	Name  string
+	Limit int
+}
 
 // xexplain wraps a statement so the executor can report a plan instead of
 // executing it. EXPLAIN used to be a control statement with no operand, which
@@ -651,6 +660,35 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		p.acceptKw("TABLE")
 		name, _ := p.ident()
 		st = &xddl{Kind: "TRUNCATE_TABLE", Name: name}
+	case p.acceptKw("FIFO"):
+		kind := ""
+		switch {
+		case p.acceptKw("POP"):
+			kind = "POP"
+		case p.acceptKw("STAT"):
+			kind = "STAT"
+		case p.acceptKw("PEEK"):
+			kind = "PEEK"
+		default:
+			return nil, fmt.Errorf("FIFO expects POP, PEEK or STAT")
+		}
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		s := &xfifo{Kind: kind, Name: strings.ToLower(name), Limit: 1}
+		if kind != "STAT" && p.acceptKw("LIMIT") {
+			t := p.next()
+			if t.kind != tokNumber {
+				return nil, fmt.Errorf("FIFO %s LIMIT expects a number", kind)
+			}
+			n, err := strconv.Atoi(t.text)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("invalid FIFO %s LIMIT %q", kind, t.text)
+			}
+			s.Limit = n
+		}
+		st = s
 	case p.acceptKw("VACUUM"):
 		st = &xcontrol{Kind: "VACUUM"}
 	case p.acceptKw("CHECKPOINT"):
@@ -1138,6 +1176,50 @@ func (p *xparser) parseDelete() (*xdelete, error) {
 func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("OR") {
 		p.acceptKw("REPLACE")
+	}
+	if p.acceptKw("FIFO") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		s := &xddl{Kind: "CREATE_FIFO_TABLE"}
+		if p.acceptKw("IF") {
+			if err := p.expectKw("NOT"); err != nil {
+				return nil, err
+			}
+			if err := p.expectKw("EXISTS"); err != nil {
+				return nil, err
+			}
+			s.IfNotExists = true
+		}
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		s.Name = strings.ToLower(name)
+		if err := p.expectSym("("); err != nil {
+			return nil, err
+		}
+		for {
+			if p.cur().kind == tokEOF {
+				return nil, fmt.Errorf("unterminated CREATE FIFO TABLE")
+			}
+			if p.sym(")") {
+				break
+			}
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return nil, err
+			}
+			s.Columns = append(s.Columns, col)
+			if p.acceptSym(",") {
+				continue
+			}
+			break
+		}
+		if err := p.expectSym(")"); err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
 	if p.acceptKw("JSON") {
 		if err := p.expectKw("TABLE"); err != nil {
@@ -1819,7 +1901,12 @@ func (p *xparser) parseDrop() (xstmt, error) {
 		s.Name = strings.ToLower(name)
 		return s, nil
 	}
-	if p.acceptKw("TABLE") {
+	if p.acceptKw("FIFO") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		s.Kind = "DROP_FIFO_TABLE"
+	} else if p.acceptKw("TABLE") {
 		s.Kind = "DROP_TABLE"
 	} else if p.acceptKw("VIEW") {
 		s.Kind = "DROP_VIEW"
@@ -1843,6 +1930,50 @@ func (p *xparser) parseDrop() (xstmt, error) {
 }
 
 func (p *xparser) parseAlter() (xstmt, error) {
+	if p.acceptKw("FIFO") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		s := &xddl{Kind: "CREATE_FIFO_TABLE"}
+		if p.acceptKw("IF") {
+			if err := p.expectKw("NOT"); err != nil {
+				return nil, err
+			}
+			if err := p.expectKw("EXISTS"); err != nil {
+				return nil, err
+			}
+			s.IfNotExists = true
+		}
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		s.Name = strings.ToLower(name)
+		if err := p.expectSym("("); err != nil {
+			return nil, err
+		}
+		for {
+			if p.cur().kind == tokEOF {
+				return nil, fmt.Errorf("unterminated CREATE FIFO TABLE")
+			}
+			if p.sym(")") {
+				break
+			}
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return nil, err
+			}
+			s.Columns = append(s.Columns, col)
+			if p.acceptSym(",") {
+				continue
+			}
+			break
+		}
+		if err := p.expectSym(")"); err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
 	if p.acceptKw("JSON") {
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err

@@ -115,6 +115,7 @@ const (
 	walPrefixNemo = "N"
 	walPrefixJSON = "J"
 	walPrefixKV   = "K"
+	walPrefixFIFO = "F"
 )
 
 func walSegmentName(prefix string, id uint64) string {

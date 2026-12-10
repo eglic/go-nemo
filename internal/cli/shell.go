@@ -225,7 +225,7 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 				fmt.Fprintln(stdout, base)
 			}
 		}
-		// JSON 集合都属于 main schema，虚拟表之外单独列出。
+		// JSON 集合/FIFO 队列都属于 main schema，虚拟表之外单独列出。
 		if s.schema == "main" {
 			jcols, err := s.db.JSONCollections()
 			if err != nil {
@@ -234,6 +234,13 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 			for _, c := range jcols {
 				if strings.HasPrefix(strings.ToLower(c.Name), prefix) {
 					fmt.Fprintf(stdout, "%s (json)\n", c.Name)
+				}
+			}
+			if fe := s.db.FIFOEngineIfAny(); fe != nil {
+				for _, q := range fe.Queues() {
+					if strings.HasPrefix(strings.ToLower(q), prefix) {
+						fmt.Fprintf(stdout, "%s (fifo)\n", q)
+					}
 				}
 			}
 		}
@@ -393,7 +400,8 @@ func (s *session) execute(ctx context.Context, stmt string, stdout io.Writer) er
 func isQuerySQL(sqlText string) bool {
 	s := strings.ToUpper(strings.TrimSpace(sqlText))
 	if strings.HasPrefix(s, "SELECT") || strings.HasPrefix(s, "WITH") || strings.HasPrefix(s, "EXPLAIN") ||
-		strings.HasPrefix(s, "SHOW") || strings.HasPrefix(s, "DESCRIBE") || strings.HasPrefix(s, "DESC ") {
+		strings.HasPrefix(s, "SHOW") || strings.HasPrefix(s, "DESCRIBE") || strings.HasPrefix(s, "DESC ") ||
+		strings.HasPrefix(s, "FIFO POP") || strings.HasPrefix(s, "FIFO PEEK") || strings.HasPrefix(s, "FIFO STAT") {
 		return true
 	}
 	return strings.Contains(s, " RETURNING")

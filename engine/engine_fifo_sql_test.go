@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT
+
+package engine
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestFIFOSQLQueue(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20))", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO q (id, name) VALUES (1,'a'),(2,'b'),(3,'c')", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT id, name FROM q", nil)
+	if err != nil || len(rs.Rows) != 3 || rs.Rows[0][0].I != 1 {
+		t.Fatalf("select = %v (err %v)", rs.Rows, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE q SET name='x' WHERE id=1", nil); err == nil {
+		t.Fatal("UPDATE on FIFO accepted")
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM q", nil); err == nil {
+		t.Fatal("DELETE on FIFO accepted")
+	}
+	rs, err = db.Query(ctx, "FIFO PEEK q LIMIT 2", nil)
+	if err != nil || len(rs.Rows) != 2 {
+		t.Fatalf("peek = %v (err %v)", rs.Rows, err)
+	}
+	if n, _ := dbQueryCount(t, db, "SELECT count(*) FROM q"); n != 3 {
+		t.Fatalf("peek consumed: count=%d", n)
+	}
+	rs, err = db.Query(ctx, "FIFO POP q LIMIT 2", nil)
+	if err != nil || len(rs.Rows) != 2 || rs.Rows[0][0].I != 1 {
+		t.Fatalf("pop = %v (err %v)", rs.Rows, err)
+	}
+	if n, _ := dbQueryCount(t, db, "SELECT count(*) FROM q"); n != 1 {
+		t.Fatalf("count after pop = %d", n)
+	}
+	rs, err = db.Query(ctx, "FIFO STAT q", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][1].I != 1 {
+		t.Fatalf("stat = %v (err %v)", rs.Rows, err)
+	}
+	// FIFO 不允许显式事务
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO q (id,name) VALUES (9,'z')", nil); err == nil {
+		t.Fatal("FIFO insert inside explicit tx accepted")
+	}
+	_ = tx.Rollback()
+	// 重开后队列仍在
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(filepathDir(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rs, err = db.Query(ctx, "FIFO POP q LIMIT 1", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 3 {
+		t.Fatalf("reopen pop = %v (err %v)", rs.Rows, err)
+	}
+	if _, err := db.Exec(ctx, "DROP FIFO TABLE q", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Query(ctx, "SELECT * FROM q", nil); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("dropped queue select err = %v", err)
+	}
+}
+
+func dbQueryCount(t *testing.T, db *DB, sql string) (int64, error) {
+	t.Helper()
+	rs, err := db.Query(context.Background(), sql, nil)
+	if err != nil {
+		return 0, err
+	}
+	return rs.Rows[0][0].I, nil
+}
+
+// filepathDir returns the DB directory for reopening (test helper).
+func filepathDir(t *testing.T, db *DB) string {
+	t.Helper()
+	return db.dir
+}
