@@ -140,6 +140,9 @@ func (d *DB) execX(ctx context.Context, st xstmt, args []any, tx *Tx) (Result, e
 		return d.spaceX(s)
 	case *xrotate:
 		return d.rotateX(s)
+	case *xlogscan:
+		_, err := d.logScanX(s)
+		return Result{}, err
 	case *xfifo:
 		if tx != nil && !tx.implicit {
 			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
@@ -176,6 +179,11 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 		return explainStatement(s.Stmt), nil
 	case *xshow:
 		return d.showX(ctx, s)
+	case *xlogscan:
+		if tx != nil && !tx.implicit {
+			return ResultSet{}, wrapError(ErrorInvalid, ErrInvalid, "LOG tables do not support explicit transactions")
+		}
+		return d.logScanX(s)
 	case *xfifo:
 		if tx != nil && !tx.implicit {
 			return ResultSet{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")

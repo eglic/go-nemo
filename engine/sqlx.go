@@ -250,6 +250,7 @@ func (*xddl) xstmtNode()     {}
 func (*xcontrol) xstmtNode() {}
 func (*xspace) xstmtNode()   {}
 func (*xrotate) xstmtNode()  {}
+func (*xlogscan) xstmtNode() {}
 func (*xexplain) xstmtNode() {}
 func (*xshow) xstmtNode()    {}
 func (*xfifo) xstmtNode()    {}
@@ -271,6 +272,16 @@ type xrotate struct {
 	Before string
 	Engine string
 	Space  string
+}
+
+// xlogscan is a segment-pruned LOG table scan. SELECT still materialises;
+// LOG SCAN is the explicit pagination/range path while streaming SELECT lands.
+type xlogscan struct {
+	Name   string
+	From   int64
+	To     int64
+	Limit  int
+	Offset int
 }
 
 type xshow struct{ Kind, Schema, Name string }
@@ -433,6 +444,48 @@ func (p *xparser) parseDropSpace(engine string) (xstmt, bool, error) {
 		return nil, true, err
 	}
 	return &xspace{Kind: "DROP", Engine: engine, Name: strings.ToLower(name)}, true, nil
+}
+
+func (p *xparser) parseLogScan() (xstmt, error) {
+	if err := p.expectKw("SCAN"); err != nil {
+		return nil, err
+	}
+	name, err := p.qualifiedTableName()
+	if err != nil {
+		return nil, err
+	}
+	s := &xlogscan{Name: strings.ToLower(name)}
+	for p.cur().kind != tokEOF && !p.sym(";") {
+		switch {
+		case p.acceptKw("FROM"):
+			n, err := strconv.ParseInt(p.next().text, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("LOG SCAN FROM expects an integer timestamp")
+			}
+			s.From = n
+		case p.acceptKw("TO"):
+			n, err := strconv.ParseInt(p.next().text, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("LOG SCAN TO expects an integer timestamp")
+			}
+			s.To = n
+		case p.acceptKw("LIMIT"):
+			n, err := strconv.Atoi(p.next().text)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("LOG SCAN LIMIT expects a positive number")
+			}
+			s.Limit = n
+		case p.acceptKw("OFFSET"):
+			n, err := strconv.Atoi(p.next().text)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("LOG SCAN OFFSET expects a non-negative number")
+			}
+			s.Offset = n
+		default:
+			return nil, fmt.Errorf("unexpected LOG SCAN option %q", p.cur().text)
+		}
+	}
+	return s, nil
 }
 
 func (p *xparser) parseRotate() (xstmt, error) {
@@ -788,6 +841,8 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		st, err = p.parseFormat()
 	case p.acceptKw("ROTATE"):
 		st, err = p.parseRotate()
+	case p.acceptKw("LOG"):
+		st, err = p.parseLogScan()
 	case p.anyKw("BEGIN", "START"):
 		st = &xcontrol{Kind: "BEGIN"}
 	case p.acceptKw("COMMIT"):

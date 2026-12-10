@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -255,5 +256,32 @@ func TestLogRotateCrossSpace(t *testing.T) {
 	}
 	if _, err := db.Query(ctx, "SELECT * FROM "+archives[0].Archive, nil); err == nil {
 		t.Fatal("archive table survived truncate")
+	}
+}
+
+func TestLogScanSQL(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE scanlog (id BIGINT) SEGMENT 2", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO scanlog (id) VALUES (?)", []any{int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := db.Query(ctx, "LOG SCAN scanlog LIMIT 2 OFFSET 1", nil)
+	if err != nil || len(rs.Rows) != 2 || rs.Rows[0][0].I != 1 {
+		t.Fatalf("scan = %+v (err %v)", rs.Rows, err)
+	}
+	eng, _ := db.LogEngine()
+	all, _ := eng.Scan("scanlog", 0, 0, 0)
+	rs, err = db.Query(ctx, "LOG SCAN scanlog FROM "+strconv.FormatInt(all[2].Timestamp, 10)+" TO "+strconv.FormatInt(all[3].Timestamp, 10), nil)
+	if err != nil || len(rs.Rows) != 2 {
+		t.Fatalf("range scan = %+v (err %v)", rs.Rows, err)
 	}
 }
