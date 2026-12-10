@@ -38,7 +38,6 @@ func TestJSONScale100k(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer j.Close()
 	if err := j.CreateCollection("c", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +103,39 @@ func TestJSONScale100k(t *testing.T) {
 	}
 	queryDur := time.Since(queryStart)
 
+	// 存储层关闭后通过 DB 层测量 Web 表页路径（JSONTablePage：只读页内文档）。
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	pageStart := time.Now()
+	sc, totalRows, err := db.JSONTablePage(ctx, "c", 50000, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageRows := 0
+	for {
+		if _, err := sc.Next(); err != nil {
+			break
+		}
+		pageRows++
+	}
+	sc.Close()
+	if pageRows != 100 || totalRows != total {
+		t.Fatalf("page rows=%d total=%d", pageRows, totalRows)
+	}
+	pageDur := time.Since(pageStart)
+
 	t.Logf("100k docs: write=%v (%.2f ms/doc), json.nm=%.1f MiB",
 		writeDur, float64(writeDur.Milliseconds())/total, float64(jsonSize)/(1<<20))
 	t.Logf("index build=%v, get1000=%v (%.0f µs/get), scan=%v (%d docs, %.1f µs/doc), index query=%v (%d ids)",
 		indexDur, getDur, float64(getDur.Microseconds())/1000,
 		scanDur, scanned, float64(scanDur.Microseconds())/float64(scanned),
 		queryDur, len(ids))
+	t.Logf("web page (JSONTablePage offset 50000 limit 100) = %v", pageDur)
 }

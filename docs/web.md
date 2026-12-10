@@ -81,6 +81,7 @@ Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `h
 | `--readonly` | ✅ | JSON 引擎支持只读打开：可列集合、浏览文档与查询；若 J WAL 非空（崩溃遗留）会明确提示先用可写模式打开一次完成恢复 |
 | 索引展示 | ✅ | 表页“路径索引”面板列出索引名与路径 |
 | JSON 单元格美化 | ✅ | 表格里以 `{`/`[` 开头的单元格自动折叠为 `<details>`，展开显示格式化 JSON（app.js） |
+| 大集合分页 | ✅ | 表页对 JSON 集合走 `DB.JSONTablePage`：只读当前页文档，10 万文档 offset 5 万约 48ms；NEMO 表仍用内存扫描 |
 
 Web 对 JSON 集合的浏览能力已补齐：模式/表页、路径索引、pretty 折叠、只读模式。
 剩余主要是 CSV 回灌与超大集合的分页体验。
