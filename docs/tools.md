@@ -50,8 +50,15 @@ nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 
 | 想迁移 | 复制内容 | 目标目录要求 |
 | :-- | :-- | :-- |
-| NEMO 表 | `data.nm` + `wal/N*.wal` | 目标只要 `data.nm` 就是完整 NEMO 库 |
+| NEMO 表 | `data.nm`；WAL 非空时再带 `wal/N*.wal` + `master.nm` | 目标只要 `data.nm` 就是完整 NEMO 库 |
 | JSON 集合 | `json.nm` + `wal/J*.wal` | 目标目录仍需一个可打开的 `data.nm`（可先建空库，再放入源 `json.nm`） |
+
+`master.nm`（32B，`NEMOMCP1`）只保存**最近 checkpoint 的 LSN**，不含业务数据：
+
+- 源库干净关闭（`wal/` 为空）时**不需要**复制；`data.nm` 本身完整，打开后下次 checkpoint 会重建它；
+- 复制了非空 `wal/N*.wal` 时**必须**一起复制 `master.nm`，否则 NEMO recovery 会从最早段开始重放（页 LSN 幂等，通常仍能恢复，但更慢；只读打开可能因“需要恢复”被拒绝）；
+- `archive`/`extract` 故意不包含 `master.nm`：归档前会 checkpoint 清空 WAL，解出后首次打开重建；
+- JSON 引擎没有 master 文件，`J*.wal` 自身携带提交信息。
 
 注意：
 
