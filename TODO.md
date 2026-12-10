@@ -24,14 +24,14 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] CREATE NEMO SPACE 创建空 PagedFile
 - [x] SpaceManager.OpenNemoSpace 打开空自定义 space
 - [x] DROP NEMO SPACE 关闭句柄后删文件
-- [ ] nemoSpace 持久化稳定 ID
+- [x] space 稳定 ID（master space 记录带 id，所有 space 分配、删除不复用）
 - [ ] nemoSpace 本地物理 catalog：表根、索引根、free bitmap
 - [ ] CREATE NEMO TABLE ... IN NEMO SPACE
 - [ ] TableRef -> NemoSpace 路由；去掉 d.nemo.pf 单文件假设
 - [x] 页缓存按 PagedFile 隔离，不需要改键（要改的是 WAL 脏页表）
 - [ ] WAL redo/undo 按 SpaceID 分发
 - [ ] checkpoint 脏页表（analysis DPT）带 SpaceID（当前 pageID 单键）
-- [ ] master space 记录增加 space_id；全局 checkpoint 指针固定 master.nm
+- [ ] 全局 checkpoint 指针固定 master.nm（space_id 已落 master）
 - [ ] DDL state 机 creating→active 与启动修复
 - [ ] checkpoint/recovery/VACUUM 遍历所有 NEMO space
 - [ ] 跨 space NEMO 事务（统一 commit，禁止分 space 提交）
@@ -84,6 +84,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] M*.wal 快照追加 + checkpoint
 - [x] globals/spaces/schemas/log_archives/tables
 - [x] types/sequences/functions 元数据
+- [x] 完整注册表 payload v2：tables/types/sequences/functions + id 计数器持久化
 - [x] 表 DDL 自动递增 version
 - [ ] 逐操作 WAL（当前是完整快照 WAL）
 - [ ] DROP INDEX / COMMENT 的 version 递增

@@ -167,7 +167,7 @@ func TestMasterWALReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate a catalog update that only reached the WAL.
-	m.Spaces = append(m.Spaces, MasterSpace{Engine: "nemo", Name: "recovered", File: "recovered.nm", PageSize: 4096, State: "empty"})
+	m.Spaces = append(m.Spaces, MasterSpace{ID: 99, Engine: "nemo", Name: "recovered", File: "recovered.nm", PageSize: 4096, State: "empty"})
 	raw, err := encodeMaster(m)
 	if err != nil {
 		t.Fatal(err)

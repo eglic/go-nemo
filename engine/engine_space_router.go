@@ -16,6 +16,7 @@ import (
 
 // SpaceRef is the logical/physical tablespace descriptor.
 type SpaceRef struct {
+	ID       uint64
 	Engine   string
 	Name     string
 	File     string
@@ -45,7 +46,7 @@ func (d *DB) Spaces() *SpaceManager { return &SpaceManager{db: d} }
 func (m *SpaceManager) Get(engine, name string) (SpaceRef, bool) {
 	for _, sp := range m.db.MasterSpaces() {
 		if sp.Engine == engine && sp.Name == name {
-			return SpaceRef{Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, Builtin: sp.Builtin, State: sp.State}, true
+			return SpaceRef{ID: sp.ID, Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, Builtin: sp.Builtin, State: sp.State}, true
 		}
 	}
 	return SpaceRef{}, false
@@ -154,7 +155,7 @@ func (m *SpaceManager) OpenNemoSpace(name string) (*nemoSpace, error) {
 		_ = pf.close()
 		return nil, fmt.Errorf("NEMO space %s already contains tables; routing not implemented", name)
 	}
-	ns := &nemoSpace{id: 0, name: name, file: sp.File, pageSize: pf.pageSize, pf: pf}
+	ns := &nemoSpace{id: sp.ID, name: name, file: sp.File, pageSize: pf.pageSize, pf: pf}
 	m.db.mu.Lock()
 	m.db.nemoSpaces[name] = ns
 	m.db.mu.Unlock()

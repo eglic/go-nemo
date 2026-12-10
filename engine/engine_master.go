@@ -2,10 +2,10 @@
 
 package engine
 
-// master.ms is the database registry: tablespaces, logical schemas, globals
-// and log archive links. Format v1 is a binary MST1 snapshot with CRC; DDL
-// writes it atomically. Table definitions still live in the engine files until
-// the full master engine lands.
+// master.ms is the database registry: spaces, schemas, tables, types,
+// sequences, functions and log archive links. Format v2 is a binary MST1
+// snapshot with CRC; DDL writes it atomically. Engine files keep physical
+// roots and are keyed by object_id.
 
 import (
 	"encoding/binary"
@@ -19,12 +19,13 @@ import (
 )
 
 const (
-	masterFormatVersion = 1
+	masterFormatVersion = 2
 	masterMagic         = "MST1"
 	masterHeaderLen     = 32
 )
 
 type MasterSpace struct {
+	ID       uint64 `json:"id"`
 	Engine   string `json:"engine"`
 	Name     string `json:"name"`
 	File     string `json:"file"`
@@ -102,6 +103,7 @@ type masterCatalog struct {
 	Sequences    []MasterSequence   `json:"sequences,omitempty"`
 	Functions    []MasterFunction   `json:"functions,omitempty"`
 	NextObjectID uint64             `json:"next_object_id,omitempty"`
+	NextSpaceID  uint64             `json:"next_space_id,omitempty"`
 }
 
 func masterPath(dir string) string { return filepath.Join(dir, "master.ms") }
@@ -127,15 +129,17 @@ func defaultMaster(opts OpenOptions) *masterCatalog {
 		Version: masterFormatVersion,
 		Globals: map[string]string{"auto_mount_sqlite": auto},
 		Spaces: []MasterSpace{
-			{Engine: "nemo", Name: "main", File: "main.nm", PageSize: nemoPage, Builtin: true, State: "active"},
-			{Engine: "json", Name: "main", File: "main.jb", PageSize: jsonPage, Builtin: true, State: "active"},
-			{Engine: "fifo", Name: "main", File: "main.mq", PageSize: fifoPage, Builtin: true, State: "active"},
-			{Engine: "log", Name: "main", File: "main.lg", PageSize: 8192, Builtin: true, State: "active"},
+			{ID: 1, Engine: "nemo", Name: "main", File: "main.nm", PageSize: nemoPage, Builtin: true, State: "active"},
+			{ID: 2, Engine: "json", Name: "main", File: "main.jb", PageSize: jsonPage, Builtin: true, State: "active"},
+			{ID: 3, Engine: "fifo", Name: "main", File: "main.mq", PageSize: fifoPage, Builtin: true, State: "active"},
+			{ID: 4, Engine: "log", Name: "main", File: "main.lg", PageSize: 8192, Builtin: true, State: "active"},
 		},
 		Schemas: []MasterSchema{{
 			Name:     "main",
 			Defaults: map[string]string{"nemo": "main", "json": "main", "fifo": "main", "log": "main"},
 		}},
+		NextObjectID: 1,
+		NextSpaceID:  5,
 	}
 }
 
@@ -195,6 +199,7 @@ func encodeMaster(m *masterCatalog) ([]byte, error) {
 	// spaces
 	w.u32(uint32(len(m.Spaces)))
 	for _, sp := range m.Spaces {
+		w.u64(sp.ID)
 		w.str(sp.Engine)
 		w.str(sp.Name)
 		w.str(sp.File)
@@ -229,6 +234,61 @@ func encodeMaster(m *masterCatalog) ([]byte, error) {
 		w.str(a.Space)
 		w.str(a.File)
 		w.i64(a.Cutoff)
+	}
+	// id allocators and object definitions
+	w.u64(m.NextObjectID)
+	w.u64(m.NextSpaceID)
+	w.u32(uint32(len(m.Tables)))
+	for _, t := range m.Tables {
+		w.u64(t.ObjectID)
+		w.str(t.Schema)
+		w.str(t.Name)
+		w.str(t.Engine)
+		w.str(t.Space)
+		w.u64(t.Version)
+		w.str(t.State)
+		w.str(t.Definition)
+		w.u32(uint32(len(t.Columns)))
+		for _, c := range t.Columns {
+			w.str(c.Name)
+			w.u16(c.Type)
+			w.u32(uint32(c.Length))
+			if c.Nullable {
+				w.u8(1)
+			} else {
+				w.u8(0)
+			}
+		}
+	}
+	w.u32(uint32(len(m.Types)))
+	for _, x := range m.Types {
+		w.u64(x.ObjectID)
+		w.str(x.Name)
+		w.str(x.Definition)
+		w.u64(x.Version)
+	}
+	w.u32(uint32(len(m.Sequences)))
+	for _, x := range m.Sequences {
+		w.u64(x.ObjectID)
+		w.str(x.Name)
+		w.i64(x.StartWith)
+		w.i64(x.Increment)
+		w.i64(x.MinVal)
+		w.i64(x.MaxVal)
+		if x.Cycle {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
+		w.u64(x.Version)
+	}
+	w.u32(uint32(len(m.Functions)))
+	for _, x := range m.Functions {
+		w.u64(x.ObjectID)
+		w.str(x.Name)
+		w.str(x.Signature)
+		w.str(x.Definition)
+		w.u64(x.Version)
 	}
 	payload := w.b
 	header := make([]byte, masterHeaderLen)
@@ -277,6 +337,7 @@ func decodeMaster(raw []byte) (*masterCatalog, error) {
 	for i := 0; i < sc; i++ {
 		var sp MasterSpace
 		var err error
+		sp.ID = r.u64()
 		if sp.Engine, err = r.str(); err != nil {
 			return nil, err
 		}
@@ -290,6 +351,9 @@ func decodeMaster(raw []byte) (*masterCatalog, error) {
 		sp.Builtin = r.u8() != 0
 		if sp.State, err = r.str(); err != nil {
 			return nil, err
+		}
+		if sp.ID == 0 {
+			return nil, fmt.Errorf("master.ms: space %s.%s has no id", sp.Engine, sp.Name)
 		}
 		m.Spaces = append(m.Spaces, sp)
 	}
@@ -333,6 +397,94 @@ func decodeMaster(raw []byte) (*masterCatalog, error) {
 		a.Cutoff = r.i64()
 		m.LogArchives = append(m.LogArchives, a)
 	}
+	m.NextObjectID = r.u64()
+	m.NextSpaceID = r.u64()
+	tc := int(r.u32())
+	for i := 0; i < tc; i++ {
+		var t MasterTable
+		var err error
+		t.ObjectID = r.u64()
+		if t.Schema, err = r.str(); err != nil {
+			return nil, err
+		}
+		if t.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if t.Engine, err = r.str(); err != nil {
+			return nil, err
+		}
+		if t.Space, err = r.str(); err != nil {
+			return nil, err
+		}
+		t.Version = r.u64()
+		if t.State, err = r.str(); err != nil {
+			return nil, err
+		}
+		if t.Definition, err = r.str(); err != nil {
+			return nil, err
+		}
+		cc := int(r.u32())
+		t.Columns = make([]MasterColumn, 0, cc)
+		for j := 0; j < cc; j++ {
+			var c MasterColumn
+			if c.Name, err = r.str(); err != nil {
+				return nil, err
+			}
+			c.Type = r.u16()
+			c.Length = int(r.u32())
+			c.Nullable = r.u8() != 0
+			t.Columns = append(t.Columns, c)
+		}
+		m.Tables = append(m.Tables, t)
+	}
+	typCount := int(r.u32())
+	for i := 0; i < typCount; i++ {
+		var x MasterType
+		var err error
+		x.ObjectID = r.u64()
+		if x.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if x.Definition, err = r.str(); err != nil {
+			return nil, err
+		}
+		x.Version = r.u64()
+		m.Types = append(m.Types, x)
+	}
+	seqCount := int(r.u32())
+	for i := 0; i < seqCount; i++ {
+		var x MasterSequence
+		var err error
+		x.ObjectID = r.u64()
+		if x.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		x.StartWith = r.i64()
+		x.Increment = r.i64()
+		x.MinVal = r.i64()
+		x.MaxVal = r.i64()
+		x.Cycle = r.u8() != 0
+		x.Version = r.u64()
+		m.Sequences = append(m.Sequences, x)
+	}
+	fnCount := int(r.u32())
+	for i := 0; i < fnCount; i++ {
+		var x MasterFunction
+		var err error
+		x.ObjectID = r.u64()
+		if x.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if x.Signature, err = r.str(); err != nil {
+			return nil, err
+		}
+		if x.Definition, err = r.str(); err != nil {
+			return nil, err
+		}
+		x.Version = r.u64()
+		m.Functions = append(m.Functions, x)
+	}
+	m.normalizeCounters()
 	if !r.empty() {
 		return nil, fmt.Errorf("master.ms: trailing payload")
 	}
@@ -459,6 +611,93 @@ func (d *DB) findSpaceLocked(engine, name string) int {
 	return -1
 }
 
+// spacePageDefault returns the engine page size, overridden by the DSN page
+// size option for that engine when one was supplied.
+func (d *DB) spacePageDefault(engine string) int {
+	switch engine {
+	case "nemo":
+		if d.nemoPageSizeOption != 0 {
+			return d.nemoPageSizeOption
+		}
+	case "json":
+		if d.jsonPageSizeOption != 0 {
+			return d.jsonPageSizeOption
+		}
+	case "fifo":
+		if d.fifoPageSizeOption != 0 {
+			return d.fifoPageSizeOption
+		}
+	}
+	return defaultSpacePage(engine)
+}
+
+// spaceID resolves a registered space ID by engine and name.
+func (m *masterCatalog) spaceID(engine, name string) (uint64, bool) {
+	for _, sp := range m.Spaces {
+		if sp.Engine == engine && sp.Name == name {
+			return sp.ID, true
+		}
+	}
+	return 0, false
+}
+
+// normalizeCounters keeps the allocators ahead of every registered object so
+// a catalog written without them never reuses an ID.
+func (m *masterCatalog) normalizeCounters() {
+	var maxObject, maxSpace uint64
+	for _, t := range m.Tables {
+		if t.ObjectID > maxObject {
+			maxObject = t.ObjectID
+		}
+	}
+	for _, x := range m.Types {
+		if x.ObjectID > maxObject {
+			maxObject = x.ObjectID
+		}
+	}
+	for _, x := range m.Sequences {
+		if x.ObjectID > maxObject {
+			maxObject = x.ObjectID
+		}
+	}
+	for _, x := range m.Functions {
+		if x.ObjectID > maxObject {
+			maxObject = x.ObjectID
+		}
+	}
+	for _, sp := range m.Spaces {
+		if sp.ID > maxSpace {
+			maxSpace = sp.ID
+		}
+	}
+	if maxObject > 0 && m.NextObjectID <= maxObject {
+		m.NextObjectID = maxObject + 1
+	}
+	if maxSpace > 0 && m.NextSpaceID <= maxSpace {
+		m.NextSpaceID = maxSpace + 1
+	}
+	if m.NextObjectID == 0 {
+		m.NextObjectID = 1
+	}
+	if m.NextSpaceID == 0 {
+		m.NextSpaceID = 1
+	}
+}
+
+func (d *DB) nextSpaceIDLocked() uint64 {
+	if d.master.NextSpaceID == 0 {
+		d.master.NextSpaceID = 1
+		for _, sp := range d.master.Spaces {
+			if sp.ID >= d.master.NextSpaceID {
+				d.master.NextSpaceID = sp.ID + 1
+			}
+		}
+	}
+	id := d.master.NextSpaceID
+	d.master.NextSpaceID++
+	return id
+}
+
 func (d *DB) CreateSpace(engine, name string, page int) error {
 	if engine == "" {
 		engine = "nemo"
@@ -470,7 +709,7 @@ func (d *DB) CreateSpace(engine, name string, page int) error {
 		return fmt.Errorf("space name is empty")
 	}
 	if page == 0 {
-		page = defaultSpacePage(engine)
+		page = d.spacePageDefault(engine)
 	}
 	if err := validateSpacePage(page); err != nil {
 		return err
@@ -481,7 +720,7 @@ func (d *DB) CreateSpace(engine, name string, page int) error {
 		return wrapError(ErrorAlreadyExists, ErrAlreadyExists, "space %s.%s already exists", engine, name)
 	}
 	d.master.Spaces = append(d.master.Spaces, MasterSpace{
-		Engine: engine, Name: name, File: name + spaceExt(engine), PageSize: page, State: "empty",
+		ID: d.nextSpaceIDLocked(), Engine: engine, Name: name, File: name + spaceExt(engine), PageSize: page, State: "empty",
 	})
 	return d.masterSaveLocked()
 }
@@ -541,7 +780,7 @@ func (d *DB) FormatSpace(engine, name, as string, page int) error {
 		return fmt.Errorf("unsupported space engine %q", as)
 	}
 	if page == 0 {
-		page = defaultSpacePage(as)
+		page = d.spacePageDefault(as)
 	}
 	if err := validateSpacePage(page); err != nil {
 		return err

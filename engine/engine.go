@@ -145,6 +145,7 @@ type DB struct {
 	jsonMu             sync.Mutex
 	jsonEng            *jsonEngine
 	jsonPageSizeOption int
+	nemoPageSizeOption int
 	fifoMu             sync.Mutex
 	fifoEng            *fifoEngine
 	fifoPageSizeOption int
@@ -276,7 +277,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	}
 	d := &DB{
 		dir:                dir,
-		nemo:               &nemoSpace{id: defaultNemoSpaceID, name: "main", file: "main.nm", pageSize: pf.pageSize, pf: pf},
+		nemo:               &nemoSpace{name: "main", file: "main.nm", pageSize: pf.pageSize, pf: pf},
 		nemoSpaces:         make(map[string]*nemoSpace),
 		tables:             make(map[string]*Table),
 		sequences:          make(map[string]*Sequence),
@@ -296,6 +297,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		versionLogRoot:     pf.header.VersionLogRoot,
 		contentVersion:     pf.header.ContentVersion,
 		jsonPageSizeOption: opts.JSONPageSize,
+		nemoPageSizeOption: opts.NemoPageSize,
 		fifoPageSizeOption: opts.FifoPageSize,
 		errLog:             newErrorLogger(dir),
 		rowWindow:          opts.RowWindowCapacity,
@@ -313,6 +315,9 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		return fail(merr)
 	}
 	d.master = mcat
+	if id, ok := mcat.spaceID("nemo", "main"); ok {
+		d.nemo.id = id
+	}
 	for _, fn := range opts.HostFunctions {
 		if err := d.registerHostFunction(fn); err != nil {
 			return fail(err)
@@ -504,7 +509,7 @@ func isRowVisible(flags []uint8, i int) bool {
 // logPageWrite writes a physical before/after page image to WAL before data.nm
 // is modified. d.mu is held by the caller while pages are persisted.
 func (d *DB) logPageWrite(id uint64, before, after Page) (uint64, error) {
-	payload := makePageImagePayload(defaultNemoSpaceID, id, before, after)
+	payload := makePageImagePayload(d.nemo.id, id, before, after)
 	return d.wal.append(walTypePageWrite, d.walTxn, payload)
 }
 

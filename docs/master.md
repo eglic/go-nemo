@@ -1,7 +1,8 @@
-# master.ms 格式（MST1 v1）
+# master.ms 格式（MST1 v2）
 
-状态：已实现二进制 MST1 注册表与 M*.wal；表定义/版本已登记。旧 JSON
-`master.ms` 不兼容，按约定删除重建。
+状态：已实现二进制 MST1 注册表与 M*.wal；spaces（含 id）、schemas、tables、types、
+sequences、functions 与两个 id 计数器都在快照里。v1 与旧 JSON `master.ms` 均不兼容，
+打开时报 `master.ms: unsupported version`，按约定删除重建。
 
 ## 1. 文件布局
 
@@ -16,7 +17,7 @@ master.ms
 | 偏移 | 大小 | 字段 |
 | :-- | :-- | :-- |
 | 0 | 4 | magic `MST1` |
-| 4 | 2 | version = 1 |
+| 4 | 2 | version = 2 |
 | 6 | 2 | flags（0） |
 | 8 | 8 | created_at（UnixNano） |
 | 16 | 4 | payloadLen |
@@ -32,7 +33,7 @@ globals:
   key str, value str
 spaces:
   count u32
-  engine str, name str, file str, page_size u32,
+  id u64, engine str, name str, file str, page_size u32,
   builtin u8, state str
 schemas:
   count u32
@@ -44,6 +45,7 @@ log_archives:
   count u32
   source str, archive str, space str, file str, cutoff i64
 next_object_id u64
+next_space_id u64
 tables:
   count u32
   object_id u64, schema str, name str, engine str, space str,
@@ -51,13 +53,25 @@ tables:
   columns:
     count u32
     name str, type u16, length u32, nullable u8
+types:
+  count u32
+  object_id u64, name str, definition str, version u64
+sequences:
+  count u32
+  object_id u64, name str, start_with i64, increment i64,
+  min i64, max i64, cycle u8, version u64
+functions:
+  count u32
+  object_id u64, name str, signature str, definition str, version u64
 ```
 
 `str` 是 `u32 len + bytes`。所有 count/长度上限由解码器校验。
 
-多 space（Phase 3 待实现）：space 记录需要增加 `id u64`（所有 space 都分配，按创建顺序递增、
-删除后不复用），WAL 页图与路由通过它对齐；表记录不写 `local_id`，本地 catalog 以 `object_id`
-为键（见 space-architecture §3）。payload 变更按 0.x 约定整库重建，不升 version。
+space 的 `id`：所有 space 都分配（含内置与自定义、不分引擎），按创建顺序递增、删除后不复用；
+默认顺序 NEMO main=1、JSON main=2、FIFO main=3、LOG main=4，自定义从 5 起。
+`next_space_id` / `next_object_id` 持久化，加载时 `normalizeCounters` 保证分配器大于任何
+已登记 id。表记录不写 `local_id`，本地 catalog 以 `object_id` 为键（见 space-architecture §3）。
+payload 变更按 0.x 约定整库重建，**升 master version**（v1 → v2）。
 
 ## 2. 写入与 M*.wal
 
