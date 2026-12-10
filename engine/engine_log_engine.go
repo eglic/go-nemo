@@ -30,6 +30,7 @@ const (
 	logOpTruncate = uint8(3)
 	logOpDrop     = uint8(4)
 	logOpRotate   = uint8(5)
+	logOpPrune    = uint8(6)
 )
 
 type logRow struct {
@@ -124,11 +125,14 @@ func decodeLogFrame(b []byte) (op uint8, payload []byte, total int, err error) {
 	return op, b[logFrameLen:total], total, nil
 }
 
-func openLogEngine(dir string) (*logEngine, error)         { return openLogEngineMode(dir, false) }
-func openLogEngineReadOnly(dir string) (*logEngine, error) { return openLogEngineMode(dir, true) }
+func openLogEngine(dir string) (*logEngine, error) {
+	return openLogEngineAt(logEnginePath(dir), false)
+}
+func openLogEngineReadOnly(dir string) (*logEngine, error) {
+	return openLogEngineAt(logEnginePath(dir), true)
+}
 
-func openLogEngineMode(dir string, readOnly bool) (*logEngine, error) {
-	path := logEnginePath(dir)
+func openLogEngineAt(path string, readOnly bool) (*logEngine, error) {
 	st, err := os.Stat(path)
 	fresh := false
 	if err != nil {
@@ -428,6 +432,23 @@ func (e *logEngine) applyFrameLocked(op uint8, p []byte) error {
 			return r.err
 		}
 		delete(e.tables, name)
+	case logOpPrune:
+		r := &logReader{b: p}
+		name := r.str()
+		cutoff := r.i64()
+		if r.err != nil {
+			return r.err
+		}
+		if t := e.tables[name]; t != nil {
+			var kept []logRow
+			for _, row := range t.Rows {
+				if row.Timestamp >= cutoff {
+					kept = append(kept, row)
+				}
+			}
+			t.Rows = kept
+			e.rebuildSegments(t)
+		}
 	case logOpRotate:
 		_, archive, cutoff, rows, err := decodeLogRotate(p, e.tables)
 		if err != nil {
@@ -906,4 +927,33 @@ func (e *logEngine) DropTableChain(name string) (bool, error) {
 	}
 	delete(e.tables, name)
 	return true, nil
+}
+
+// RemoveBefore drops rows older than cutoff without creating an archive. It is
+// used by cross-space rotation after the archive copy is durable.
+func (e *logEngine) RemoveBefore(name string, cutoff int64) (int64, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t := e.tables[name]
+	if t == nil {
+		return 0, fmt.Errorf("LOG table %q does not exist", name)
+	}
+	w := &logWriter{}
+	w.str(name)
+	w.i64(cutoff)
+	if err := e.appendFrameLocked(logOpPrune, w.b); err != nil {
+		return 0, err
+	}
+	var kept []logRow
+	var moved int64
+	for _, row := range t.Rows {
+		if row.Timestamp < cutoff {
+			moved++
+			continue
+		}
+		kept = append(kept, row)
+	}
+	t.Rows = kept
+	e.rebuildSegments(t)
+	return moved, nil
 }

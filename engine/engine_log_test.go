@@ -189,11 +189,71 @@ func TestLogRotateAndChain(t *testing.T) {
 	if _, err := db.Exec(ctx, "TRUNCATE LOG TABLE audit", nil); err != nil {
 		t.Fatal(err)
 	}
-	rs, _ = db.Query(ctx, "SELECT count(*) FROM audit", nil)
+	rs, qerr := db.Query(ctx, "SELECT count(*) FROM audit", nil)
+	if qerr != nil {
+		t.Fatal(qerr)
+	}
 	if rs.Rows[0][0].I != 0 {
 		t.Fatalf("truncate chain = %+v", rs.Rows)
 	}
 	if _, err := db.Query(ctx, "SELECT * FROM "+archive, nil); err == nil {
 		t.Fatal("archive survived truncate")
+	}
+}
+
+func TestLogRotateCrossSpace(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG SPACE archive PAGE 8192", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE xs (id BIGINT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO xs (id) VALUES (?)", []any{int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	day := time.Now().AddDate(0, 0, 1)
+	if _, err := db.Exec(ctx, "ROTATE LOG TABLE xs BEFORE '"+day.Format("2006-01-02")+"' IN LOG SPACE archive", nil); err != nil {
+		t.Fatal(err)
+	}
+	archives := db.LogArchives("xs")
+	if len(archives) != 1 || archives[0].Space != "archive" || archives[0].File != "archive.lg" {
+		t.Fatalf("archives = %+v", archives)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "archive.lg")); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT count(*) FROM xs", nil)
+	if err != nil || rs.Rows[0][0].I != 4 {
+		t.Fatalf("chain = %+v (err %v)", rs.Rows, err)
+	}
+	rs, err = db.Query(ctx, "SELECT count(*) FROM "+archives[0].Archive, nil)
+	if err != nil || rs.Rows[0][0].I != 4 {
+		t.Fatalf("archive = %+v (err %v)", rs.Rows, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(ctx, "TRUNCATE LOG TABLE xs", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(db.LogArchives("xs")) != 0 {
+		t.Fatalf("archives survived truncate")
+	}
+	if _, err := db.Query(ctx, "SELECT * FROM "+archives[0].Archive, nil); err == nil {
+		t.Fatal("archive table survived truncate")
 	}
 }

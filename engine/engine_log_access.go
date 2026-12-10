@@ -2,48 +2,73 @@
 
 package engine
 
-// DB-level access to the standalone LOG engine (main.lg).
+// DB-level access to standalone LOG engines (one .lg file per space).
 
 import (
 	"os"
 	"path/filepath"
 )
 
-func (d *DB) LogEngine() (*logEngine, error) {
+func (d *DB) logEngineAt(path string) (*logEngine, error) {
 	d.logMu.Lock()
 	defer d.logMu.Unlock()
-	if d.logEng != nil {
-		return d.logEng, nil
+	if eng := d.logEngs[path]; eng != nil {
+		return eng, nil
 	}
 	var eng *logEngine
 	var err error
 	if d.readOnly {
-		eng, err = openLogEngineReadOnly(d.dir)
+		eng, err = openLogEngineAt(path, true)
 	} else {
-		eng, err = openLogEngine(d.dir)
+		eng, err = openLogEngineAt(path, false)
 	}
 	if err != nil {
 		return nil, err
 	}
+	d.logEngs[path] = eng
+	return eng, nil
+}
+
+func (d *DB) LogEngine() (*logEngine, error) {
+	eng, err := d.logEngineAt(logEnginePath(d.dir))
+	if err != nil {
+		return nil, err
+	}
+	d.logMu.Lock()
 	d.logEng = eng
+	d.logMu.Unlock()
 	return eng, nil
 }
 
 func (d *DB) logEngineIfExists() *logEngine {
-	d.logMu.Lock()
-	eng := d.logEng
-	d.logMu.Unlock()
-	if eng != nil {
-		return eng
-	}
-	if _, err := os.Stat(filepath.Join(d.dir, "main.lg")); err != nil {
+	path := logEnginePath(d.dir)
+	if _, err := os.Stat(path); err != nil {
 		return nil
 	}
-	eng, err := d.LogEngine()
+	eng, err := d.logEngineAt(path)
 	if err != nil {
 		return nil
 	}
 	return eng
+}
+
+// logArchiveByName resolves an archive table through master.ms.
+func (d *DB) logArchiveByName(name string) (MasterLogArchive, bool) {
+	for _, a := range d.LogArchives("") {
+		if a.Archive == name {
+			return a, true
+		}
+	}
+	return MasterLogArchive{}, false
+}
+
+func (d *DB) logFileForSpace(space string) (string, error) {
+	for _, sp := range d.MasterSpaces() {
+		if sp.Engine == "log" && sp.Name == space {
+			return filepath.Join(d.dir, sp.File), nil
+		}
+	}
+	return "", wrapError(ErrorNotFound, ErrNotFound, "log space %q does not exist", space)
 }
 
 // LogTableInfo is the management view of one LOG table.

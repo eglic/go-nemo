@@ -7,6 +7,8 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -24,11 +26,23 @@ func (d *DB) logTableForRead(name string) (*logEngine, *logTable, bool) {
 			return eng, &logTable{Name: full, Columns: cols}, true
 		}
 	}
+	if a, ok := d.logArchiveByName(name); ok {
+		path := filepath.Join(d.dir, a.File)
+		ae, err := d.logEngineAt(path)
+		if err == nil {
+			if cols, ok := ae.Table(a.Archive); ok {
+				return ae, &logTable{Name: a.Archive, Columns: cols}, true
+			}
+		}
+	}
 	return nil, nil, false
 }
 
 func (d *DB) logVirtualTable(eng *logEngine, name string, cols []Column) (*Table, error) {
-	rows, ok := eng.ChainRows(name)
+	rows, ok, err := d.logRowsForTable(eng, name)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", name)
 	}
@@ -83,6 +97,9 @@ func (d *DB) dropLogTableSQL(s *xddl) (Result, error) {
 		}
 		return Result{}, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", s.Name)
 	}
+	if err := d.dropMasterArchives(s.Name); err != nil {
+		return Result{}, err
+	}
 	ok, err := eng.DropTableChain(s.Name)
 	if err != nil {
 		return Result{}, err
@@ -90,6 +107,7 @@ func (d *DB) dropLogTableSQL(s *xddl) (Result, error) {
 	if !ok && !s.IfExists {
 		return Result{}, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", s.Name)
 	}
+	_ = d.RemoveLogArchives(s.Name)
 	return Result{}, nil
 }
 
@@ -98,8 +116,14 @@ func (d *DB) truncateLogTableSQL(s *xddl) (Result, error) {
 	if eng == nil {
 		return Result{}, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", s.Name)
 	}
+	if err := d.dropMasterArchives(s.Name); err != nil {
+		return Result{}, err
+	}
 	n, err := eng.TruncateChain(s.Name)
 	if err != nil {
+		return Result{}, err
+	}
+	if err := d.RemoveLogArchives(s.Name); err != nil {
 		return Result{}, err
 	}
 	return Result{RowsAffected: n}, nil
@@ -167,4 +191,51 @@ func (d *DB) logInsertSQL(eng *logEngine, table string, s *xinsert, args []any) 
 		affected++
 	}
 	return Result{RowsAffected: affected}, nil
+}
+
+// logRowsForTable returns a source table's archive chain (old -> new) or one
+// archive table's own rows.
+func (d *DB) logRowsForTable(eng *logEngine, name string) ([]logRow, bool, error) {
+	archives := d.LogArchives(name)
+	if len(archives) == 0 {
+		rows, ok := eng.Rows(name)
+		return rows, ok, nil
+	}
+	sort.Slice(archives, func(i, j int) bool {
+		if archives[i].Cutoff != archives[j].Cutoff {
+			return archives[i].Cutoff < archives[j].Cutoff
+		}
+		return archives[i].Archive < archives[j].Archive
+	})
+	var out []logRow
+	for _, a := range archives {
+		ae, err := d.logEngineAt(filepath.Join(d.dir, a.File))
+		if err != nil {
+			return nil, false, err
+		}
+		rows, ok := ae.Rows(a.Archive)
+		if !ok {
+			return nil, false, wrapError(ErrorNotFound, ErrNotFound, "LOG archive %q is missing", a.Archive)
+		}
+		out = append(out, rows...)
+	}
+	rows, ok := eng.Rows(name)
+	if !ok {
+		return nil, false, nil
+	}
+	out = append(out, rows...)
+	return out, true, nil
+}
+
+func (d *DB) dropMasterArchives(source string) error {
+	for _, a := range d.LogArchives(source) {
+		ae, err := d.logEngineAt(filepath.Join(d.dir, a.File))
+		if err != nil {
+			return err
+		}
+		if _, err := ae.DropTable(a.Archive); err != nil {
+			return err
+		}
+	}
+	return nil
 }
