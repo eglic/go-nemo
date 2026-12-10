@@ -168,7 +168,7 @@ func openFIFOEngineReadOnly(dir string) (*fifoEngine, error) {
 }
 
 func (f *fifoEngine) logPageWrite(id uint64, before, after Page) (uint64, error) {
-	payload := makePageImagePayload(id, before, after)
+	payload := makePageImagePayload(defaultNemoSpaceID, id, before, after)
 	return f.wal.appendBatched(walTypePageWrite, f.walTxn, payload)
 }
 

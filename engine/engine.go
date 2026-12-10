@@ -501,7 +501,7 @@ func isRowVisible(flags []uint8, i int) bool {
 // logPageWrite writes a physical before/after page image to WAL before data.nm
 // is modified. d.mu is held by the caller while pages are persisted.
 func (d *DB) logPageWrite(id uint64, before, after Page) (uint64, error) {
-	payload := makePageImagePayload(id, before, after)
+	payload := makePageImagePayload(defaultNemoSpaceID, id, before, after)
 	return d.wal.append(walTypePageWrite, d.walTxn, payload)
 }
 

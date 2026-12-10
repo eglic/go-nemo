@@ -637,6 +637,7 @@ func parseCheckpointState(b []byte) (checkpointState, error) {
 }
 
 type pageImage struct {
+	SpaceID  uint64
 	PageID   uint64
 	PageSize uint32
 	Before   []byte
@@ -645,21 +646,23 @@ type pageImage struct {
 
 func parsePageImage(r walRecord) (pageImage, error) {
 	var img pageImage
-	if len(r.Payload) < 12 {
+	if len(r.Payload) < 20 {
 		return img, fmt.Errorf("page-write payload too short")
 	}
-	img.PageID = binary.LittleEndian.Uint64(r.Payload[0:8])
-	img.PageSize = binary.LittleEndian.Uint32(r.Payload[8:12])
-	if img.PageSize == 0 || len(r.Payload) != 12+int(img.PageSize)*2 {
+	img.SpaceID = binary.LittleEndian.Uint64(r.Payload[0:8])
+	img.PageID = binary.LittleEndian.Uint64(r.Payload[8:16])
+	img.PageSize = binary.LittleEndian.Uint32(r.Payload[16:20])
+	if img.PageSize == 0 || len(r.Payload) != 20+int(img.PageSize)*2 {
 		return img, fmt.Errorf("page-write payload size mismatch")
 	}
-	img.Before = r.Payload[12 : 12+int(img.PageSize)]
-	img.After = r.Payload[12+int(img.PageSize):]
+	img.Before = r.Payload[20 : 20+int(img.PageSize)]
+	img.After = r.Payload[20+int(img.PageSize):]
 	return img, nil
 }
 
-func makePageImagePayload(id uint64, before, after []byte) []byte {
-	b := make([]byte, 0, 12+len(before)+len(after))
+func makePageImagePayload(spaceID, id uint64, before, after []byte) []byte {
+	b := make([]byte, 0, 20+len(before)+len(after))
+	b = binary.LittleEndian.AppendUint64(b, spaceID)
 	b = binary.LittleEndian.AppendUint64(b, id)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(before)))
 	b = append(b, before...)
@@ -910,7 +913,7 @@ func undoPage(w *walManager, pf *PagedFile, r walRecord) error {
 	if err != nil {
 		return err
 	}
-	payload := makePageImagePayload(img.PageID, img.Before, img.Before)
+	payload := makePageImagePayload(img.SpaceID, img.PageID, img.Before, img.Before)
 	lsn, err := w.appendWithUndo(walTypeCLR, r.TxnID, r.PrevLSN, payload)
 	if err != nil {
 		return err

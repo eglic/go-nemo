@@ -124,10 +124,10 @@ func countDataPageWrites(records []walRecord) int {
 }
 
 func binaryPageID(r walRecord) uint64 {
-	if len(r.Payload) < 8 {
+	if len(r.Payload) < 16 {
 		return 0
 	}
-	return binary.LittleEndian.Uint64(r.Payload[0:8])
+	return binary.LittleEndian.Uint64(r.Payload[8:16])
 }
 
 // TestDirtyWriteRecovery verifies that a database using dirty-page skipping

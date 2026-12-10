@@ -208,7 +208,7 @@ func (j *jsonEngine) Close() error {
 
 // logPageWrite is the WAL hook for json.nm page images.
 func (j *jsonEngine) logPageWrite(id uint64, before, after Page) (uint64, error) {
-	payload := makePageImagePayload(id, before, after)
+	payload := makePageImagePayload(defaultNemoSpaceID, id, before, after)
 	return j.wal.appendBatched(walTypePageWrite, j.walTxn, payload)
 }
 

@@ -223,6 +223,7 @@ func TestP0TruncatedWALTailTolerated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = db.Close() }()
 	p0Exec(t, db, "CREATE TABLE t (id INTEGER)")
 	p0Exec(t, db, "INSERT INTO t VALUES (1)")
 	if err := db.Close(); err != nil {
@@ -269,8 +270,8 @@ func TestP0HeaderPageIsWALLogged(t *testing.T) {
 		if err != nil {
 			break
 		}
-		if r.Type == walTypePageWrite && len(r.Payload) >= 12 {
-			if getU64(r.Payload, 0) == 0 {
+		if r.Type == walTypePageWrite && len(r.Payload) >= 20 {
+			if getU64(r.Payload, 8) == 0 {
 				found = true
 			}
 		}
