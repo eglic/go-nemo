@@ -72,7 +72,12 @@ func openJSONEngine(dir string) (*jsonEngine, error) {
 }
 
 func openJSONEngineWithPageSize(dir string, pageSize int) (*jsonEngine, error) {
-	path := jsonEnginePath(dir)
+	return openJSONEngineAt(dir, jsonEnginePath(dir), filepath.Join(dir, "wal"), pageSize)
+}
+
+// openJSONEngineAt opens one JSON space file with its own WAL directory. A
+// custom space gets wal/<json-id> so recovery never mixes space records.
+func openJSONEngineAt(dir, path, walDir string, pageSize int) (*jsonEngine, error) {
 	fresh := false
 	if st, err := os.Stat(path); err != nil {
 		if !os.IsNotExist(err) {
@@ -92,7 +97,6 @@ func openJSONEngineWithPageSize(dir string, pageSize int) (*jsonEngine, error) {
 	if err != nil {
 		return nil, err
 	}
-	walDir := filepath.Join(dir, "wal")
 	if !fresh {
 		if err := recoverJSONEngine(pf, walDir); err != nil {
 			_ = pf.close()
@@ -131,11 +135,14 @@ func openJSONEngineWithPageSize(dir string, pageSize int) (*jsonEngine, error) {
 // openJSONEngineReadOnly opens json.nm without writing. Recovery needs page
 // writes, so a database with non-empty J WAL must be opened writable once.
 func openJSONEngineReadOnly(dir string) (*jsonEngine, error) {
-	path := jsonEnginePath(dir)
+	return openJSONEngineReadOnlyAt(dir, jsonEnginePath(dir), filepath.Join(dir, "wal"))
+}
+
+// openJSONEngineReadOnlyAt is the read-only variant for one space file.
+func openJSONEngineReadOnlyAt(dir, path, walDir string) (*jsonEngine, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	walDir := filepath.Join(dir, "wal")
 	if err := ensureJSONWALClean(walDir); err != nil {
 		return nil, err
 	}

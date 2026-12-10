@@ -31,6 +31,7 @@ type ColumnInfo struct {
 // TableInfo is a catalog snapshot of one table.
 type TableInfo struct {
 	Name         string
+	Space        string
 	Columns      []ColumnInfo
 	External     bool
 	Comment      string
@@ -83,6 +84,7 @@ type JSONIndexInfo struct {
 // JSONCollectionInfo is a snapshot of one JSON collection.
 type JSONCollectionInfo struct {
 	Name      string
+	Space     string
 	Prototype string
 	Def       JSONTableDef
 	Indexes   []JSONIndexInfo
@@ -133,7 +135,7 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	for _, name := range names {
 		t := d.tables[name]
 		t.mu.RLock()
-		info := TableInfo{Name: name, External: t.External, Comment: t.Comment,
+		info := TableInfo{Name: name, Space: d.masterSpaceName("nemo", t.SpaceID), External: t.External, Comment: t.Comment,
 			PrimaryKey: append([]string(nil), t.PrimaryKey...), UniqueGroups: append([][]string(nil), t.UniqueGroups...),
 			Columns: make([]ColumnInfo, 0, len(t.Cols))}
 		for _, col := range t.Cols {

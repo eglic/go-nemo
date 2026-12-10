@@ -1508,6 +1508,34 @@ func (p *xparser) parseMsgID() (uint64, error) {
 	return v, nil
 }
 
+// parseInSpaceClause parses "IN [ENGINE] SPACE name" for CREATE TABLE forms.
+func (p *xparser) parseInSpaceClause(s *xddl, defaultEngine string) error {
+	if !p.acceptKw("IN") {
+		return nil
+	}
+	engine := defaultEngine
+	switch {
+	case p.acceptKw("NEMO"):
+		engine = "nemo"
+	case p.acceptKw("JSON"):
+		engine = "json"
+	case p.acceptKw("FIFO"):
+		engine = "fifo"
+	case p.acceptKw("LOG"):
+		engine = "log"
+	}
+	if err := p.expectKw("SPACE"); err != nil {
+		return err
+	}
+	name, err := p.ident()
+	if err != nil {
+		return err
+	}
+	s.SpaceEngine = engine
+	s.Space = strings.ToLower(name)
+	return nil
+}
+
 func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("OR") {
 		p.acceptKw("REPLACE")
@@ -1580,6 +1608,9 @@ func (p *xparser) parseCreate() (xstmt, error) {
 			break
 		}
 		if err := p.expectSym(")"); err != nil {
+			return nil, err
+		}
+		if err := p.parseInSpaceClause(s, "fifo"); err != nil {
 			return nil, err
 		}
 		for {
@@ -1667,6 +1698,9 @@ func (p *xparser) parseCreate() (xstmt, error) {
 				return nil, err
 			}
 			s.AllowExtra = true
+		}
+		if err := p.parseInSpaceClause(s, "json"); err != nil {
+			return nil, err
 		}
 		for _, f := range s.JSONFields {
 			if f.Key {
@@ -2583,6 +2617,9 @@ func (p *xparser) parseAlter() (xstmt, error) {
 			break
 		}
 		if err := p.expectSym(")"); err != nil {
+			return nil, err
+		}
+		if err := p.parseInSpaceClause(s, "fifo"); err != nil {
 			return nil, err
 		}
 		for {

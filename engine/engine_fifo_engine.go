@@ -93,7 +93,11 @@ type fifoEngine struct {
 func fifoEnginePath(dir string) string { return filepath.Join(dir, "main.mq") }
 
 func openFIFOEngine(dir string, pageSize int) (*fifoEngine, error) {
-	path := fifoEnginePath(dir)
+	return openFIFOEngineAt(dir, fifoEnginePath(dir), filepath.Join(dir, "wal"), pageSize)
+}
+
+// openFIFOEngineAt opens one FIFO space file with its own WAL directory.
+func openFIFOEngineAt(dir, path, walDir string, pageSize int) (*fifoEngine, error) {
 	fresh := false
 	if st, err := os.Stat(path); err != nil {
 		if !os.IsNotExist(err) {
@@ -116,7 +120,6 @@ func openFIFOEngine(dir string, pageSize int) (*fifoEngine, error) {
 	if err != nil {
 		return nil, err
 	}
-	walDir := filepath.Join(dir, "wal")
 	if !fresh {
 		if err := recoverPagedEngine(pf, walDir, walPrefixFIFO); err != nil {
 			_ = pf.close()
@@ -145,11 +148,14 @@ func openFIFOEngine(dir string, pageSize int) (*fifoEngine, error) {
 // openFIFOEngineReadOnly opens fifo.nm without write access. A non-empty F WAL
 // must be recovered by a writable open first.
 func openFIFOEngineReadOnly(dir string) (*fifoEngine, error) {
-	path := fifoEnginePath(dir)
+	return openFIFOEngineReadOnlyAt(dir, fifoEnginePath(dir), filepath.Join(dir, "wal"))
+}
+
+// openFIFOEngineReadOnlyAt is the read-only variant for one space file.
+func openFIFOEngineReadOnlyAt(dir, path, walDir string) (*fifoEngine, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	walDir := filepath.Join(dir, "wal")
 	if err := ensurePagedWALClean(walDir, walPrefixFIFO, "FIFO"); err != nil {
 		return nil, err
 	}

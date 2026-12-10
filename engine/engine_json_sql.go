@@ -202,7 +202,7 @@ func (d *DB) jsonEngineOpen() (*jsonEngine, error) {
 
 // jsonCollectionForRead resolves a collection and surfaces engine open errors.
 func (d *DB) jsonCollectionForRead(name string) (*jsonEngine, *jsonCollection, bool, error) {
-	eng, err := d.jsonEngineOpen()
+	eng, err := d.jsonEngineForTable(name)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -219,8 +219,8 @@ func (d *DB) jsonCollectionForRead(name string) (*jsonEngine, *jsonCollection, b
 
 // jsonCollection returns the engine and collection for name (main schema).
 func (d *DB) jsonCollection(name string) (*jsonEngine, *jsonCollection, bool) {
-	eng := d.jsonEngineIfExists()
-	if eng == nil {
+	eng, err := d.jsonEngineForTable(name)
+	if err != nil || eng == nil {
 		return nil, nil, false
 	}
 	bare := strings.TrimPrefix(name, "main.")

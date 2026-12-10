@@ -43,7 +43,24 @@ func (d *DB) createFIFOSQL(s *xddl) (Result, error) {
 	if strings.Contains(s.Name, ".") {
 		return Result{}, fmt.Errorf("FIFO tables live in the main schema only")
 	}
-	f, err := d.FIFOEngine()
+	fifoSpaceName := ""
+	if s.Space != "" {
+		if s.SpaceEngine != "" && s.SpaceEngine != "fifo" {
+			return Result{}, fmt.Errorf("CREATE FIFO TABLE ... IN %s SPACE is not valid", strings.ToUpper(s.SpaceEngine))
+		}
+		fifoSpaceName = s.Space
+		if _, ok := d.Spaces().Get("fifo", fifoSpaceName); !ok {
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "space fifo.%s does not exist", fifoSpaceName)
+		}
+	}
+	var f *fifoEngine
+	var err error
+	if fifoSpaceName != "" {
+		sp, _ := d.Spaces().Get("fifo", fifoSpaceName)
+		f, err = d.fifoSpaceEngine(masterSpaceFromRef(sp))
+	} else {
+		f, err = d.FIFOEngine()
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -78,6 +95,9 @@ func (d *DB) createFIFOSQL(s *xddl) (Result, error) {
 		mcols = append(mcols, Column{Name: c.Name, Type: c.Type, Length: c.Length, Nullable: c.Nullable})
 	}
 	schema, name, space := d.masterTableParts(s.Name, "fifo")
+	if fifoSpaceName != "" {
+		space = fifoSpaceName
+	}
 	if _, err := d.RegisterMasterTable(schema, name, "fifo", space, "", mcols); err != nil {
 		return Result{}, err
 	}
@@ -85,7 +105,10 @@ func (d *DB) createFIFOSQL(s *xddl) (Result, error) {
 }
 
 func (d *DB) dropFIFOSQL(s *xddl) (Result, error) {
-	f := d.fifoEngineIfExists()
+	f, err := d.fifoEngineForTableIfExists(s.Name)
+	if err != nil {
+		return Result{}, err
+	}
 	if f == nil {
 		if s.IfExists {
 			return Result{}, nil
@@ -248,13 +271,12 @@ func (d *DB) fifoVirtualTable(f *fifoEngine, q *fifoQueue) (*Table, error) {
 }
 
 func (d *DB) fifoStatementX(ctx context.Context, s *xfifo, args []any) (ResultSet, Result, error) {
-	f := d.fifoEngineIfExists()
-	if f == nil {
-		return ResultSet{}, Result{}, wrapError(ErrorNotFound, ErrNotFound, "FIFO queue %q does not exist", s.Name)
-	}
-	q, err := f.queue(s.Name)
+	f, q, ok, err := d.fifoQueueForRead(s.Name)
 	if err != nil {
 		return ResultSet{}, Result{}, err
+	}
+	if f == nil || !ok {
+		return ResultSet{}, Result{}, wrapError(ErrorNotFound, ErrNotFound, "FIFO queue %q does not exist", s.Name)
 	}
 	cols := fifoColumnNames(q.Columns)
 	switch s.Kind {

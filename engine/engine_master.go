@@ -631,6 +631,44 @@ func (d *DB) spacePageDefault(engine string) int {
 	return defaultSpacePage(engine)
 }
 
+// masterSpaceName returns the registered space name for an id, or "main".
+func (d *DB) masterSpaceName(engine string, id uint64) string {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master != nil {
+		for _, sp := range d.master.Spaces {
+			if sp.Engine == engine && sp.ID == id {
+				return sp.Name
+			}
+		}
+	}
+	return "main"
+}
+
+// masterSpaceForTable resolves the space record that owns a registered table.
+func (d *DB) masterSpaceForTable(engine, name string) (MasterSpace, bool) {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return MasterSpace{}, false
+	}
+	bare := strings.TrimPrefix(name, "main.")
+	for _, mt := range d.master.Tables {
+		if mt.Engine != engine {
+			continue
+		}
+		if mt.Name != bare && masterTableInternalName(mt) != name {
+			continue
+		}
+		for _, sp := range d.master.Spaces {
+			if sp.Engine == mt.Engine && sp.Name == mt.Space {
+				return sp, true
+			}
+		}
+	}
+	return MasterSpace{}, false
+}
+
 // masterSpaceID returns a registered space id, or 0 when absent.
 func (d *DB) masterSpaceID(engine, name string) uint64 {
 	d.masterMu.Lock()
@@ -1050,6 +1088,21 @@ func (d *DB) SpaceFileSize(engine, name string) int64 {
 		}
 	}
 	return 0
+}
+
+// engineSpaceBytes sums the registered space files of one engine.
+func (d *DB) engineSpaceBytes(engine string) int64 {
+	var total int64
+	for _, sp := range d.MasterSpaces() {
+		if sp.Engine != engine {
+			continue
+		}
+		st, err := os.Stat(filepath.Join(d.dir, sp.File))
+		if err == nil {
+			total += st.Size()
+		}
+	}
+	return total
 }
 
 // SpaceFileSizeTotal sums every registered space file.

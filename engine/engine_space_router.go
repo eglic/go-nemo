@@ -53,6 +53,12 @@ func (m *SpaceManager) Get(engine, name string) (SpaceRef, bool) {
 	return SpaceRef{}, false
 }
 
+// masterSpaceFromRef converts a SpaceRef into the master record shape the
+// per-space engine openers take.
+func masterSpaceFromRef(sp SpaceRef) MasterSpace {
+	return MasterSpace{ID: sp.ID, Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, Builtin: sp.Builtin, State: sp.State}
+}
+
 // pagesOf returns the PagedFile that owns a table's pages. Tables loaded from
 // a NEMO space carry their own file; synthetic tables fall back to the
 // default space so callers without a space context keep working.
@@ -123,6 +129,24 @@ func (d *DB) EnsureSpaceFile(engine, name string) error {
 				}
 				return pf.close()
 			}
+		}
+		pf, err := createPagedFileSized(path, sp.PageSize)
+		if err != nil {
+			return err
+		}
+		return pf.close()
+	}
+	if engine == "json" || engine == "fifo" {
+		if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+			pf, err := openPagedFile(path)
+			if err != nil {
+				return err
+			}
+			if pf.pageSize != sp.PageSize {
+				_ = pf.close()
+				return fmt.Errorf("space %s page size %d does not match master %d", path, pf.pageSize, sp.PageSize)
+			}
+			return pf.close()
 		}
 		pf, err := createPagedFileSized(path, sp.PageSize)
 		if err != nil {
@@ -212,6 +236,33 @@ func (d *DB) nemoSpaceList() []*nemoSpace {
 		out = append(out, d.nemoSpaces[name])
 	}
 	return out
+}
+
+// closeSpaceEnginesForDrop closes cached JSON/FIFO engine instances so the
+// space file can be removed (Windows cannot unlink an open file).
+func (d *DB) closeSpaceEnginesForDrop(engine, name string) {
+	sp, ok := d.Spaces().Get(engine, name)
+	if !ok {
+		return
+	}
+	switch engine {
+	case "json":
+		d.jsonMu.Lock()
+		eng := d.jsonSpaceEngs[sp.ID]
+		delete(d.jsonSpaceEngs, sp.ID)
+		d.jsonMu.Unlock()
+		if eng != nil {
+			_ = eng.Close()
+		}
+	case "fifo":
+		d.fifoMu.Lock()
+		eng := d.fifoSpaceEngs[sp.ID]
+		delete(d.fifoSpaceEngs, sp.ID)
+		d.fifoMu.Unlock()
+		if eng != nil {
+			_ = eng.Close()
+		}
+	}
 }
 
 // closeNemoSpaceForDrop closes a cached custom NEMO space before its file is

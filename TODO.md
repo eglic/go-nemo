@@ -40,14 +40,15 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] space 删除前的全空检查
 
 ### Phase 4 JSON / FIFO 多 space
-- [ ] 每 space 一个 jsonEngine / fifoEngine 实例
-- [ ] JSON/FIFO 自定义 space 物理文件物化
-- [ ] 每 space 独立 catalog/WAL/checkpoint
-- [ ] 一个 space 文件承载多个 schema
-- [ ] CREATE JSON/FIFO TABLE ... IN ... SPACE
-- [ ] 查询/insert/drop 按 TableRef 路由
-- [ ] DROP SPACE 前关闭引擎实例
-- [ ] 多 space 并存测试
+- [x] 每 space 一个 jsonEngine / fifoEngine 实例
+- [x] JSON/FIFO 自定义 space 物理文件物化
+- [x] 每 space 独立 catalog/WAL/checkpoint（WAL 在 wal/<engine>-<id>）
+- [ ] 一个 space 文件承载多个 schema（FIFO 仍限 main schema）
+- [x] CREATE JSON/FIFO TABLE ... IN ... SPACE
+- [x] 查询/insert/drop 按 TableRef 路由
+- [x] DROP SPACE 前关闭引擎实例
+- [x] 多 space 并存测试
+- [ ] JSON/FIFO DDL creating→active 状态机（当前创建后直接 active）
 
 ### Phase 5 一致性与工具
 - [x] master table 与本地 catalog 的 object_id 校验（local_id 已取消）

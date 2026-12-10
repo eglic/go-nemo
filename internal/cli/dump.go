@@ -234,7 +234,11 @@ func tableDDL(t engine.TableInfo) string {
 	if t.Comment != "" {
 		comment = " COMMENT=" + quoteSQL(t.Comment)
 	}
-	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n)%s;", t.Name, strings.Join(cols, ",\n  "), comment)
+	space := ""
+	if !t.External && t.Space != "" && t.Space != "main" {
+		space = " IN NEMO SPACE " + t.Space
+	}
+	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n)%s%s;", t.Name, strings.Join(cols, ",\n  "), comment, space)
 }
 
 func sequenceDDL(s engine.SequenceInfo) string {
@@ -383,6 +387,9 @@ func jsonTableDDL(c engine.JSONCollectionInfo) string {
 	if c.Def.AllowExtra {
 		out += " ALLOW EXTRA"
 	}
+	if c.Space != "" && c.Space != "main" {
+		out += " IN JSON SPACE " + c.Space
+	}
 	return out + ";"
 }
 
@@ -494,8 +501,12 @@ func fifoTableDDL(q engine.FIFOQueueInfo) string {
 		}
 		cols = append(cols, part)
 	}
-	return fmt.Sprintf("CREATE FIFO TABLE %s (\n  %s\n) CAPACITY %d DELAY %d LEASE %d RETRY %d FAIL_ACTION %s;",
-		q.Name, strings.Join(cols, ",\n  "), q.Capacity, q.DelaySeconds, q.LeaseSeconds, q.Retry, q.FailAction)
+	space := ""
+	if q.Space != "" && q.Space != "main" {
+		space = " IN FIFO SPACE " + q.Space
+	}
+	return fmt.Sprintf("CREATE FIFO TABLE %s (\n  %s\n)%s CAPACITY %d DELAY %d LEASE %d RETRY %d FAIL_ACTION %s;",
+		q.Name, strings.Join(cols, ",\n  "), space, q.Capacity, q.DelaySeconds, q.LeaseSeconds, q.Retry, q.FailAction)
 }
 
 func writeFIFODDL(ctx context.Context, db *engine.DB, w io.Writer) error {

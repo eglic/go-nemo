@@ -5,7 +5,9 @@ package engine
 // Lazy JSON engine access from the DB handle plus catalog exposure helpers.
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // JSONEngine opens (once) and returns the JSON engine for this database. In
@@ -36,29 +38,81 @@ func (d *DB) JSONEngine() (*jsonEngine, error) {
 	return eng, nil
 }
 
+// jsonSpaceEngine opens (once) the engine for a JSON space. The builtin main
+// space keeps using JSONEngine so its single-file behavior is unchanged.
+func (d *DB) jsonSpaceEngine(sp MasterSpace) (*jsonEngine, error) {
+	if sp.Engine != "json" {
+		return nil, fmt.Errorf("space %s.%s is not a JSON space", sp.Engine, sp.Name)
+	}
+	if mainID := d.masterSpaceID("json", "main"); mainID != 0 && sp.ID == mainID {
+		return d.JSONEngine()
+	}
+	d.jsonMu.Lock()
+	defer d.jsonMu.Unlock()
+	if eng := d.jsonSpaceEngs[sp.ID]; eng != nil {
+		return eng, nil
+	}
+	path := filepath.Join(d.dir, sp.File)
+	walDir := filepath.Join(d.dir, "wal", fmt.Sprintf("json-%d", sp.ID))
+	var eng *jsonEngine
+	var err error
+	if d.readOnly {
+		eng, err = openJSONEngineReadOnlyAt(d.dir, path, walDir)
+	} else {
+		eng, err = openJSONEngineAt(d.dir, path, walDir, sp.PageSize)
+	}
+	if err != nil {
+		return nil, err
+	}
+	eng.spaceID = sp.ID
+	d.jsonSpaceEngs[sp.ID] = eng
+	return eng, nil
+}
+
+// jsonEngineForTable routes a JSON table to the engine that owns its space.
+func (d *DB) jsonEngineForTable(name string) (*jsonEngine, error) {
+	if sp, ok := d.masterSpaceForTable("json", name); ok {
+		return d.jsonSpaceEngine(sp)
+	}
+	// Not a registered JSON table: never create json.nm just to look up a name.
+	return d.jsonEngineOpen()
+}
+
+// jsonEnginesForList opens every JSON space that already has a file.
+func (d *DB) jsonEnginesForList() []*jsonEngine {
+	var out []*jsonEngine
+	if eng := d.jsonEngineIfExists(); eng != nil {
+		out = append(out, eng)
+	}
+	mainID := d.masterSpaceID("json", "main")
+	for _, sp := range d.MasterSpaces() {
+		if sp.Engine != "json" || sp.ID == mainID {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(d.dir, sp.File)); err != nil {
+			continue
+		}
+		eng, err := d.jsonSpaceEngine(sp)
+		if err != nil {
+			continue
+		}
+		out = append(out, eng)
+	}
+	return out
+}
+
 // jsonCollectionsIfAny returns the JSON collections without creating json.nm
 // on databases that never used the JSON engine. read-only opens skip it.
 func (d *DB) jsonCollectionsIfAny() []*jsonCollection {
-	d.jsonMu.Lock()
-	eng := d.jsonEng
-	d.jsonMu.Unlock()
-	if eng == nil {
-		if _, err := os.Stat(jsonEnginePath(d.dir)); err != nil {
-			return nil
+	var clones []*jsonCollection
+	for _, eng := range d.jsonEnginesForList() {
+		eng.readMu.RLock()
+		names := sortedKeys(eng.collections)
+		for _, name := range names {
+			clones = append(clones, eng.collections[name])
 		}
-		var err error
-		eng, err = d.JSONEngine()
-		if err != nil {
-			return nil
-		}
+		eng.readMu.RUnlock()
 	}
-	eng.readMu.RLock()
-	names := sortedKeys(eng.collections)
-	clones := make([]*jsonCollection, 0, len(names))
-	for _, name := range names {
-		clones = append(clones, eng.collections[name])
-	}
-	eng.readMu.RUnlock()
 	return clones
 }
 
@@ -73,36 +127,37 @@ func (d *DB) hasNemoTable(name string) bool {
 // JSONCollections returns every JSON collection with its prototype, indexes and
 // document count. Read-only opens report none (the JSON engine needs recovery).
 func (d *DB) JSONCollections() ([]JSONCollectionInfo, error) {
-	eng := d.jsonEngineIfExists()
-	if eng == nil {
-		return nil, nil
-	}
-	eng.readMu.RLock()
-	defer eng.readMu.RUnlock()
-	names := sortedKeys(eng.collections)
-	out := make([]JSONCollectionInfo, 0, len(names))
-	for _, name := range names {
-		c := eng.collections[name]
-		def, err := parseJSONPrototype(c.Prototype)
-		if err != nil {
-			return nil, err
+	var out []JSONCollectionInfo
+	for _, eng := range d.jsonEnginesForList() {
+		space := d.masterSpaceName("json", eng.spaceID)
+		eng.readMu.RLock()
+		names := sortedKeys(eng.collections)
+		for _, name := range names {
+			c := eng.collections[name]
+			def, err := parseJSONPrototype(c.Prototype)
+			if err != nil {
+				eng.readMu.RUnlock()
+				return nil, err
+			}
+			info := JSONCollectionInfo{Name: name, Space: space, Prototype: c.Prototype, Def: *def}
+			for _, idx := range c.Indexes {
+				info.Indexes = append(info.Indexes, JSONIndexInfo{Name: idx.Name, Path: idx.Path})
+			}
+			out = append(out, info)
 		}
-		info := JSONCollectionInfo{Name: name, Prototype: c.Prototype, Def: *def}
-		for _, idx := range c.Indexes {
-			info.Indexes = append(info.Indexes, JSONIndexInfo{Name: idx.Name, Path: idx.Path})
-		}
-		out = append(out, info)
+		eng.readMu.RUnlock()
 	}
 	return out, nil
 }
 
 // CompactJSON rebuilds JSON collection trees (no-op when the engine is unused).
 func (d *DB) CompactJSON() error {
-	eng := d.jsonEngineIfExists()
-	if eng == nil {
-		return nil
+	for _, eng := range d.jsonEnginesForList() {
+		if err := eng.Compact(); err != nil {
+			return err
+		}
 	}
-	return eng.Compact()
+	return nil
 }
 
 // jsonPageSize reports the JSON engine page size: live engine, existing file

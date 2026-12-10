@@ -21,6 +21,7 @@ func (d *DB) spaceX(s *xspace) (Result, error) {
 		if s.Engine == "nemo" {
 			d.closeNemoSpaceForDrop(s.Name)
 		}
+		d.closeSpaceEnginesForDrop(s.Engine, s.Name)
 		return Result{}, d.DropSpace(s.Engine, s.Name)
 	case "ALTER":
 		return Result{}, d.AlterSpacePage(s.Engine, s.Name, s.Page)

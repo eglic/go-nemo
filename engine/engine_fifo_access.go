@@ -6,6 +6,7 @@ package engine
 // they have their own pages/WAL and never participate in NEMO transactions.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,62 @@ func (d *DB) FIFOEngine() (*fifoEngine, error) {
 	f.spaceID = d.masterSpaceID("fifo", "main")
 	d.fifoEng = f
 	return f, nil
+}
+
+// fifoSpaceEngine opens (once) the engine for a FIFO space; main keeps using
+// FIFOEngine so its single-file behavior is unchanged.
+func (d *DB) fifoSpaceEngine(sp MasterSpace) (*fifoEngine, error) {
+	if sp.Engine != "fifo" {
+		return nil, fmt.Errorf("space %s.%s is not a FIFO space", sp.Engine, sp.Name)
+	}
+	if mainID := d.masterSpaceID("fifo", "main"); mainID != 0 && sp.ID == mainID {
+		return d.FIFOEngine()
+	}
+	d.fifoMu.Lock()
+	defer d.fifoMu.Unlock()
+	if eng := d.fifoSpaceEngs[sp.ID]; eng != nil {
+		return eng, nil
+	}
+	path := filepath.Join(d.dir, sp.File)
+	walDir := filepath.Join(d.dir, "wal", fmt.Sprintf("fifo-%d", sp.ID))
+	var eng *fifoEngine
+	var err error
+	if d.readOnly {
+		eng, err = openFIFOEngineReadOnlyAt(d.dir, path, walDir)
+	} else {
+		eng, err = openFIFOEngineAt(d.dir, path, walDir, sp.PageSize)
+	}
+	if err != nil {
+		return nil, err
+	}
+	eng.spaceID = sp.ID
+	d.fifoSpaceEngs[sp.ID] = eng
+	return eng, nil
+}
+
+// fifoEngineForTable routes a FIFO table to the engine that owns its space.
+func (d *DB) fifoEngineForTable(name string) (*fifoEngine, error) {
+	if sp, ok := d.masterSpaceForTable("fifo", name); ok {
+		return d.fifoSpaceEngine(sp)
+	}
+	// Not a registered FIFO table: never create main.mq just to look up a name.
+	return d.fifoEngineForTableIfExists(name)
+}
+
+// fifoEngineForTableIfExists routes a FIFO queue without creating a file for
+// spaces that were never used.
+func (d *DB) fifoEngineForTableIfExists(name string) (*fifoEngine, error) {
+	sp, ok := d.masterSpaceForTable("fifo", name)
+	if !ok {
+		return d.fifoEngineIfExists(), nil
+	}
+	if mainID := d.masterSpaceID("fifo", "main"); mainID != 0 && sp.ID == mainID {
+		return d.fifoEngineIfExists(), nil
+	}
+	if _, err := os.Stat(filepath.Join(d.dir, sp.File)); err != nil {
+		return nil, nil
+	}
+	return d.fifoSpaceEngine(sp)
 }
 
 // fifoEngineIfExists opens FIFO only when fifo.nm already exists.
@@ -74,6 +131,7 @@ func (d *DB) fifoPageSize() int {
 // FIFOQueueInfo is the catalog view of one FIFO queue.
 type FIFOQueueInfo struct {
 	Name         string
+	Space        string
 	Columns      []ColumnInfo
 	Capacity     uint32
 	DelaySeconds uint32
@@ -87,7 +145,10 @@ func (d *DB) FIFOEngineIfAny() *fifoEngine { return d.fifoEngineIfExists() }
 
 // fifoQueueForRead resolves a queue and surfaces engine open errors.
 func (d *DB) fifoQueueForRead(name string) (*fifoEngine, *fifoQueue, bool, error) {
-	f := d.fifoEngineIfExists()
+	f, err := d.fifoEngineForTableIfExists(name)
+	if err != nil {
+		return nil, nil, false, err
+	}
 	if f == nil {
 		return nil, nil, false, nil
 	}
@@ -101,42 +162,60 @@ func (d *DB) fifoQueueForRead(name string) (*fifoEngine, *fifoQueue, bool, error
 	return f, q, true, nil
 }
 
+// fifoEnginesForList opens every FIFO space that already has a file.
+func (d *DB) fifoEnginesForList() []*fifoEngine {
+	var out []*fifoEngine
+	if eng := d.fifoEngineIfExists(); eng != nil {
+		out = append(out, eng)
+	}
+	mainID := d.masterSpaceID("fifo", "main")
+	for _, sp := range d.MasterSpaces() {
+		if sp.Engine != "fifo" || sp.ID == mainID {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(d.dir, sp.File)); err != nil {
+			continue
+		}
+		eng, err := d.fifoSpaceEngine(sp)
+		if err != nil {
+			continue
+		}
+		out = append(out, eng)
+	}
+	return out
+}
+
 // FIFOQueues returns queue definitions for Web/CLI introspection. Read-only
 // handles report none until FIFO read-only open is implemented.
 func (d *DB) FIFOQueues() ([]FIFOQueueInfo, error) {
-	f := d.fifoEngineIfExists()
-	if f == nil {
-		return nil, nil
-	}
-	f.readMu.RLock()
-	defer f.readMu.RUnlock()
-	names := sortedKeys(f.queues)
-	out := make([]FIFOQueueInfo, 0, len(names))
-	for _, name := range names {
-		q := f.queues[name]
-		cols := make([]ColumnInfo, 0, len(q.Columns))
-		for _, c := range q.Columns {
-			cols = append(cols, ColumnInfo{
-				Name:     c.Name,
-				Type:     c.Type.Name(),
-				Nullable: c.Nullable,
-				Length:   c.Length,
+	var out []FIFOQueueInfo
+	for _, f := range d.fifoEnginesForList() {
+		space := d.masterSpaceName("fifo", f.spaceID)
+		f.readMu.RLock()
+		names := sortedKeys(f.queues)
+		for _, name := range names {
+			q := f.queues[name]
+			cols := make([]ColumnInfo, 0, len(q.Columns))
+			for _, c := range q.Columns {
+				cols = append(cols, ColumnInfo{
+					Name:     c.Name,
+					Type:     c.Type.Name(),
+					Nullable: c.Nullable,
+					Length:   c.Length,
+				})
+			}
+			out = append(out, FIFOQueueInfo{
+				Name: q.Name, Space: space, Columns: cols, Capacity: q.Capacity, DelaySeconds: q.DelaySeconds,
+				LeaseSeconds: q.LeaseSeconds, Retry: q.Retry, FailAction: fifoFailActionName(q.FailAction),
 			})
 		}
-		out = append(out, FIFOQueueInfo{
-			Name: q.Name, Columns: cols, Capacity: q.Capacity, DelaySeconds: q.DelaySeconds,
-			LeaseSeconds: q.LeaseSeconds, Retry: q.Retry, FailAction: fifoFailActionName(q.FailAction),
-		})
+		f.readMu.RUnlock()
 	}
 	return out, nil
 }
 
 // fifoQueuesIfAny is the metadata helper; it opens FIFO only if it exists.
 func (d *DB) fifoQueuesIfAny() []FIFOQueueInfo {
-	f := d.fifoEngineIfExists()
-	if f == nil {
-		return nil
-	}
 	infos, _ := d.FIFOQueues()
 	return infos
 }

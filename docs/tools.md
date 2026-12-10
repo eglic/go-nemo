@@ -108,7 +108,7 @@ nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 
 | 用法 | 说明 |
 | --- | --- |
-| `dump <db> --ddl [-o file]` | 导出 schema、序列、表、索引与视图 |
+| `dump <db> --ddl [-o file]` | 导出 schema、序列、表、索引与视图；自定义 space 的表带 `IN <engine> SPACE` |
 | `dump <db> --data --table T --format sql [-o file]` | 导出数据 SQL，`BEGIN`、每 128 行多值 INSERT、`COMMIT` |
 | `dump <db> --data --table T --format csv [--header] [-o file]` | 导出 CSV |
 | `-o -` | 输出到 stdout，也是默认值 |

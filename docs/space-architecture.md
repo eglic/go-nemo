@@ -277,9 +277,12 @@ space 路由；`TableRef.LocalID` 是过渡占位字段（等于 object_id），
 
 ### Phase 4：JSON/FIFO 多 space
 
-- 每 space 引擎实例；
-- tableRouter 路由；
-- 多 schema/space 测试。
+- 每 space 引擎实例；✅ 按 master space 懒打开，缓存在 DB
+- tableRouter 路由；✅ 集合/队列/DDL 都按 master 的表所属 space 找实例
+- 物理文件物化；✅ `CREATE ... SPACE` 即建空文件，WAL 放 `wal/json-<id>`、`wal/fifo-<id>`
+- DROP SPACE 关闭实例；✅
+- 多 space 测试；✅ 建表/写入/重开/删除 + dump DDL 保留 IN SPACE
+- 一个 space 承载多个 schema 仍待做（FIFO 仍限 main schema）。
 
 ### Phase 5：工具与运维
 

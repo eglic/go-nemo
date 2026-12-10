@@ -722,7 +722,24 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		if nemoExists {
 			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "table %q already exists", s.Name)
 		}
-		eng, err := d.JSONEngine()
+		jsonSpace := ""
+		if s.Space != "" {
+			if s.SpaceEngine != "" && s.SpaceEngine != "json" {
+				return Result{}, fmt.Errorf("CREATE JSON TABLE ... IN %s SPACE is not valid", strings.ToUpper(s.SpaceEngine))
+			}
+			jsonSpace = s.Space
+			if _, ok := d.Spaces().Get("json", jsonSpace); !ok {
+				return Result{}, wrapError(ErrorNotFound, ErrNotFound, "space json.%s does not exist", jsonSpace)
+			}
+		}
+		var eng *jsonEngine
+		var err error
+		if jsonSpace != "" {
+			sp, _ := d.Spaces().Get("json", jsonSpace)
+			eng, err = d.jsonSpaceEngine(masterSpaceFromRef(sp))
+		} else {
+			eng, err = d.JSONEngine()
+		}
 		if err != nil {
 			return Result{}, err
 		}
@@ -742,6 +759,9 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			cols = append(cols, Column{Name: f.Name, Type: f.Type, Nullable: !f.Required})
 		}
 		schema, name, space := d.masterTableParts(s.Name, "json")
+		if jsonSpace != "" {
+			space = jsonSpace
+		}
 		if _, err := d.RegisterMasterTable(schema, name, "json", space, string(data), cols); err != nil {
 			return Result{}, err
 		}

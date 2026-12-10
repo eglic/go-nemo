@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine/vacuum"
@@ -127,19 +126,19 @@ func (t jsonVacuumTarget) Engine() vacuum.Engine { return vacuum.JSON }
 
 func (t jsonVacuumTarget) Vacuum(ctx context.Context, opt vacuum.Options) (vacuum.Stats, error) {
 	start := time.Now()
-	path := filepath.Join(t.db.dir, "main.jb")
-	before := fileSizeOrZero(path)
-	eng := t.db.jsonEngineIfExists()
-	if eng == nil {
-		return vacuum.Stats{Engine: vacuum.JSON, BeforeSize: before, AfterSize: before}, nil
+	before := t.db.engineSpaceBytes("json")
+	for _, eng := range t.db.jsonEnginesForList() {
+		var err error
+		if opt.Full {
+			err = eng.VacuumFull()
+		} else {
+			err = eng.Compact()
+		}
+		if err != nil {
+			return vacuum.Stats{Engine: vacuum.JSON, BeforeSize: before, AfterSize: t.db.engineSpaceBytes("json")}, err
+		}
 	}
-	var err error
-	if opt.Full {
-		err = eng.VacuumFull()
-	} else {
-		err = eng.Compact()
-	}
-	return vacuum.Stats{Engine: vacuum.JSON, BeforeSize: before, AfterSize: fileSizeOrZero(path), Duration: time.Since(start)}, err
+	return vacuum.Stats{Engine: vacuum.JSON, BeforeSize: before, AfterSize: t.db.engineSpaceBytes("json"), Duration: time.Since(start)}, nil
 }
 
 type fifoVacuumTarget struct{ db *DB }
@@ -148,19 +147,19 @@ func (t fifoVacuumTarget) Engine() vacuum.Engine { return vacuum.FIFO }
 
 func (t fifoVacuumTarget) Vacuum(ctx context.Context, opt vacuum.Options) (vacuum.Stats, error) {
 	start := time.Now()
-	path := filepath.Join(t.db.dir, "main.mq")
-	before := fileSizeOrZero(path)
-	eng := t.db.fifoEngineIfExists()
-	if eng == nil {
-		return vacuum.Stats{Engine: vacuum.FIFO, BeforeSize: before, AfterSize: before}, nil
+	before := t.db.engineSpaceBytes("fifo")
+	for _, eng := range t.db.fifoEnginesForList() {
+		var err error
+		if opt.Full {
+			err = eng.VacuumFull()
+		} else {
+			err = eng.VacuumQuick()
+		}
+		if err != nil {
+			return vacuum.Stats{Engine: vacuum.FIFO, BeforeSize: before, AfterSize: t.db.engineSpaceBytes("fifo")}, err
+		}
 	}
-	var err error
-	if opt.Full {
-		err = eng.VacuumFull()
-	} else {
-		err = eng.VacuumQuick()
-	}
-	return vacuum.Stats{Engine: vacuum.FIFO, BeforeSize: before, AfterSize: fileSizeOrZero(path), Duration: time.Since(start)}, err
+	return vacuum.Stats{Engine: vacuum.FIFO, BeforeSize: before, AfterSize: t.db.engineSpaceBytes("fifo"), Duration: time.Since(start)}, nil
 }
 
 func fileSizeOrZero(path string) int64 {

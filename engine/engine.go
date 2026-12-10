@@ -151,10 +151,12 @@ type DB struct {
 	// json engine is opened lazily; jsonMu guards the lazy open.
 	jsonMu             sync.Mutex
 	jsonEng            *jsonEngine
+	jsonSpaceEngs      map[uint64]*jsonEngine
 	jsonPageSizeOption int
 	nemoPageSizeOption int
 	fifoMu             sync.Mutex
 	fifoEng            *fifoEngine
+	fifoSpaceEngs      map[uint64]*fifoEngine
 	fifoPageSizeOption int
 	kvMu               sync.Mutex
 	kvEng              *kvEngine
@@ -307,6 +309,8 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		versionLogRoot:     pf.header.VersionLogRoot,
 		contentVersion:     pf.header.ContentVersion,
 		jsonPageSizeOption: opts.JSONPageSize,
+		jsonSpaceEngs:      make(map[uint64]*jsonEngine),
+		fifoSpaceEngs:      make(map[uint64]*fifoEngine),
 		nemoPageSizeOption: opts.NemoPageSize,
 		fifoPageSizeOption: opts.FifoPageSize,
 		errLog:             newErrorLogger(dir),
@@ -1064,11 +1068,23 @@ func (d *DB) Close() error {
 		}
 	}
 	d.jsonMu.Lock()
+	for id, eng := range d.jsonSpaceEngs {
+		if e := eng.Close(); err == nil && e != nil {
+			err = e
+		}
+		delete(d.jsonSpaceEngs, id)
+	}
 	if d.jsonEng != nil {
 		if e := d.jsonEng.Close(); err == nil {
 			err = e
 		}
 		d.jsonEng = nil
+	}
+	for id, eng := range d.fifoSpaceEngs {
+		if e := eng.Close(); err == nil && e != nil {
+			err = e
+		}
+		delete(d.fifoSpaceEngs, id)
 	}
 	if d.fifoEng != nil {
 		if e := d.fifoEng.Close(); err == nil {
