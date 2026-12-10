@@ -400,3 +400,13 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 - 目录链 magic `FSC1` v3：队列名、列定义、ready/inflight/failed 树根、NextSeq/Count/Capacity/Delay/Lease/Retry/FailAction、NextMsgID/NextClaimToken，挂在 header.MetadataRootPage；
 - 崩溃恢复：`F*.wal` 未提交页图 undo、已提交页图 redo，恢复后清段；
 - 出队 `FIFO POP` 在一个提交内完成“取最小 seq → 读行 → 删键 → 释放 chunk → 目录更新”。
+
+## 10. KV 引擎（kv.nm，AOF v1）
+
+- 无页、无 WAL：`kv.nm` 是 append-only 文件，header 32B（magic `KVD1`、version=1、
+  created_at、CRC）+ 若干 frame；
+- frame 24B 头（op/flags/reserved/keyLen/valLen/expireAt/CRC）+ key + value；
+- 每次提交追加帧并 fsync；打开时顺序回放，尾部不完整帧截断，完整坏帧报错；
+- expireAt 是绝对 UnixNano，0 表示不过期；过期条目在回放/读取时跳过；
+- Compact 用 `kv.nm.compact` 重写存活 SET 帧后 rename；
+- 无页大小配置；格式版本变更必须升 version。

@@ -74,7 +74,7 @@ Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `h
 | 页面/能力 | 现状 | 说明 |
 | --- | --- | --- |
 | 查询页 `/query`、`/api/query` | ✅ | JSON 集合的 DDL/DML/JSON_TABLE/CAS 都能执行；JSONB 结果按 JSON 文本展示 |
-| 首页统计 | ✅ | 表计数包含 JSON 集合 |
+| 首页统计 | ✅ | 表计数包含 JSON 集合；KV 键数/字节数卡片 |
 | 模式页 `/db/main` | ✅ | 列出 JSON 集合，带“JSON 引擎”徽标 |
 | 表页 `/db/main/<集合>` | ✅ | 列来自原型（嵌套/对象数组显示为 JSONB，另加 `$` 完整文档列），数据分页可看文档；另展示 JSON 路径索引 |
 | 帮助页 `/help` | ✅ | 已包含 CREATE JSON TABLE 示例 |

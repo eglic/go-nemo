@@ -40,7 +40,7 @@ nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
 nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 ```
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`json.nm`（JSON 引擎）、`fifo.nm`（FIFO 引擎）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`json.nm`（JSON 引擎）、`fifo.nm`（FIFO 引擎）、`kv.nm`（KV AOF）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
 `.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔，表在首次查询时物化。
 
@@ -259,7 +259,7 @@ SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABL
 | `info` | ✅ | 输出 `json.nm`/`fifo.nm` 大小、`json_tables`、`fifo_queues` 计数 |
 | `dump --ddl` | ✅ | 输出 `CREATE JSON TABLE ... PROTOTYPE`（保留 VARCHAR(N) 等原始类型拼写）、`ALLOW EXTRA` 与 JSON 路径索引 |
 | `dump --data --table <JSON集合>` | ✅ | 生成 `INSERT INTO <表> ($) VALUES (...)`（不包 `BEGIN`，JSON 集合不支持显式事务） |
-| `archive` / `extract` | ✅ | 归档成员包含 `json.nm`/`fifo.nm`，格式版本 4；v2/v3 旧归档仍可解 |
+| `archive` / `extract` | ✅ | 归档成员包含 `json.nm`/`fifo.nm`/`kv.nm`，格式版本 5；v2-v4 旧归档仍可解 |
 | `vacuum` | ✅ | NEMO vacuum 后对 JSON 集合执行 Compact，并截断文件尾部空闲页（FIFO 暂不压缩） |
 | `dump --data --format csv` | ⚠ | 走 `Scan`，列为“原型字段 + `$`”，适合查看；不保证 CSV 能原样回灌 |
 | 备份 | ✅ | `archive` 已包含 JSON 数据；停机复制整个目录仍然最稳 |

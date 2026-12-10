@@ -1,6 +1,6 @@
 # KV 引擎设计（存储格式 v1 冻结）
 
-状态：设计定稿，准备实现。KV 是独立引擎：`kv.nm` 一个 append-only 文件，
+状态：存储格式 v1 已实现（AOF / 回放 / TTL / Compact / SQL 函数与 SCAN/STAT/COMPACT）。KV 是独立引擎：`kv.nm` 一个 append-only 文件，
 不参与 NEMO 事务，也不和其它引擎 JOIN。
 
 ## 文件布局
@@ -97,7 +97,7 @@ SELECT kv_incr('counter', 1);                   -- 新值（整数）
 扫描/管理用语句（不返回表，避免虚表设计）：
 
 ```sql
-KV SCAN 'user:' LIMIT 100;   -- key | value | expire_at
+KV SCAN 'user:' LIMIT 100;   -- key | value | expire_at（省略 LIMIT 返回全部）
 KV STAT;                     -- keys/bytes/expired?
 KV COMPACT;                  -- 离线/显式整理（AOF 重写）
 ```
@@ -107,7 +107,7 @@ KV COMPACT;                  -- 离线/显式整理（AOF 重写）
 - KV 不参与 NEMO/JSON/FIFO 事务；显式事务内调用 KV 函数报错；
 - 不提供 KV 与其它引擎的 JOIN/子查询混用；
 - `kv_set` 在 SELECT 中直接提交（autocommit），失败不回滚查询；
-- 无 TTL 后台清理；`kv_ttl` 在读取时计算；
+- 无 TTL 后台清理；`kv_ttl` 在读取时计算；缺失返回 NULL、无过期返回 -1；
 - 无跨库复制；archive 只带 `kv.nm`。
 
 ## 与旧计划的关系
