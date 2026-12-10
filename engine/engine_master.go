@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -45,6 +46,7 @@ type masterCatalog struct {
 	Spaces      []MasterSpace      `json:"spaces"`
 	Schemas     []MasterSchema     `json:"schemas"`
 	LogArchives []MasterLogArchive `json:"log_archives,omitempty"`
+	Globals     map[string]string  `json:"globals,omitempty"`
 }
 
 func masterPath(dir string) string { return filepath.Join(dir, "master.ms") }
@@ -62,8 +64,13 @@ func defaultMaster(opts OpenOptions) *masterCatalog {
 	if fifoPage == 0 {
 		fifoPage = fifoDefaultPageSize
 	}
+	auto := "2"
+	if opts.AutoMountSQLiteSet {
+		auto = fmt.Sprintf("%d", opts.AutoMountSQLite)
+	}
 	return &masterCatalog{
 		Version: masterFormatVersion,
+		Globals: map[string]string{"auto_mount_sqlite": auto},
 		Spaces: []MasterSpace{
 			{Engine: "nemo", Name: "main", File: "main.nm", PageSize: nemoPage, Builtin: true, State: "active"},
 			{Engine: "json", Name: "main", File: "main.jb", PageSize: jsonPage, Builtin: true, State: "active"},
@@ -505,5 +512,38 @@ func (d *DB) LogArchives(source string) []MasterLogArchive {
 			out = append(out, a)
 		}
 	}
+	return out
+}
+
+// AutoMountSQLite returns the persisted mount limit (default 2).
+func (d *DB) AutoMountSQLite() int {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil || d.master.Globals == nil {
+		return 2
+	}
+	v := d.master.Globals["auto_mount_sqlite"]
+	if v == "" {
+		return 2
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 2
+	}
+	if n > 12 {
+		return 12
+	}
+	return n
+}
+
+// ExternalSpaces returns the transient SQLite spaces (not persisted).
+func (d *DB) ExternalSpaces() []MasterSpace {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]MasterSpace, 0, len(d.externalSources))
+	for _, src := range d.externalSources {
+		out = append(out, MasterSpace{Engine: "sqlite", Name: src.schema, File: filepath.Base(src.path), PageSize: 0, State: "external"})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

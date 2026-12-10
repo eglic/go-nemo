@@ -52,6 +52,8 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 		return IntValue(int64(d.jsonPageSize())), true
 	case "@@fifo_page_size":
 		return IntValue(int64(d.fifoPageSize())), true
+	case "@@auto_mount_sqlite":
+		return IntValue(int64(d.AutoMountSQLite())), true
 	case "@@engine_version":
 		return StringValue(engineVersionString), true
 	case "@@database_name":

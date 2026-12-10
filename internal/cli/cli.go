@@ -137,6 +137,13 @@ func parseDBTarget(arg string) (dbTarget, error) {
 							return dbTarget{}, err
 						}
 						opts.FifoPageSize = n
+					case "automountsqlite":
+						n, err := strconv.Atoi(value)
+						if err != nil || n < 0 || n > 12 {
+							return dbTarget{}, fmt.Errorf("AutoMountSQLite expects 0..12")
+						}
+						opts.AutoMountSQLite = n
+						opts.AutoMountSQLiteSet = true
 					default:
 						return dbTarget{}, fmt.Errorf("unknown connection option %q", key)
 					}

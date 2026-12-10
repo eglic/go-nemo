@@ -18,8 +18,9 @@ import (
 // It is deliberately not part of persistent state: it is reattached on every
 // Open and closed with the DB.
 type sqliteSource struct {
-	path string
-	db   *sql.DB
+	path   string
+	schema string
+	db     *sql.DB
 }
 
 type sqliteTable struct {
@@ -82,6 +83,10 @@ func validExternalSchemaName(name string) error {
 }
 
 func (d *DB) attachSQLiteSchemas() error {
+	limit := d.AutoMountSQLite()
+	if limit <= 0 {
+		return nil
+	}
 	entries, err := os.ReadDir(d.dir)
 	if err != nil {
 		return err
@@ -94,6 +99,9 @@ func (d *DB) attachSQLiteSchemas() error {
 		names = append(names, e.Name())
 	}
 	sort.Strings(names)
+	if len(names) > limit {
+		names = names[:limit]
+	}
 	for _, file := range names {
 		stem := strings.TrimSuffix(file, filepath.Ext(file))
 		if err := validExternalSchemaName(stem); err != nil {
@@ -108,6 +116,7 @@ func (d *DB) attachSQLiteSchemas() error {
 			d.logError(nil, "external.attach", err)
 			return fmt.Errorf("attach %s: %w", file, err)
 		}
+		source.schema = schema
 		tables, err := source.tables()
 		if err != nil {
 			_ = source.db.Close()

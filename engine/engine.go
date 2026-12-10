@@ -207,6 +207,10 @@ type OpenOptions struct {
 	// FifoPageSize sets fifo.nm's page size when the file is first created.
 	// Zero uses the 1024 default; existing files keep their header value.
 	FifoPageSize int
+	// AutoMountSQLite is the maximum number of .db files to mount at Open.
+	// It is fixed at database creation; zero disables mounting.
+	AutoMountSQLite    int
+	AutoMountSQLiteSet bool
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
