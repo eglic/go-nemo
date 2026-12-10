@@ -166,6 +166,9 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 	case *xshow:
 		return d.showX(ctx, s)
 	case *xfifo:
+		if tx != nil && !tx.implicit {
+			return ResultSet{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
+		}
 		rs, _, err := d.fifoStatementX(ctx, s, args)
 		return rs, err
 	case *xcontrol:

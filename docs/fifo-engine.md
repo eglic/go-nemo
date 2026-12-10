@@ -51,6 +51,7 @@ DROP FIFO TABLE jobs;
 - **FIFO POP 是唯一出队路径**，`SELECT` 只读、不消费；
 - `UPDATE`/`DELETE` 在 FIFO 表上被拒绝（防误操作）；
 - FIFO 表不允许显式事务（`BEGIN` 内操作报错），也**不与 NEMO 交叉事务**；
+- `INSERT ... RETURNING` 暂未支持（ACK 阶段补内部列后一起做）；
 - **不允许和其它表/引擎 JOIN**（包括多表 FROM、JOIN、CTE/子查询混用、`INSERT ... SELECT` 跨引擎）；FIFO 是独立文件、独立快照；
 - 列只支持简单标量类型（BOOLEAN/整数/浮点/NUMERIC/TEXT/CHAR/VARCHAR/BYTEA/日期时间），
   不接受主键/UNIQUE/AUTOINCREMENT 等表约束；

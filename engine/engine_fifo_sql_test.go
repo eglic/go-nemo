@@ -145,6 +145,9 @@ func TestFIFONoJoinOrMixedTx(t *testing.T) {
 	if _, err := tx.Query(ctx, "SELECT * FROM q", nil); err == nil {
 		t.Fatal("FIFO read inside explicit NEMO transaction accepted")
 	}
+	if _, err := tx.Query(ctx, "FIFO POP q LIMIT 1", nil); err == nil {
+		t.Fatal("FIFO POP inside explicit NEMO transaction accepted")
+	}
 	_ = tx.Rollback()
 }
 

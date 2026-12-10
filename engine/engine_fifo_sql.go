@@ -86,6 +86,9 @@ func (d *DB) dropFIFOSQL(s *xddl) (Result, error) {
 }
 
 func (d *DB) fifoInsertSQL(f *fifoEngine, q *fifoQueue, s *xinsert, args []any) (Result, error) {
+	if len(s.Returning) > 0 {
+		return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO INSERT ... RETURNING is not supported yet")
+	}
 	rows, err := d.valuesForInsert(s, args, nil)
 	if err != nil {
 		return Result{}, err
