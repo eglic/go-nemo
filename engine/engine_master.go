@@ -1024,6 +1024,65 @@ func (d *DB) ExternalSpaces() []MasterSpace {
 	return out
 }
 
+// SpaceFileSize reports a registered space file's size in bytes (0 when the
+// file does not exist yet).
+func (d *DB) SpaceFileSize(engine, name string) int64 {
+	for _, sp := range d.MasterSpaces() {
+		if sp.Engine == engine && sp.Name == name {
+			st, err := os.Stat(filepath.Join(d.dir, sp.File))
+			if err != nil {
+				return 0
+			}
+			return st.Size()
+		}
+	}
+	return 0
+}
+
+// SpaceFileSizeTotal sums every registered space file.
+func (d *DB) SpaceFileSizeTotal() int64 {
+	var total int64
+	for _, sp := range d.MasterSpaces() {
+		st, err := os.Stat(filepath.Join(d.dir, sp.File))
+		if err == nil {
+			total += st.Size()
+		}
+	}
+	return total
+}
+
+// ArchiveFiles lists the on-disk files owned by this database: the registry,
+// the checkpoint record, every master-registered space file and LOG archive
+// file. Unregistered files that merely share an engine extension stay out.
+func (d *DB) ArchiveFiles() []string {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name != "" {
+			seen[name] = true
+		}
+	}
+	add("master.ms")
+	add("master.nm")
+	// KV is a single append-only AOF file with no space registry entry.
+	add("kv.nm")
+	if d.master != nil {
+		for _, sp := range d.master.Spaces {
+			add(sp.File)
+		}
+		for _, a := range d.master.LogArchives {
+			add(a.File)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // MasterTables returns registered table definitions.
 func (d *DB) MasterTables() []MasterTable {
 	d.masterMu.Lock()
@@ -1132,6 +1191,46 @@ func (d *DB) repairMasterStates() error {
 		}
 	}
 	return nil
+}
+
+// SetMasterSpaceState flips a registered space's lifecycle state.
+func (d *DB) SetMasterSpaceState(engine, name, state string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	i := d.findSpaceLocked(engine, name)
+	if i < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "space %s.%s does not exist", engine, name)
+	}
+	d.master.Spaces[i].State = state
+	return d.masterSaveLocked()
+}
+
+// setSpaceStateByTables refines a space's state from its registered tables.
+func (d *DB) setSpaceStateByTables(engine, name string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return nil
+	}
+	i := d.findSpaceLocked(engine, name)
+	if i < 0 || d.master.Spaces[i].Builtin {
+		return nil
+	}
+	state := "empty"
+	for _, t := range d.master.Tables {
+		if t.Engine == engine && t.Space == name {
+			state = "active"
+			break
+		}
+	}
+	if d.master.Spaces[i].State == state {
+		return nil
+	}
+	d.master.Spaces[i].State = state
+	return d.masterSaveLocked()
 }
 
 // SetMasterTableState flips a registered table's lifecycle state.

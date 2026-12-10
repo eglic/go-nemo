@@ -531,17 +531,6 @@ func (d *DB) deserializeSpaceState(b []byte, ns *nemoSpace) (map[string]*Sequenc
 		t := &Table{}
 		var err error
 		objectID := r.u64()
-		mt, ok := byObject[objectID]
-		if !ok {
-			return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: object id %d is not registered in master", objectID)
-		}
-		if mt.Space != ns.name {
-			return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: table %s.%s belongs to space %s, not %s", mt.Schema, mt.Name, mt.Space, ns.name)
-		}
-		t.Name = masterTableInternalName(mt)
-		t.ObjectID = objectID
-		t.SpaceID = ns.id
-		t.pf = ns.pf
 		t.AutoColIdx = r.u64()
 		if t.AutoSeqName, err = r.str(); err != nil {
 			return nil, nil, nil, nil, nil, nil, nil, "", err
@@ -661,6 +650,18 @@ func (d *DB) deserializeSpaceState(b []byte, ns *nemoSpace) (map[string]*Sequenc
 				}
 			}
 		}
+		mt, ok := byObject[objectID]
+		if !ok {
+			d.orphanObjects = append(d.orphanObjects, objectID)
+			continue
+		}
+		if mt.Space != ns.name {
+			return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: table %s.%s belongs to space %s, not %s", mt.Schema, mt.Name, mt.Space, ns.name)
+		}
+		t.Name = masterTableInternalName(mt)
+		t.ObjectID = objectID
+		t.SpaceID = ns.id
+		t.pf = ns.pf
 		tables[t.Name] = t
 	}
 
@@ -675,7 +676,7 @@ func (d *DB) deserializeSpaceState(b []byte, ns *nemoSpace) (map[string]*Sequenc
 		tableID := r.u64()
 		mt, ok := byObject[tableID]
 		if !ok {
-			return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: index %s references unknown object %d", idx.Name, tableID)
+			continue
 		}
 		idx.Table = masterTableInternalName(mt)
 		if idx.Column, err = r.str(); err != nil {
@@ -694,7 +695,7 @@ func (d *DB) deserializeSpaceState(b []byte, ns *nemoSpace) (map[string]*Sequenc
 			tableID := r.u64()
 			mt, ok := byObject[tableID]
 			if !ok {
-				return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: constraint references unknown object %d", tableID)
+				continue
 			}
 			table := masterTableInternalName(mt)
 			count := r.u32()
@@ -764,6 +765,11 @@ func masterTableInternalName(mt MasterTable) string {
 		return mt.Name
 	}
 	return mt.Schema + "." + mt.Name
+}
+
+// OrphanObjects returns local object ids that master does not know about.
+func (d *DB) OrphanObjects() []uint64 {
+	return append([]uint64(nil), d.orphanObjects...)
 }
 
 // masterNemoTables indexes the registered NEMO tables by object id.

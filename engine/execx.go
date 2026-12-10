@@ -936,6 +936,10 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		if spaceName != "" {
 			space = spaceName
 		}
+		if _, ok := d.Spaces().Get("nemo", space); !ok {
+			d.mu.Unlock()
+			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "schema default space nemo.%s does not exist", space)
+		}
 		objectID, err := d.RegisterMasterTableState(schema, name, "nemo", space, s.TableComment, "creating", s.Columns)
 		if err != nil {
 			d.mu.Unlock()
@@ -954,7 +958,10 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		if err := d.Flush(); err != nil {
 			return Result{}, err
 		}
-		return Result{}, d.SetMasterTableState(schema, name, "active")
+		if err := d.SetMasterTableState(schema, name, "active"); err != nil {
+			return Result{}, err
+		}
+		return Result{}, d.setSpaceStateByTables("nemo", space)
 	case "DROP_TABLE":
 		if !d.hasNemoTable(s.Name) {
 			if eng, c, ok := d.jsonCollection(s.Name); ok {
@@ -983,8 +990,9 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", s.Name)
 		}
 		if ok {
-			schema, name, _ := d.masterTableParts(s.Name, "nemo")
+			schema, name, space := d.masterTableParts(s.Name, "nemo")
 			_ = d.RemoveMasterTable(schema, name)
+			_ = d.setSpaceStateByTables("nemo", space)
 		}
 		return Result{}, d.Flush()
 	case "TRUNCATE_TABLE":

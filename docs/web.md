@@ -88,5 +88,5 @@ Web 对 JSON 集合的浏览能力已补齐：模式/表页、路径索引、pre
 
 ## 空间页
 
-`/spaces` 展示 master 注册的 tablespace、关联 schema、表数、页大小、文件与状态；
+`/spaces` 展示 master 注册的 tablespace、关联 schema、表数、页大小、文件大小与状态；
 外部 SQLite 挂载以 `external/readonly` 行追加显示。

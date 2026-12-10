@@ -113,11 +113,11 @@ func (t nemoVacuumTarget) Engine() vacuum.Engine { return vacuum.Nemo }
 
 func (t nemoVacuumTarget) Vacuum(ctx context.Context, _ vacuum.Options) (vacuum.Stats, error) {
 	start := time.Now()
-	before := fileSizeOrZero(filepath.Join(t.db.dir, "main.nm"))
+	before := t.db.SpaceFileSizeTotal()
 	t.db.mu.Lock()
 	err := t.db.checkpointLocked(true)
 	t.db.mu.Unlock()
-	after := fileSizeOrZero(filepath.Join(t.db.dir, "main.nm"))
+	after := t.db.SpaceFileSizeTotal()
 	return vacuum.Stats{Engine: vacuum.Nemo, BeforeSize: before, AfterSize: after, Duration: time.Since(start)}, err
 }
 

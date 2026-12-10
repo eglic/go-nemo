@@ -4,9 +4,13 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"git.ziima.cn/eglic/nss-nemo/engine/vacuum"
 )
 
 func TestNemoTableInCustomSpace(t *testing.T) {
@@ -41,6 +45,9 @@ func TestNemoTableInCustomSpace(t *testing.T) {
 	}
 	if got := countRows(t, db, "SELECT id FROM ts_t ORDER BY id"); got != 2 {
 		t.Fatalf("rows = %d", got)
+	}
+	if sp, ok := db.Spaces().Get("nemo", "ts2"); !ok || sp.State != "active" {
+		t.Fatalf("space state after create = %+v ok=%v", sp, ok)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -196,5 +203,67 @@ func TestMasterCreatingStateRepair(t *testing.T) {
 	}
 	if got := countRows(t, db2, "SELECT id FROM live"); got != 0 {
 		t.Fatalf("live rows = %d", got)
+	}
+}
+
+func TestMultiSpaceBulkRows(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE NEMO SPACE bulk PAGE 8192",
+		"CREATE TABLE bulk_main (id INTEGER PRIMARY KEY, v VARCHAR(32))",
+		"CREATE TABLE bulk_ts (id INTEGER PRIMARY KEY, v VARCHAR(32)) IN NEMO SPACE bulk",
+	} {
+		if _, err := db.Exec(ctx, q, nil); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	const rows = 500
+	var mainVals, tsVals strings.Builder
+	for i := 0; i < rows; i++ {
+		if i > 0 {
+			mainVals.WriteString(",")
+			tsVals.WriteString(",")
+		}
+		fmt.Fprintf(&mainVals, "(%d, 'm%d')", i, i)
+		fmt.Fprintf(&tsVals, "(%d, 't%d')", i, i)
+	}
+	for _, q := range []string{
+		"INSERT INTO bulk_main (id, v) VALUES " + mainVals.String(),
+		"INSERT INTO bulk_ts (id, v) VALUES " + tsVals.String(),
+	} {
+		if _, err := db.Exec(ctx, q, nil); err != nil {
+			t.Fatalf("bulk insert: %v", err)
+		}
+	}
+	if got := countRows(t, db, "SELECT id FROM bulk_main"); got != rows {
+		t.Fatalf("bulk_main rows = %d", got)
+	}
+	if got := countRows(t, db, "SELECT id FROM bulk_ts"); got != rows {
+		t.Fatalf("bulk_ts rows = %d", got)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countRows(t, db2, "SELECT id FROM bulk_ts WHERE id >= 0"); got != rows {
+		t.Fatalf("bulk_ts rows after reopen = %d", got)
+	}
+	if _, err := db2.Vacuum(ctx, vacuum.Options{Engines: []vacuum.Engine{vacuum.Nemo}}); err != nil {
+		t.Fatalf("vacuum: %v", err)
+	}
+	if got := countRows(t, db2, "SELECT id FROM bulk_ts WHERE id >= 0"); got != rows {
+		t.Fatalf("bulk_ts rows after vacuum = %d", got)
+	}
+	if err := db2.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

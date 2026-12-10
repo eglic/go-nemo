@@ -106,6 +106,7 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "kv_keys:         %d\n", st.Keys)
 	}
 	fmt.Fprintf(stdout, "tablespaces:     %d\n", len(db.MasterSpaces()))
+	fmt.Fprintf(stdout, "tablespace_bytes: %d\n", db.SpaceFileSizeTotal())
 	fmt.Fprintf(stdout, "external_spaces: %d\n", len(db.ExternalSpaces()))
 	fmt.Fprintf(stdout, "external_tables: %d\n", externalTables)
 	fmt.Fprintf(stdout, "views:           %d\n", len(cat.Views))

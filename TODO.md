@@ -50,15 +50,15 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [ ] 多 space 并存测试
 
 ### Phase 5 一致性与工具
-- [ ] master table 与本地 catalog 的 object_id/local_id 校验
-- [ ] orphan 检测与 GC
-- [ ] 同名表/space 冲突规则统一
-- [ ] schema 默认 space 与实际表位置校验
-- [ ] NEMO schema 默认 space 强制校验
-- [ ] archive 按 master space 列表收集（当前是按扩展名扫描）
-- [ ] extract 后重建 SpaceManager
-- [ ] Web 空间页：关联表、文件大小、LOG archive 链
-- [ ] CLI .spaces：表数/字节数/默认标记
+- [x] master table 与本地 catalog 的 object_id 校验（local_id 已取消）
+- [x] orphan 检测（只告警，不自动删）
+- [x] 同名表/space 冲突规则统一（master 唯一键 + 建表校验）
+- [x] schema 默认 space 与实际表位置校验（缺省 space 必须存在）
+- [x] NEMO schema 默认 space 强制校验
+- [x] archive 按 master space 列表收集
+- [x] extract 后重建 SpaceManager（按 master 打开）
+- [ ] Web 空间页：关联表、文件大小（已完成）；LOG archive 链待做
+- [x] CLI .spaces：表数/字节数
 - [ ] info：每个 space 的大小/表数
 
 ## P1 LOG 引擎
@@ -118,8 +118,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 ## P2 归档 / 迁移 / 运维
 - [x] archive v8 动态收集 .ms/.nm/.jb/.mq/.lg/.kv
 - [x] 自定义 LOG space 文件归档测试
-- [ ] archive 只收 master 登记的 space，排除随机同名文件
-- [ ] archive 恢复后 master/local catalog 校验
+- [x] archive 只收 master 登记的 space，排除随机同名文件
+- [x] archive 恢复后 master/local catalog 校验（打开时校验/修复）
 - [ ] 跨 space LOG archive 恢复扩展测试
 - [ ] 外部 SQLite 文件部署说明
 - [ ] 旧库格式检测/提示

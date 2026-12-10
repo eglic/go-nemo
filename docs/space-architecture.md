@@ -283,11 +283,11 @@ space 路由；`TableRef.LocalID` 是过渡占位字段（等于 object_id），
 
 ### Phase 5：工具与运维
 
-- archive 动态 space；
-- Web 空间页；
-- CLI `.spaces`；
-- 冲突校验、orphan GC；
-- 文档和压测。
+- archive 动态 space；✅ 只收 master 登记的文件
+- Web 空间页；✅ 表数与文件大小（LOG archive 链未展示）
+- CLI `.spaces`；✅ 表数、字节数
+- orphan 检测；✅ 只告警不改文件；GC 不做
+- 冲突校验（同名表/space、默认 space 校验）与压测仍待做。
 
 ## 11. 决策记录
 

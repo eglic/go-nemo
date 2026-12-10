@@ -70,7 +70,8 @@ functions:
 space 的 `id`：所有 space 都分配（含内置与自定义、不分引擎），按创建顺序递增、删除后不复用；
 默认顺序 NEMO main=1、JSON main=2、FIFO main=3、LOG main=4，自定义从 5 起。
 `next_space_id` / `next_object_id` 持久化，加载时 `normalizeCounters` 保证分配器大于任何
-已登记 id。表记录不写 `local_id`，本地 catalog 以 `object_id` 为键（见 space-architecture §3）。
+已登记 id。space `state`：`empty`（还没表）→ `active`（有表）；外部 SQLite 只出现在
+`ExternalSpaces` 里（`state=external`），不落盘。表记录不写 `local_id`，本地 catalog 以 `object_id` 为键（见 space-architecture §3）。
 payload 变更按 0.x 约定整库重建，**升 master version**（v1 → v2）。
 
 ## 2. 写入与 M*.wal

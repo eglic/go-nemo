@@ -18,13 +18,14 @@
 {{if .Spaces}}
 <div class="table-wrap">
 <table class="data-table">
-<thead><tr><th scope="col">引擎</th><th scope="col">名称</th><th scope="col">文件</th><th scope="col">页大小</th><th scope="col">schema</th><th scope="col">表数</th><th scope="col">状态</th></tr></thead>
+<thead><tr><th scope="col">引擎</th><th scope="col">名称</th><th scope="col">文件</th><th scope="col">页大小</th><th scope="col">大小</th><th scope="col">schema</th><th scope="col">表数</th><th scope="col">状态</th></tr></thead>
 <tbody>
 {{range .Spaces}}<tr>
 <td><span class="mono">{{.Engine}}</span></td>
 <td><span class="strong">{{.Name}}</span></td>
 <td><span class="mono">{{.File}}</span></td>
 <td>{{if .PageSize}}{{.PageSize}}{{else}}-{{end}}</td>
+<td><span class="num">{{if .Size}}{{.Size}}{{else}}-{{end}}</span></td>
 <td>{{range $i, $n := .Schemas}}{{if $i}}, {{end}}{{$n}}{{end}}{{if not .Schemas}}-{{end}}</td>
 <td><span class="num">{{.Tables}}</span></td>
 <td>{{if .External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite 只读</span>{{else}}<span class="tag local">{{.State}}</span>{{end}}</td>

@@ -186,6 +186,9 @@ type DB struct {
 	// nil in production and lets a test inject a commit between a statement's
 	// FROM scan and a later index probe to verify snapshot consistency.
 	readHook func(table string)
+	// orphanObjects lists local catalog object ids that master does not
+	// know about. They are skipped with a warning, never deleted.
+	orphanObjects []uint64
 }
 
 // OpenOptions controls how a database is opened.
@@ -382,6 +385,9 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	}
 	if err := d.repairMasterStates(); err != nil {
 		return cleanup(err)
+	}
+	if n := len(d.orphanObjects); n > 0 {
+		d.logError(nil, "orphan", fmt.Errorf("%d local object(s) not registered in master; left untouched", n))
 	}
 	// Sidecars load after NST1 has populated tables and indexes. Logical row
 	// ids must be restored before index roots, otherwise a B+ tree would

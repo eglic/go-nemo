@@ -117,7 +117,22 @@ type spaceView struct {
 	State    string
 	Schemas  []string
 	Tables   int
+	Size     string
 	External bool
+}
+
+// humanBytes renders a byte count for the space table.
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for n/div >= unit && exp < 3 {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
 func New(cfg Config) (*Server, error) {
@@ -321,11 +336,12 @@ func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
 				v.Tables++
 			}
 		}
+		v.Size = humanBytes(s.cfg.DB.SpaceFileSize(sp.Engine, sp.Name))
 		data.Spaces = append(data.Spaces, v)
 	}
 	// External SQLite spaces are transient; they are listed after the registry.
 	for _, sp := range external {
-		v := spaceView{Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, State: sp.State, Schemas: []string{sp.Name}, External: true}
+		v := spaceView{Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, State: sp.State, Schemas: []string{sp.Name}, Size: "read-only", External: true}
 		data.Spaces = append(data.Spaces, v)
 	}
 	s.render(w, r, "spaces", data)

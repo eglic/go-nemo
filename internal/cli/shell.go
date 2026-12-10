@@ -254,7 +254,8 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 	case ".spaces":
 		spaces := s.db.MasterSpaces()
 		schemas := s.db.MasterSchemas()
-		fmt.Fprintln(stdout, "engine\tname\tpage\tfile\tschemas\tstate")
+		tables := s.db.MasterTables()
+		fmt.Fprintln(stdout, "engine\tname\tpage\ttables\tbytes\tfile\tschemas\tstate")
 		for _, sp := range spaces {
 			var names []string
 			for _, sc := range schemas {
@@ -262,7 +263,13 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 					names = append(names, sc.Name)
 				}
 			}
-			fmt.Fprintf(stdout, "%s\t%s\t%d\t%s\t%s\t%s\n", sp.Engine, sp.Name, sp.PageSize, sp.File, strings.Join(names, ","), sp.State)
+			tableCount := 0
+			for _, mt := range tables {
+				if mt.Engine == sp.Engine && mt.Space == sp.Name {
+					tableCount++
+				}
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n", sp.Engine, sp.Name, sp.PageSize, tableCount, s.db.SpaceFileSize(sp.Engine, sp.Name), sp.File, strings.Join(names, ","), sp.State)
 		}
 		return nil
 	case ".enums":

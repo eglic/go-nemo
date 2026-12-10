@@ -28,35 +28,8 @@ const (
 	archiveManifestName  = "manifest.json"
 )
 
-// Archive members are discovered from the database directory. Engine files use
-// fixed extensions; custom tablespaces and LOG archive files are included too.
+// archiveExtensions lists the file extensions an archive member may have.
 var archiveExtensions = map[string]bool{".ms": true, ".nm": true, ".jb": true, ".mq": true, ".lg": true, ".kv": true}
-
-func archiveMemberNames(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !archiveExtensions[strings.ToLower(filepath.Ext(name))] {
-			continue
-		}
-		if strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".vacuum") {
-			continue
-		}
-		if !allowedArchiveMember(name) {
-			continue
-		}
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names, nil
-}
 
 type archiveFile struct {
 	Name   string `json:"name"`
@@ -112,6 +85,9 @@ func runArchive(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		printError(stderr, err)
 		return exitError
 	}
+	// Only files registered in master belong to the database; random files
+	// with an engine extension in the same directory must stay out.
+	names := db.ArchiveFiles()
 	if err := db.Close(); err != nil {
 		printError(stderr, err)
 		return exitError
@@ -145,12 +121,10 @@ func runArchive(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		DataSHA256:     digest,
 		CreatedAt:      created,
 	}
-	names, err := archiveMemberNames(dir)
-	if err != nil {
-		printError(stderr, err)
-		return exitError
-	}
 	for _, name := range names {
+		if !allowedArchiveMember(name) {
+			continue
+		}
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		if err != nil {
