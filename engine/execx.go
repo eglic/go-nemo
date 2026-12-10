@@ -2204,7 +2204,8 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	}
 	env := &evalEnv{db: d, args: args, tx: tx}
 	jsonIDs := d.jsonIndexCandidates(s, args)
-	rows, projectionCols, err := d.fromRows(s.From, args, tx, jsonIDs)
+	logPlan := d.buildLogSelectPlan(s, args)
+	rows, projectionCols, err := d.fromRows(s.From, args, tx, jsonIDs, logPlan)
 	if err != nil {
 		return ResultSet{}, err
 	}
@@ -2386,7 +2387,7 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 // contexts, the columns produced by each relation. Callers use those columns
 // to expand SELECT * without re-executing a derived table or view (which would
 // double-invoke side-effecting functions such as nextval()).
-func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[uint64]bool) ([]*rowCtx, []Column, error) {
+func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[uint64]bool, logPlan *logSelectPlan) ([]*rowCtx, []Column, error) {
 	if len(refs) == 0 {
 		return []*rowCtx{{}}, nil, nil
 	}
@@ -2416,7 +2417,9 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 	} else {
 		var t *Table
 		var err error
-		if ids, ok := jsonIDs[first.Name]; ok {
+		if logPlan != nil && logPlan.Table == first.Name {
+			t, err = d.logScanTable(logPlan)
+		} else if ids, ok := jsonIDs[first.Name]; ok {
 			if eng, c, ok2 := d.jsonCollection(first.Name); ok2 {
 				t, err = d.jsonVirtualTableIDs(eng, c, ids)
 			} else {
@@ -2437,7 +2440,7 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 				if st, err := parseX(view); err == nil {
 					if sel, ok := st.(*xselect); ok {
 						refs[0].Sub = sel
-						return d.fromRows(refs, args, tx, jsonIDs)
+						return d.fromRows(refs, args, tx, jsonIDs, nil)
 					}
 				}
 			}

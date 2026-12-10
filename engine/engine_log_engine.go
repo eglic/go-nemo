@@ -668,6 +668,23 @@ func (e *logEngine) Scan(name string, minTS, maxTS int64, limit int) ([]logRow, 
 	if t == nil {
 		return nil, fmt.Errorf("LOG table %q does not exist", name)
 	}
+	// Defensive fallback for a table replayed without segment metadata.
+	if len(t.Segments) == 0 {
+		var out []logRow
+		for _, r := range t.Rows {
+			if minTS != 0 && r.Timestamp < minTS {
+				continue
+			}
+			if maxTS != 0 && r.Timestamp > maxTS {
+				continue
+			}
+			out = append(out, logRow{Seq: r.Seq, Timestamp: r.Timestamp, Vals: append([]Value(nil), r.Vals...)})
+			if limit > 0 && len(out) >= limit {
+				return out, nil
+			}
+		}
+		return out, nil
+	}
 	var out []logRow
 	for _, seg := range t.Segments {
 		if minTS != 0 && seg.MaxTS < minTS {

@@ -285,3 +285,28 @@ func TestLogScanSQL(t *testing.T) {
 		t.Fatalf("range scan = %+v (err %v)", rs.Rows, err)
 	}
 }
+
+func TestLogSelectPushdown(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE push (id BIGINT) SEGMENT 2", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO push (id) VALUES (?)", []any{int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := db.Query(ctx, "SELECT id FROM push WHERE __timestamp >= 0 ORDER BY __seq LIMIT 2", nil)
+	if err != nil || len(rs.Rows) != 2 || rs.Rows[0][0].I != 0 {
+		t.Fatalf("pushdown = %+v (err %v)", rs.Rows, err)
+	}
+	rs, err = db.Query(ctx, "SELECT count(*) FROM push WHERE id >= 3", nil)
+	if err != nil || rs.Rows[0][0].I != 3 {
+		t.Fatalf("fallback = %+v (err %v)", rs.Rows, err)
+	}
+}
