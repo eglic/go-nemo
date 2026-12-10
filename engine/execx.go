@@ -49,6 +49,7 @@ type evalEnv struct {
 	agg        *aggState
 	window     *windowCtx
 	rowIdx     int
+	ctx        context.Context
 	constCache map[*funcExpr]Value
 }
 
@@ -2269,7 +2270,7 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	if rs, handled, err := d.tryExternalSelect(ctx, s, args, tx); handled {
 		return rs, err
 	}
-	env := &evalEnv{db: d, args: args, tx: tx}
+	env := &evalEnv{db: d, args: args, tx: tx, ctx: ctx}
 	jsonIDs := d.jsonIndexCandidates(s, args)
 	logPlan := d.buildLogSelectPlan(s, args)
 	rows, projectionCols, err := d.fromRows(s.From, args, tx, jsonIDs, logPlan)
@@ -3793,6 +3794,17 @@ func (d *DB) evalFunc(x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {
 	name := strings.ToLower(x.Name)
 	if x.Over == nil && isAggregate(name) {
 		return d.evalAggregate(name, x, c, env)
+	}
+	if _, ok := d.lookupHostFunction(name); ok {
+		args := make([]Value, 0, len(x.Args))
+		for _, a := range x.Args {
+			v, err := evalX(a, c, env)
+			if err != nil {
+				return NullValue(), err
+			}
+			args = append(args, v)
+		}
+		return d.callHostFunction(name, args, env)
 	}
 	if strings.HasPrefix(name, "kv_") {
 		args := make([]Value, 0, len(x.Args))

@@ -229,3 +229,42 @@ JSON 值在 SQL 里是**二进制 JSONB**（不是文本）：函数返回 JSONB
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-12-07 | 1.0 | 新增函数参考：聚合、窗口、标量与边界说明 |
+
+## 宿主注入的 Go 函数
+
+嵌入方可把 Go 回调注入为 SQL 函数，不需要 SQL DDL：
+
+```go
+db, err := engine.OpenWithOptions(dir, engine.OpenOptions{
+    HostFunctions: []engine.HostFunctionSpec{{
+        Name:    "host_add",
+        MinArgs: 2,
+        MaxArgs: 2,
+        Fn: func(ctx context.Context, db *engine.DB, args []engine.Value) (engine.Value, error) {
+            return engine.IntValue(args[0].I + args[1].I), nil
+        },
+    }},
+})
+```
+
+```sql
+SELECT host_add(2, 3);
+```
+
+也可以打开后注册：
+
+```go
+err := db.RegisterHostFunction(engine.HostFunctionSpec{...})
+```
+
+规则：
+
+- 名称大小写不敏感，宿主函数优先于内置函数；
+- 默认不允许覆盖内置函数，需要 `Override: true`；
+- 不是持久化对象：master.ms 不保存 Go 代码，每次进程启动必须重新注入；
+- 回调 panic 会被捕获并转成 SQL 错误；
+- 回调可通过 `db` 再次查询，但要自行避免锁/递归问题；
+- `ctx` 来自当前 SELECT；非 SELECT 路径没有上下文时使用 `context.Background()`；
+- 参数/返回值使用 `engine.Value`，返回值会做 ARRAY 长度检查。
+
+`CREATE FUNCTION ... AS '...'` 目前只登记 master 元数据，不参与执行；Go 注入是独立的进程内机制。

@@ -154,6 +154,7 @@ type DB struct {
 	logEngs            map[string]*logEngine
 	masterMu           sync.Mutex
 	master             *masterCatalog
+	hostFuncs          *hostFuncRegistry
 	// jsonPlannerHook is a test-only observation hook for index planning.
 	jsonPlannerHook func(coll string, candidates int)
 	errLog          *errorLogger
@@ -211,6 +212,9 @@ type OpenOptions struct {
 	// It is fixed at database creation; zero disables mounting.
 	AutoMountSQLite    int
 	AutoMountSQLiteSet bool
+	// HostFunctions are Go callbacks available to SQL in this database. They
+	// are process-local and must be registered again on every Open.
+	HostFunctions []HostFunctionSpec
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
@@ -295,6 +299,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		rowWindow:          opts.RowWindowCapacity,
 		rows:               newRowWindow(opts.RowWindowCapacity),
 		logEngs:            make(map[string]*logEngine),
+		hostFuncs:          newHostFuncRegistry(),
 	}
 	d.errorLogOn.Store(pf.header.Flags&headerFlagErrorLogDisabled == 0)
 	d.pointPrecision.Store(6)
@@ -305,6 +310,11 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		return fail(merr)
 	}
 	d.master = mcat
+	for _, fn := range opts.HostFunctions {
+		if err := d.registerHostFunction(fn); err != nil {
+			return fail(err)
+		}
+	}
 	cleanup := func(err error) (*DB, error) {
 		d.closeExternal()
 		if d.errLog != nil {
