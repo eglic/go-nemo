@@ -413,9 +413,13 @@ func (pf *PagedFile) btreePrefix(root uint64, prefix []byte) ([]uint64, error) {
 	if root == 0 {
 		return nil, nil
 	}
-	node, err := pf.btreeFirstLeaf(root)
+	// 从可能包含前缀的叶子开始，避免每次前缀查询都从最左叶扫描。
+	node, err := pf.btreeFindLeaf(root, string(prefix))
 	if err != nil {
 		return nil, err
+	}
+	if node == nil {
+		return nil, nil
 	}
 	var out []uint64
 	for node != nil {
