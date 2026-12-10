@@ -13,7 +13,7 @@ import (
 // WAL hook when the sealed page is byte-identical to the on-disk image (LSN
 // excluded), and still writes when any other byte differs.
 func TestWritePageDirtySkipsUnchanged(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "data.nm")
+	path := filepath.Join(t.TempDir(), "main.nm")
 	pf, err := createPagedFile(path)
 	if err != nil {
 		t.Fatal(err)

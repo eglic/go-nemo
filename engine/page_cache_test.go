@@ -82,7 +82,7 @@ func TestPageCacheEvictionAndFlush(t *testing.T) {
 		t.Fatalf("expected physical reads after eviction: %+v", stats)
 	}
 
-	// Idempotent flush must not hit data.nm for unchanged pages.
+	// Idempotent flush must not hit main.nm for unchanged pages.
 	if err := db.Flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}

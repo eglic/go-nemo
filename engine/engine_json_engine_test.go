@@ -157,7 +157,7 @@ func TestJSONEngineWAL(t *testing.T) {
 }
 
 // TestJSONEngineFreePages checks deleted chunk pages are reused after reopen
-// instead of growing json.nm forever.
+// instead of growing main.jb forever.
 func TestJSONEngineFreePages(t *testing.T) {
 	j, dir := openTestJSONEngine(t)
 	if err := j.CreateCollection("c", nil); err != nil {
@@ -173,7 +173,7 @@ func TestJSONEngineFreePages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sizeBeforeDelete := fileSize(t, filepath.Join(dir, "json.nm"))
+	sizeBeforeDelete := fileSize(t, filepath.Join(dir, "main.jb"))
 	// 只删 50 个（< Compact 阈值），验证空闲位图持久化与复用；整体回收由
 	// TestJSONCompactTruncatesTail 覆盖。
 	if _, err := j.DeleteDocuments("c", ids[:50], 0); err != nil {
@@ -182,7 +182,7 @@ func TestJSONEngineFreePages(t *testing.T) {
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	sizeAfterDelete := fileSize(t, filepath.Join(dir, "json.nm"))
+	sizeAfterDelete := fileSize(t, filepath.Join(dir, "main.jb"))
 	if sizeAfterDelete != sizeBeforeDelete {
 		t.Fatalf("delete (no compact) changed file size: %d -> %d", sizeBeforeDelete, sizeAfterDelete)
 	}
@@ -198,7 +198,7 @@ func TestJSONEngineFreePages(t *testing.T) {
 	if _, err := j.InsertDocuments("c", payloads[:50]); err != nil {
 		t.Fatal(err)
 	}
-	if got := fileSize(t, filepath.Join(dir, "json.nm")); got > sizeAfterDelete+2*int64(pageSize) {
+	if got := fileSize(t, filepath.Join(dir, "main.jb")); got > sizeAfterDelete+2*int64(pageSize) {
 		t.Fatalf("freed pages not reused: %d -> %d", sizeAfterDelete, got)
 	}
 }
@@ -212,7 +212,7 @@ func fileSize(t *testing.T, path string) int64 {
 	return st.Size()
 }
 
-// TestJSONPageSizeCompatibility: json.nm keeps its own page size; files created
+// TestJSONPageSizeCompatibility: main.jb keeps its own page size; files created
 // before the 1.5KB default (8KB/2KB) stay readable.
 func TestJSONPageSizeCompatibility(t *testing.T) {
 	dir := t.TempDir()

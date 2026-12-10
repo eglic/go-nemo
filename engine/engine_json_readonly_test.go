@@ -30,7 +30,7 @@ func seedReadOnlyJSONDB(t *testing.T) string {
 	return dir
 }
 
-// TestJSONReadOnlyOpen checks json.nm is readable without write access and
+// TestJSONReadOnlyOpen checks main.jb is readable without write access and
 // that writes are rejected.
 func TestJSONReadOnlyOpen(t *testing.T) {
 	dir := seedReadOnlyJSONDB(t)

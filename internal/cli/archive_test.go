@@ -47,8 +47,8 @@ func TestArchiveRoundTrip(t *testing.T) {
 	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitOK {
 		t.Fatalf("extract exit = %d", code)
 	}
-	if _, err := os.Stat(filepath.Join(target, "data.nm")); err != nil {
-		t.Fatalf("extracted data.nm: %v", err)
+	if _, err := os.Stat(filepath.Join(target, "main.nm")); err != nil {
+		t.Fatalf("extracted main.nm: %v", err)
 	}
 	for _, name := range []string{"meta.json", "constraints.json", "index_roots.json", "row_ids.json", "version_roots.json"} {
 		if _, err := os.Stat(filepath.Join(target, name)); err == nil {
@@ -116,7 +116,7 @@ func TestArchiveRejectsTamperedMember(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.Name == "data.nm" {
+		if f.Name == "main.nm" {
 			data[0] ^= 0xff
 		}
 		h := &zip.FileHeader{Name: f.Name, Method: zip.Store}

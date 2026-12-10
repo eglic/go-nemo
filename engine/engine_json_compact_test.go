@@ -110,15 +110,15 @@ func TestJSONCompactTruncatesTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sizeBefore := fileSize(t, filepath.Join(dir, "json.nm"))
+	sizeBefore := fileSize(t, filepath.Join(dir, "main.jb"))
 	if _, err := j.DeleteDocuments("c", ids, 0); err != nil {
 		t.Fatal(err)
 	}
-	sizeDeleted := fileSize(t, filepath.Join(dir, "json.nm"))
+	sizeDeleted := fileSize(t, filepath.Join(dir, "main.jb"))
 	if err := j.Compact(); err != nil {
 		t.Fatal(err)
 	}
-	sizeCompacted := fileSize(t, filepath.Join(dir, "json.nm"))
+	sizeCompacted := fileSize(t, filepath.Join(dir, "main.jb"))
 	if sizeCompacted >= sizeDeleted/2 {
 		t.Fatalf("compact did not truncate: before=%d deleted=%d compacted=%d", sizeBefore, sizeDeleted, sizeCompacted)
 	}
@@ -133,7 +133,7 @@ func TestJSONCompactTruncatesTail(t *testing.T) {
 	if _, err := j.InsertDocuments("c", payloads[:10]); err != nil {
 		t.Fatalf("insert after truncate: %v", err)
 	}
-	if got := fileSize(t, filepath.Join(dir, "json.nm")); got > sizeCompacted+32*int64(pageSize) {
+	if got := fileSize(t, filepath.Join(dir, "main.jb")); got > sizeCompacted+32*int64(pageSize) {
 		t.Fatalf("file grew unexpectedly after truncate: %d -> %d", sizeCompacted, got)
 	}
 }

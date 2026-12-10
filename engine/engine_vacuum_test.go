@@ -33,11 +33,11 @@ func TestJSONVacuumFull(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before := fileSize(t, filepath.Join(dir, "json.nm"))
+	before := fileSize(t, filepath.Join(dir, "main.jb"))
 	if err := j.VacuumFull(); err != nil {
 		t.Fatal(err)
 	}
-	after := fileSize(t, filepath.Join(dir, "json.nm"))
+	after := fileSize(t, filepath.Join(dir, "main.jb"))
 	if after >= before/2 {
 		t.Fatalf("JSON full vacuum did not shrink: %d -> %d", before, after)
 	}
@@ -86,11 +86,11 @@ func TestFIFOVacuumFullAndQuick(t *testing.T) {
 	if err != nil || len(claims) != 2 {
 		t.Fatalf("claim = %v (err %v)", claims, err)
 	}
-	before := fileSize(t, filepath.Join(dir, "fifo.nm"))
+	before := fileSize(t, filepath.Join(dir, "main.mq"))
 	if err := f.VacuumFull(); err != nil {
 		t.Fatal(err)
 	}
-	after := fileSize(t, filepath.Join(dir, "fifo.nm"))
+	after := fileSize(t, filepath.Join(dir, "main.mq"))
 	if after >= before/2 {
 		t.Fatalf("FIFO full vacuum did not shrink: %d -> %d", before, after)
 	}
@@ -114,7 +114,7 @@ func TestFIFOVacuumFullAndQuick(t *testing.T) {
 	if n, _ := f.Count("q"); n != 8 {
 		t.Fatalf("reopen ready = %d", n)
 	}
-	beforeQuick := fileSize(t, filepath.Join(dir, "fifo.nm"))
+	beforeQuick := fileSize(t, filepath.Join(dir, "main.mq"))
 	if err := f.VacuumQuick(); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestDBVacuumEngines(t *testing.T) {
 	if _, err := db.Vacuum(ctx, vacuum.Options{Engines: []vacuum.Engine{vacuum.FIFO}, Online: true}); err == nil {
 		t.Fatal("online FIFO vacuum accepted")
 	}
-	// 默认离线包含 FIFO，但没有 fifo.nm 时不报错
+	// 默认离线包含 FIFO，但没有 main.mq 时不报错
 	if _, err := db.Vacuum(ctx, vacuum.Options{}); err != nil {
 		t.Fatal(err)
 	}

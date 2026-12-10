@@ -61,7 +61,7 @@ type jsonEngine struct {
 	closed       bool
 }
 
-func jsonEnginePath(dir string) string { return filepath.Join(dir, "json.nm") }
+func jsonEnginePath(dir string) string { return filepath.Join(dir, "main.jb") }
 
 // openJSONEngine opens (or creates) the JSON engine files under dir.
 func openJSONEngine(dir string) (*jsonEngine, error) {

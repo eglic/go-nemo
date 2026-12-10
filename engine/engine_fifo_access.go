@@ -44,7 +44,7 @@ func (d *DB) fifoEngineIfExists() *fifoEngine {
 	if eng != nil {
 		return eng
 	}
-	if _, err := os.Stat(filepath.Join(d.dir, "fifo.nm")); err != nil {
+	if _, err := os.Stat(filepath.Join(d.dir, "main.mq")); err != nil {
 		return nil
 	}
 	eng, err := d.FIFOEngine()
@@ -61,7 +61,7 @@ func (d *DB) fifoPageSize() int {
 	if eng != nil {
 		return eng.pf.pageSize
 	}
-	if size, err := readPageSizeHint(filepath.Join(d.dir, "fifo.nm")); err == nil {
+	if size, err := readPageSizeHint(filepath.Join(d.dir, "main.mq")); err == nil {
 		return size
 	}
 	if opt > 0 {

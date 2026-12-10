@@ -237,7 +237,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		}
 		return nil, err
 	}
-	dataPath := filepath.Join(dir, "data.nm")
+	dataPath := filepath.Join(dir, "main.nm")
 	fresh := false
 	if st, statErr := os.Stat(dataPath); statErr == nil {
 		if st.Size() == 0 {

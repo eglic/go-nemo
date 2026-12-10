@@ -24,7 +24,7 @@ func TestSpacesCommand(t *testing.T) {
 		t.Fatalf("code = %d out=%q", code, out.String())
 	}
 	text := out.String()
-	for _, want := range []string{"engine", "nemo", "main", "data.nm", "main.lg"} {
+	for _, want := range []string{"engine", "nemo", "main", "main.nm", "main.lg"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %q", want, text)
 		}

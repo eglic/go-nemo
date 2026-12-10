@@ -41,7 +41,7 @@ func TestNoJSONSidecars(t *testing.T) {
 		}
 		switch filepath.Ext(e.Name()) {
 		case ".json":
-			t.Fatalf("sidecar %q should be merged into data.nm", e.Name())
+			t.Fatalf("sidecar %q should be merged into main.nm", e.Name())
 		}
 	}
 }

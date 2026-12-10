@@ -178,12 +178,12 @@ func runArchiveInfo(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "content_version: %d\n", manifest.ContentVersion)
 	fmt.Fprintf(stdout, "database_id:    %s\n", manifest.DatabaseID)
 	fmt.Fprintf(stdout, "page_size:      %d\n", manifest.PageSize)
-	fmt.Fprintf(stdout, "data.nm:        %d bytes\n", manifest.DataSize)
-	if jf, ok := files["json.nm"]; ok {
-		fmt.Fprintf(stdout, "json.nm:        %d bytes\n", jf.UncompressedSize64)
+	fmt.Fprintf(stdout, "main.nm:        %d bytes\n", manifest.DataSize)
+	if jf, ok := files["main.jb"]; ok {
+		fmt.Fprintf(stdout, "main.jb:        %d bytes\n", jf.UncompressedSize64)
 	}
-	if ff, ok := files["fifo.nm"]; ok {
-		fmt.Fprintf(stdout, "fifo.nm:        %d bytes\n", ff.UncompressedSize64)
+	if ff, ok := files["main.mq"]; ok {
+		fmt.Fprintf(stdout, "main.mq:        %d bytes\n", ff.UncompressedSize64)
 	}
 	if kf, ok := files["kv.nm"]; ok {
 		fmt.Fprintf(stdout, "kv.nm:          %d bytes\n", kf.UncompressedSize64)

@@ -177,7 +177,7 @@ func resolvePath(arg string) (string, error) {
 }
 
 func databaseExists(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, "data.nm"))
+	_, err := os.Stat(filepath.Join(dir, "main.nm"))
 	return err == nil
 }
 

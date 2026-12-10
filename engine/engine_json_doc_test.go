@@ -88,11 +88,11 @@ func openTestPagedFile(t *testing.T) (*PagedFile, string) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	pf, err := openPagedFile(filepath.Join(dir, "data.nm"))
+	pf, err := openPagedFile(filepath.Join(dir, "main.nm"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pf, filepath.Join(dir, "data.nm")
+	return pf, filepath.Join(dir, "main.nm")
 }
 
 // TestJSONDocChain exercises the chunk chain on a real page file: write, read,

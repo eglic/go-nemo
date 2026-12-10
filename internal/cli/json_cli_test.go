@@ -81,7 +81,7 @@ func TestJSONDumpAndReload(t *testing.T) {
 	}
 }
 
-// TestJSONArchiveIncludesDocs checks archive/extract keeps json.nm.
+// TestJSONArchiveIncludesDocs checks archive/extract keeps main.jb.
 func TestJSONArchiveIncludesDocs(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -95,15 +95,15 @@ func TestJSONArchiveIncludesDocs(t *testing.T) {
 	if code := runCLIWith(ctx, []string{"info", archive}, &info); code != exitOK {
 		t.Fatalf("info archive = %d", code)
 	}
-	if !strings.Contains(info.String(), "json.nm:") {
-		t.Fatalf("archive info missing json.nm:\n%s", info.String())
+	if !strings.Contains(info.String(), "main.jb:") {
+		t.Fatalf("archive info missing main.jb:\n%s", info.String())
 	}
 	target := filepath.Join(dir, "restored")
 	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitOK {
 		t.Fatalf("extract = %d", code)
 	}
-	if _, err := os.Stat(filepath.Join(target, "json.nm")); err != nil {
-		t.Fatalf("json.nm not extracted: %v", err)
+	if _, err := os.Stat(filepath.Join(target, "main.jb")); err != nil {
+		t.Fatalf("main.jb not extracted: %v", err)
 	}
 	var out bytes.Buffer
 	if code := runCLIWith(ctx, []string{"-c", "SELECT id, name FROM t ORDER BY id", target}, &out); code != exitOK {
@@ -124,7 +124,7 @@ func TestInfoAndVacuumSeeJSON(t *testing.T) {
 	if code := runCLIWith(ctx, []string{"info", dbArg}, &out); code != exitOK {
 		t.Fatalf("info db = %d", code)
 	}
-	for _, want := range []string{"json.nm:", "json_tables:", "1"} {
+	for _, want := range []string{"main.jb:", "json_tables:", "1"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("info missing %q:\n%s", want, out.String())
 		}

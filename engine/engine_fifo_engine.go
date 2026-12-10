@@ -88,7 +88,7 @@ type fifoEngine struct {
 	readOnly bool
 }
 
-func fifoEnginePath(dir string) string { return filepath.Join(dir, "fifo.nm") }
+func fifoEnginePath(dir string) string { return filepath.Join(dir, "main.mq") }
 
 func openFIFOEngine(dir string, pageSize int) (*fifoEngine, error) {
 	path := fifoEnginePath(dir)

@@ -42,15 +42,15 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	dataSize := int64(0)
-	if st, err := os.Stat(filepath.Join(dir, "data.nm")); err == nil {
+	if st, err := os.Stat(filepath.Join(dir, "main.nm")); err == nil {
 		dataSize = st.Size()
 	}
 	jsonSize := int64(0)
-	if st, err := os.Stat(filepath.Join(dir, "json.nm")); err == nil {
+	if st, err := os.Stat(filepath.Join(dir, "main.jb")); err == nil {
 		jsonSize = st.Size()
 	}
 	fifoSize := int64(0)
-	if st, err := os.Stat(filepath.Join(dir, "fifo.nm")); err == nil {
+	if st, err := os.Stat(filepath.Join(dir, "main.mq")); err == nil {
 		fifoSize = st.Size()
 	}
 	kvSize := int64(0)
@@ -76,9 +76,9 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "path:            %s\n", dir)
 	fmt.Fprintf(stdout, "engine:          %s\n", engine.EngineVersion())
 	fmt.Fprintf(stdout, "content_version: %d\n", db.ContentVersion())
-	fmt.Fprintf(stdout, "data.nm:         %d bytes\n", dataSize)
-	fmt.Fprintf(stdout, "json.nm:         %d bytes\n", jsonSize)
-	fmt.Fprintf(stdout, "fifo.nm:         %d bytes\n", fifoSize)
+	fmt.Fprintf(stdout, "main.nm:         %d bytes\n", dataSize)
+	fmt.Fprintf(stdout, "main.jb:         %d bytes\n", jsonSize)
+	fmt.Fprintf(stdout, "main.mq:         %d bytes\n", fifoSize)
 	fmt.Fprintf(stdout, "kv.nm:           %d bytes\n", kvSize)
 	fmt.Fprintf(stdout, "main.lg:         %d bytes\n", logSize)
 	fmt.Fprintf(stdout, "master.ms:       %d bytes\n", masterSize)

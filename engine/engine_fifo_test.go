@@ -101,7 +101,7 @@ func TestFIFOEnginePageSizeAndDBOption(t *testing.T) {
 	if _, err := db.Query(t.Context(), "SELECT 1", nil); err != nil {
 		t.Fatal(err)
 	}
-	_ = filepath.Join(dir, "fifo.nm")
+	_ = filepath.Join(dir, "main.mq")
 }
 
 // TestFIFOReadOnly covers read-only SELECT/PEEK and rejected writes.
@@ -276,7 +276,7 @@ func TestFIFOFragmentation(t *testing.T) {
 	if err := f.CreateQueueFull("q", cols, 100000, 0, 30, 3, 0); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "fifo.nm")
+	path := filepath.Join(dir, "main.mq")
 	report := func(label string) {
 		t.Helper()
 		st, err := os.Stat(path)

@@ -11,7 +11,7 @@ import (
 
 // TestJSONEngineMetadata checks the lazy JSON engine wiring: metadata.tables
 // lists JSON collections as engine=json, reopening rediscovers them, and a
-// database that never used the engine does not create json.nm.
+// database that never used the engine does not create main.jb.
 func TestJSONEngineMetadata(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Open(dir)
@@ -20,12 +20,12 @@ func TestJSONEngineMetadata(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// 纯 NEMO 数据库：查询元数据不应创建 json.nm
+	// 纯 NEMO 数据库：查询元数据不应创建 main.jb
 	if _, err := db.Query(ctx, "SELECT table_name FROM metadata.tables", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "json.nm")); !os.IsNotExist(err) {
-		t.Fatalf("metadata query created json.nm (err=%v)", err)
+	if _, err := os.Stat(filepath.Join(dir, "main.jb")); !os.IsNotExist(err) {
+		t.Fatalf("metadata query created main.jb (err=%v)", err)
 	}
 	if _, err := db.Exec(ctx, "CREATE TABLE nemo_t (id INTEGER PRIMARY KEY)", nil); err != nil {
 		t.Fatal(err)

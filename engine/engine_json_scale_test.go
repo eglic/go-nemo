@@ -72,7 +72,7 @@ func TestJSONScale100k(t *testing.T) {
 	}
 	writeDur := time.Since(start)
 	jsonSize := int64(0)
-	if st, err := os.Stat(filepath.Join(dir, "json.nm")); err == nil {
+	if st, err := os.Stat(filepath.Join(dir, "main.jb")); err == nil {
 		jsonSize = st.Size()
 	}
 
@@ -139,7 +139,7 @@ func TestJSONScale100k(t *testing.T) {
 	}
 	pageDur := time.Since(pageStart)
 
-	t.Logf("100k docs: write=%v (%.2f ms/doc), json.nm=%.1f MiB",
+	t.Logf("100k docs: write=%v (%.2f ms/doc), main.jb=%.1f MiB",
 		writeDur, float64(writeDur.Milliseconds())/total, float64(jsonSize)/(1<<20))
 	t.Logf("index build=%v, get1000=%v (%.0f µs/get), scan=%v (%d docs, %.1f µs/doc), index query=%v (%d ids)",
 		indexDur, getDur, float64(getDur.Microseconds())/1000,
@@ -197,7 +197,7 @@ func TestJSONEnvelopeGrowth(t *testing.T) {
 	}
 	insertDur := time.Since(start)
 	stat := func() int64 {
-		st, err := os.Stat(filepath.Join(dir, "json.nm"))
+		st, err := os.Stat(filepath.Join(dir, "main.jb"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -245,12 +245,22 @@ func (*xupdate) xstmtNode()  {}
 func (*xdelete) xstmtNode()  {}
 func (*xddl) xstmtNode()     {}
 func (*xcontrol) xstmtNode() {}
+func (*xspace) xstmtNode()   {}
 func (*xexplain) xstmtNode() {}
 func (*xshow) xstmtNode()    {}
 func (*xfifo) xstmtNode()    {}
 func (*xkv) xstmtNode()      {}
 
 type xcontrol struct{ Kind, Name, Value string }
+
+// xspace is CREATE/DROP/ALTER/FORMAT SPACE (TABLESPACE alias).
+type xspace struct {
+	Kind   string
+	Engine string
+	Name   string
+	Page   int
+	As     string
+}
 
 type xshow struct{ Kind, Schema, Name string }
 
@@ -382,6 +392,84 @@ func schemaName(qualifier, name string) string {
 		return n
 	}
 	return q + "." + n
+}
+
+func (p *xparser) parseCreateSpace(engine string) (xstmt, bool, error) {
+	if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
+		return nil, false, nil
+	}
+	name, err := p.ident()
+	if err != nil {
+		return nil, true, err
+	}
+	s := &xspace{Kind: "CREATE", Engine: engine, Name: strings.ToLower(name)}
+	if p.acceptKw("PAGE") {
+		n, err := strconv.Atoi(p.next().text)
+		if err != nil {
+			return nil, true, fmt.Errorf("PAGE expects a number")
+		}
+		s.Page = n
+	}
+	return s, true, nil
+}
+
+func (p *xparser) parseDropSpace(engine string) (xstmt, bool, error) {
+	if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
+		return nil, false, nil
+	}
+	name, err := p.ident()
+	if err != nil {
+		return nil, true, err
+	}
+	return &xspace{Kind: "DROP", Engine: engine, Name: strings.ToLower(name)}, true, nil
+}
+
+func (p *xparser) parseFormat() (xstmt, error) {
+	engine := "nemo"
+	if p.anyKw("NEMO", "JSON", "FIFO", "LOG") {
+		engine = strings.ToLower(p.next().text)
+	}
+	if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
+		return nil, fmt.Errorf("FORMAT expects SPACE")
+	}
+	name, err := p.ident()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.expectKw("AS"); err != nil {
+		return nil, err
+	}
+	as, err := p.ident()
+	if err != nil {
+		return nil, err
+	}
+	s := &xspace{Kind: "FORMAT", Engine: engine, Name: strings.ToLower(name), As: strings.ToLower(as)}
+	if p.acceptKw("PAGE") {
+		n, err := strconv.Atoi(p.next().text)
+		if err != nil {
+			return nil, fmt.Errorf("PAGE expects a number")
+		}
+		s.Page = n
+	}
+	return s, nil
+}
+
+func (p *xparser) parseAlterSpace(engine string) (xstmt, bool, error) {
+	if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
+		return nil, false, nil
+	}
+	name, err := p.ident()
+	if err != nil {
+		return nil, true, err
+	}
+	if !p.acceptKw("PAGE") {
+		return nil, true, fmt.Errorf("ALTER SPACE expects PAGE")
+	}
+	n, err := strconv.Atoi(p.next().text)
+	if err != nil {
+		return nil, true, fmt.Errorf("PAGE expects a number")
+	}
+	return &xspace{Kind: "ALTER", Engine: engine, Name: strings.ToLower(name), Page: n}, true, nil
 }
 
 func (p *xparser) qualifiedTableName() (string, error) {
@@ -651,6 +739,8 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		st, err = p.parseDrop()
 	case p.acceptKw("ALTER"):
 		st, err = p.parseAlter()
+	case p.acceptKw("FORMAT"):
+		st, err = p.parseFormat()
 	case p.anyKw("BEGIN", "START"):
 		st = &xcontrol{Kind: "BEGIN"}
 	case p.acceptKw("COMMIT"):
@@ -1316,7 +1406,13 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("OR") {
 		p.acceptKw("REPLACE")
 	}
+	if st, ok, err := p.parseCreateSpace("nemo"); ok {
+		return st, err
+	}
 	if p.acceptKw("FIFO") {
+		if st, ok, err := p.parseCreateSpace("fifo"); ok {
+			return st, err
+		}
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}
@@ -1408,6 +1504,9 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		}
 	}
 	if p.acceptKw("JSON") {
+		if st, ok, err := p.parseCreateSpace("json"); ok {
+			return st, err
+		}
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}
@@ -1500,12 +1599,18 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("TABLE") {
 		createTable = true
 	} else if p.acceptKw("NEMO") {
+		if st, ok, err := p.parseCreateSpace("nemo"); ok {
+			return st, err
+		}
 		// CREATE NEMO TABLE 是默认引擎的显式写法，与 CREATE TABLE 同义。
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}
 		createTable = true
 	} else if p.acceptKw("LOG") {
+		if st, ok, err := p.parseCreateSpace("log"); ok {
+			return st, err
+		}
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}
@@ -2140,9 +2245,41 @@ func (p *xparser) parseColumnDef() (Column, error) {
 }
 
 func (p *xparser) parseDrop() (xstmt, error) {
-	s := &xddl{}
+	if st, ok, err := p.parseDropSpace("nemo"); ok {
+		return st, err
+	}
+	if p.acceptKw("NEMO") {
+		if st, ok, err := p.parseDropSpace("nemo"); ok {
+			return st, err
+		}
+		return nil, fmt.Errorf("DROP NEMO supports only SPACE")
+	}
+	if p.acceptKw("FIFO") {
+		if st, ok, err := p.parseDropSpace("fifo"); ok {
+			return st, err
+		}
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		return p.parseDropTail("DROP_FIFO_TABLE")
+	}
+	if p.acceptKw("JSON") {
+		if st, ok, err := p.parseDropSpace("json"); ok {
+			return st, err
+		}
+		return nil, fmt.Errorf("DROP JSON supports only SPACE")
+	}
+	if p.acceptKw("LOG") {
+		if st, ok, err := p.parseDropSpace("log"); ok {
+			return st, err
+		}
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		return p.parseDropTail("DROP_LOG_TABLE")
+	}
 	if p.acceptKw("SCHEMA") {
-		s.Kind = "DROP_SCHEMA"
+		s := &xddl{Kind: "DROP_SCHEMA"}
 		if p.acceptKw("IF") {
 			p.acceptKw("EXISTS")
 			s.IfExists = true
@@ -2154,27 +2291,24 @@ func (p *xparser) parseDrop() (xstmt, error) {
 		s.Name = strings.ToLower(name)
 		return s, nil
 	}
-	if p.acceptKw("FIFO") {
-		if err := p.expectKw("TABLE"); err != nil {
-			return nil, err
-		}
-		s.Kind = "DROP_FIFO_TABLE"
-	} else if p.acceptKw("LOG") {
-		if err := p.expectKw("TABLE"); err != nil {
-			return nil, err
-		}
-		s.Kind = "DROP_LOG_TABLE"
-	} else if p.acceptKw("TABLE") {
-		s.Kind = "DROP_TABLE"
-	} else if p.acceptKw("VIEW") {
-		s.Kind = "DROP_VIEW"
-	} else if p.acceptKw("INDEX") {
-		s.Kind = "DROP_INDEX"
-	} else if p.acceptKw("SEQUENCE") {
-		s.Kind = "DROP_SEQUENCE"
-	} else {
+	kind := ""
+	switch {
+	case p.acceptKw("TABLE"):
+		kind = "DROP_TABLE"
+	case p.acceptKw("VIEW"):
+		kind = "DROP_VIEW"
+	case p.acceptKw("INDEX"):
+		kind = "DROP_INDEX"
+	case p.acceptKw("SEQUENCE"):
+		kind = "DROP_SEQUENCE"
+	default:
 		return nil, fmt.Errorf("unsupported DROP statement")
 	}
+	return p.parseDropTail(kind)
+}
+
+func (p *xparser) parseDropTail(kind string) (xstmt, error) {
+	s := &xddl{Kind: kind}
 	if p.acceptKw("IF") {
 		p.acceptKw("EXISTS")
 		s.IfExists = true
@@ -2188,7 +2322,25 @@ func (p *xparser) parseDrop() (xstmt, error) {
 }
 
 func (p *xparser) parseAlter() (xstmt, error) {
+	if st, ok, err := p.parseAlterSpace("nemo"); ok {
+		return st, err
+	}
+	if p.acceptKw("NEMO") {
+		if st, ok, err := p.parseAlterSpace("nemo"); ok {
+			return st, err
+		}
+		return nil, fmt.Errorf("ALTER NEMO supports only SPACE")
+	}
+	if p.acceptKw("LOG") {
+		if st, ok, err := p.parseAlterSpace("log"); ok {
+			return st, err
+		}
+		return nil, fmt.Errorf("ALTER LOG supports only SPACE")
+	}
 	if p.acceptKw("FIFO") {
+		if st, ok, err := p.parseAlterSpace("fifo"); ok {
+			return st, err
+		}
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}
@@ -2280,6 +2432,9 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		}
 	}
 	if p.acceptKw("JSON") {
+		if st, ok, err := p.parseAlterSpace("json"); ok {
+			return st, err
+		}
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}

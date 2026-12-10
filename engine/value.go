@@ -35,7 +35,7 @@ const (
 	TypeTimestampTZ Type = 15
 	TypeInterval    Type = 16
 	TypeUUID        Type = 17
-	TypeJSONB      Type = 19
+	TypeJSONB       Type = 19
 	TypeDict        Type = 20
 	TypeArray       Type = 21
 	TypeEnum        Type = 22

@@ -11,7 +11,7 @@ import (
 
 // TestOversizedRowRejectedWithoutGrowingFile pins the NEMO table engine row
 // limit: a record that cannot fit an empty table page is rejected before any
-// page is allocated, so repeated failures must not grow data.nm (the old path
+// page is allocated, so repeated failures must not grow main.nm (the old path
 // allocated a page first and leaked one 8KB page per rejected insert).
 func TestOversizedRowRejectedWithoutGrowingFile(t *testing.T) {
 	dir := t.TempDir()
@@ -41,7 +41,7 @@ func TestOversizedRowRejectedWithoutGrowingFile(t *testing.T) {
 		t.Fatalf("rejected inserts allocated pages: NextPageID %d -> %d", pagesBefore, got)
 	}
 	if got := dataFileSize(t, dir); got != sizeBefore {
-		t.Fatalf("rejected inserts grew data.nm: %d -> %d", sizeBefore, got)
+		t.Fatalf("rejected inserts grew main.nm: %d -> %d", sizeBefore, got)
 	}
 
 	p0Exec(t, db, "INSERT INTO big (id, a) VALUES (100, 'ok')")
@@ -56,7 +56,7 @@ func TestOversizedRowRejectedWithoutGrowingFile(t *testing.T) {
 
 func dataFileSize(t *testing.T, dir string) int64 {
 	t.Helper()
-	st, err := os.Stat(dir + "/data.nm")
+	st, err := os.Stat(dir + "/main.nm")
 	if err != nil {
 		t.Fatal(err)
 	}

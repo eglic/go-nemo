@@ -113,11 +113,11 @@ func (t nemoVacuumTarget) Engine() vacuum.Engine { return vacuum.Nemo }
 
 func (t nemoVacuumTarget) Vacuum(ctx context.Context, _ vacuum.Options) (vacuum.Stats, error) {
 	start := time.Now()
-	before := fileSizeOrZero(filepath.Join(t.db.dir, "data.nm"))
+	before := fileSizeOrZero(filepath.Join(t.db.dir, "main.nm"))
 	t.db.mu.Lock()
 	err := t.db.checkpointLocked(true)
 	t.db.mu.Unlock()
-	after := fileSizeOrZero(filepath.Join(t.db.dir, "data.nm"))
+	after := fileSizeOrZero(filepath.Join(t.db.dir, "main.nm"))
 	return vacuum.Stats{Engine: vacuum.Nemo, BeforeSize: before, AfterSize: after, Duration: time.Since(start)}, err
 }
 
@@ -127,7 +127,7 @@ func (t jsonVacuumTarget) Engine() vacuum.Engine { return vacuum.JSON }
 
 func (t jsonVacuumTarget) Vacuum(ctx context.Context, opt vacuum.Options) (vacuum.Stats, error) {
 	start := time.Now()
-	path := filepath.Join(t.db.dir, "json.nm")
+	path := filepath.Join(t.db.dir, "main.jb")
 	before := fileSizeOrZero(path)
 	eng := t.db.jsonEngineIfExists()
 	if eng == nil {
@@ -148,7 +148,7 @@ func (t fifoVacuumTarget) Engine() vacuum.Engine { return vacuum.FIFO }
 
 func (t fifoVacuumTarget) Vacuum(ctx context.Context, opt vacuum.Options) (vacuum.Stats, error) {
 	start := time.Now()
-	path := filepath.Join(t.db.dir, "fifo.nm")
+	path := filepath.Join(t.db.dir, "main.mq")
 	before := fileSizeOrZero(path)
 	eng := t.db.fifoEngineIfExists()
 	if eng == nil {

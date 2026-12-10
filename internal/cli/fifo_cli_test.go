@@ -34,8 +34,8 @@ INSERT INTO q (id,name) VALUES (1,'a'),(2,'b');`); code != exitOK {
 	if code := runCLIWith(ctx, []string{"info", archive}, &info); code != exitOK {
 		t.Fatalf("archive info = %d", code)
 	}
-	if !strings.Contains(info.String(), "fifo.nm:") {
-		t.Fatalf("archive info missing fifo.nm: %s", info.String())
+	if !strings.Contains(info.String(), "main.mq:") {
+		t.Fatalf("archive info missing main.mq: %s", info.String())
 	}
 	target := filepath.Join(dir, "restored")
 	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitOK {

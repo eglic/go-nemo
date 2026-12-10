@@ -24,13 +24,13 @@ import (
 
 const (
 	archiveFormat        = "nss-nemo-archive"
-	archiveFormatVersion = 7
+	archiveFormatVersion = 8
 	archiveManifestName  = "manifest.json"
 )
 
 // Archive members: NEMO metadata/rows live in data.nm, JSON engine data in
 // json.nm; wal/, master.nm and lock are recreated on extract.
-var archiveMembers = []string{"master.ms", "data.nm", "json.nm", "fifo.nm", "kv.nm", "main.lg"}
+var archiveMembers = []string{"master.ms", "main.nm", "main.jb", "main.mq", "kv.nm", "main.lg"}
 
 type archiveFile struct {
 	Name   string `json:"name"`
@@ -69,7 +69,7 @@ func runArchive(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return exitError
 	}
 	dir := target.dir
-	if _, err := os.Stat(filepath.Join(dir, "data.nm")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "main.nm")); err != nil {
 		printError(stderr, fmt.Errorf("archive: %s: %w", dir, err))
 		return exitError
 	}
@@ -91,7 +91,7 @@ func runArchive(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return exitError
 	}
 
-	dataPath := filepath.Join(dir, "data.nm")
+	dataPath := filepath.Join(dir, "main.nm")
 	digest, err := hashFile(dataPath)
 	if err != nil {
 		printError(stderr, err)

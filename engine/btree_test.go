@@ -11,7 +11,7 @@ import (
 
 func TestBTreeBuildLookupRange(t *testing.T) {
 	dir := t.TempDir()
-	pf, err := createPagedFile(dir + "/data.nm")
+	pf, err := createPagedFile(dir + "/main.nm")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestBTreeBuildLookupRange(t *testing.T) {
 }
 
 func TestBTreeDuplicateKeysAndEmpty(t *testing.T) {
-	pf, err := createPagedFile(t.TempDir() + "/data.nm")
+	pf, err := createPagedFile(t.TempDir() + "/main.nm")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestBTreeDuplicateKeysAndEmpty(t *testing.T) {
 }
 
 func TestBTreeSurvivesReopen(t *testing.T) {
-	path := t.TempDir() + "/data.nm"
+	path := t.TempDir() + "/main.nm"
 	pf, err := createPagedFile(path)
 	if err != nil {
 		t.Fatalf("create: %v", err)

@@ -236,7 +236,7 @@ func TestReadOnlyRejectsUnappliedWAL(t *testing.T) {
 	semMustExec(t, db, "CREATE TABLE wal (id INTEGER)")
 	semMustExec(t, db, "INSERT INTO wal VALUES (1)")
 	// Copy while the write handle is still open: the WAL has committed
-	// records that have not been checkpointed into data.nm.
+	// records that have not been checkpointed into main.nm.
 	dst := t.TempDir()
 	copyDirForTest(t, src, dst)
 	_, err = OpenWithOptions(dst, OpenOptions{ReadOnly: true})

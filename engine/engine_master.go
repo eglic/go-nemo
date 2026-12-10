@@ -55,9 +55,9 @@ func defaultMaster(opts OpenOptions) *masterCatalog {
 	return &masterCatalog{
 		Version: masterFormatVersion,
 		Spaces: []MasterSpace{
-			{Engine: "nemo", Name: "main", File: "data.nm", PageSize: nemoPage, Builtin: true, State: "active"},
-			{Engine: "json", Name: "main", File: "json.nm", PageSize: jsonPage, Builtin: true, State: "active"},
-			{Engine: "fifo", Name: "main", File: "fifo.nm", PageSize: fifoPage, Builtin: true, State: "active"},
+			{Engine: "nemo", Name: "main", File: "main.nm", PageSize: nemoPage, Builtin: true, State: "active"},
+			{Engine: "json", Name: "main", File: "main.jb", PageSize: jsonPage, Builtin: true, State: "active"},
+			{Engine: "fifo", Name: "main", File: "main.mq", PageSize: fifoPage, Builtin: true, State: "active"},
 			{Engine: "log", Name: "main", File: "main.lg", PageSize: 8192, Builtin: true, State: "active"},
 		},
 		Schemas: []MasterSchema{{
@@ -164,4 +164,155 @@ func (d *DB) masterSaveLocked() error {
 		return wrapError(ErrorReadOnly, ErrReadOnly, "master catalog is read-only")
 	}
 	return saveMaster(masterPath(d.dir), d.master)
+}
+
+func spaceExt(engine string) string {
+	switch engine {
+	case "nemo":
+		return ".nm"
+	case "json":
+		return ".jb"
+	case "fifo":
+		return ".mq"
+	case "log":
+		return ".lg"
+	case "kv":
+		return ".kv"
+	}
+	return ""
+}
+
+func defaultSpacePage(engine string) int {
+	switch engine {
+	case "nemo", "log":
+		return 8192
+	case "json":
+		return jsonDefaultPageSize
+	case "fifo":
+		return fifoDefaultPageSize
+	}
+	return 0
+}
+
+func validateSpacePage(page int) error {
+	if page < 512 || page > 8192 || page%512 != 0 {
+		return fmt.Errorf("space page size must be 512..8192 and a multiple of 512")
+	}
+	return nil
+}
+
+func (d *DB) findSpaceLocked(engine, name string) int {
+	for i, sp := range d.master.Spaces {
+		if sp.Engine == engine && sp.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func (d *DB) CreateSpace(engine, name string, page int) error {
+	if engine == "" {
+		engine = "nemo"
+	}
+	if spaceExt(engine) == "" {
+		return fmt.Errorf("unsupported space engine %q", engine)
+	}
+	if name == "" {
+		return fmt.Errorf("space name is empty")
+	}
+	if page == 0 {
+		page = defaultSpacePage(engine)
+	}
+	if err := validateSpacePage(page); err != nil {
+		return err
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.findSpaceLocked(engine, name) >= 0 {
+		return wrapError(ErrorAlreadyExists, ErrAlreadyExists, "space %s.%s already exists", engine, name)
+	}
+	d.master.Spaces = append(d.master.Spaces, MasterSpace{
+		Engine: engine, Name: name, File: name + spaceExt(engine), PageSize: page, State: "empty",
+	})
+	return d.masterSaveLocked()
+}
+
+func (d *DB) DropSpace(engine, name string) error {
+	if engine == "" {
+		engine = "nemo"
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	i := d.findSpaceLocked(engine, name)
+	if i < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "space %s.%s does not exist", engine, name)
+	}
+	if d.master.Spaces[i].Builtin {
+		return fmt.Errorf("cannot drop builtin space %s.%s", engine, name)
+	}
+	file := d.master.Spaces[i].File
+	d.master.Spaces = append(d.master.Spaces[:i], d.master.Spaces[i+1:]...)
+	if err := d.masterSaveLocked(); err != nil {
+		return err
+	}
+	if file != "" {
+		_ = os.Remove(filepath.Join(d.dir, file))
+	}
+	return nil
+}
+
+func (d *DB) AlterSpacePage(engine, name string, page int) error {
+	if engine == "" {
+		engine = "nemo"
+	}
+	if err := validateSpacePage(page); err != nil {
+		return err
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	i := d.findSpaceLocked(engine, name)
+	if i < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "space %s.%s does not exist", engine, name)
+	}
+	if d.master.Spaces[i].Builtin {
+		return fmt.Errorf("cannot alter builtin space %s.%s", engine, name)
+	}
+	d.master.Spaces[i].PageSize = page
+	return d.masterSaveLocked()
+}
+
+func (d *DB) FormatSpace(engine, name, as string, page int) error {
+	if engine == "" {
+		engine = "nemo"
+	}
+	if as == "" {
+		return fmt.Errorf("FORMAT SPACE requires AS <engine>")
+	}
+	if spaceExt(as) == "" {
+		return fmt.Errorf("unsupported space engine %q", as)
+	}
+	if page == 0 {
+		page = defaultSpacePage(as)
+	}
+	if err := validateSpacePage(page); err != nil {
+		return err
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	i := d.findSpaceLocked(engine, name)
+	if i < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "space %s.%s does not exist", engine, name)
+	}
+	if d.master.Spaces[i].Builtin {
+		return fmt.Errorf("cannot format builtin space %s.%s", engine, name)
+	}
+	sp := &d.master.Spaces[i]
+	oldFile := sp.File
+	sp.Engine = as
+	sp.PageSize = page
+	sp.File = name + spaceExt(as)
+	if oldFile != "" && oldFile != sp.File {
+		_ = os.Remove(filepath.Join(d.dir, oldFile))
+	}
+	return d.masterSaveLocked()
 }
