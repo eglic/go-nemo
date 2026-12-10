@@ -143,7 +143,7 @@ nss-nemo archive <db> [-o out.nmz]
 nss-nemo extract out.nmz -o <dir> [--force]
 ```
 
-`archive` 以独占锁打开数据库、先 checkpoint，再把 `master.ms`、`main.nm`、`main.jb`、`main.mq`、`main.lg`、`kv.nm` 写入 zip（deflate level 5）。`wal/` 和 `lock` 不打包；各引擎元数据仍在各自文件内，逻辑注册表在 `master.ms`。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
+`archive` 以独占锁打开数据库、先 checkpoint，再扫描数据库根目录下所有引擎扩展名（`.ms/.nm/.jb/.mq/.lg/.kv`），把 `master.ms`、默认文件、自定义 tablespace 文件和 LOG archive 文件一起写入 zip（deflate level 5）。`wal/` 和 `lock` 不打包；各引擎元数据仍在各自文件内，逻辑注册表在 `master.ms`。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
 
 manifest 记录格式版本、引擎版本、content version、database id、页大小、数据大小与 sha256，并为 entry 记录大小与 sha256。`extract` 在写目标目录前逐个校验，校验失败不落盘；目标目录非空需 `--force`。解包后重建空 `wal/`，不写 `meta.json`。
 

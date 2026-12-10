@@ -89,12 +89,10 @@ func allowedArchiveMember(name string) bool {
 	if name == "" || name != filepath.Clean(name) || strings.HasPrefix(name, "/") || strings.ContainsAny(name, `/\`) {
 		return false
 	}
-	for _, allowed := range archiveMembers {
-		if name == allowed {
-			return true
-		}
+	if strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".vacuum") {
+		return false
 	}
-	return false
+	return archiveExtensions[strings.ToLower(filepath.Ext(name))]
 }
 
 func prepareTarget(dir string, force bool) error {
