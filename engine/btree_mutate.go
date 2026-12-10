@@ -133,7 +133,7 @@ func (pf *PagedFile) btreeInsertInto(id uint64, key string, values []uint64, rep
 			copy(node.entries[pos+1:], node.entries[pos:])
 			node.entries[pos] = btreeEntry{key: key, rowIDs: values}
 		}
-		if btreeNodeFits(node) {
+		if btreeNodeFits(node, pf.pageSize) {
 			if err := btreeWriteNode(p, node); err != nil {
 				return "", "", 0, false, err
 			}
@@ -200,7 +200,7 @@ func (pf *PagedFile) btreeInsertInto(id uint64, key string, values []uint64, rep
 		copy(node.entries[ins+1:], node.entries[ins:])
 		node.entries[ins] = btreeEntry{key: childSep, child: childRight}
 	}
-	if btreeNodeFits(node) {
+	if btreeNodeFits(node, pf.pageSize) {
 		if err := btreeWriteNode(p, node); err != nil {
 			return "", "", 0, false, err
 		}
@@ -389,8 +389,8 @@ func (pf *PagedFile) btreeSetRoot(id uint64, root bool) error {
 }
 
 // btreeNodeFits reports whether a node still fits one page.
-func btreeNodeFits(n *btreeNode) bool {
-	scratch := newPage(n.id)
+func btreeNodeFits(n *btreeNode, pageSize int) bool {
+	scratch := newPageSized(n.id, pageSize)
 	return btreeWriteNode(scratch, n) == nil
 }
 

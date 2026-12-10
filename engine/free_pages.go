@@ -22,8 +22,8 @@ var freeBitmapMagic = [4]byte{'N', 'F', 'R', '1'}
 const freeBitmapHeaderSize = 32
 
 // freeBitmapBitsPerPage is the number of page ids one bitmap page can track.
-func freeBitmapBitsPerPage() uint64 {
-	return uint64(pageSize-pageHeaderSize-freeBitmapHeaderSize) * 8
+func (pf *PagedFile) freeBitmapBitsPerPage() uint64 {
+	return uint64(pf.pageSize-pageHeaderSize-freeBitmapHeaderSize) * 8
 }
 
 // initFreePages loads the free page stack from disk. It is called once from
@@ -163,11 +163,11 @@ func (pf *PagedFile) allocatePage() (uint64, Page, error) {
 		id := pf.freePages[len(pf.freePages)-1]
 		pf.freePages = pf.freePages[:len(pf.freePages)-1]
 		delete(pf.freeSet, id)
-		return id, newPage(id), nil
+		return id, pf.newPage(id), nil
 	}
 	id := pf.header.NextPageID
 	pf.header.NextPageID++
-	p := newPage(id)
+	p := pf.newPage(id)
 	if err := pf.writePage(id, p); err != nil {
 		return 0, nil, err
 	}
@@ -201,7 +201,7 @@ func (pf *PagedFile) persistFreeBitmap() error {
 	if total == 0 {
 		total = 1
 	}
-	bitsPerPage := freeBitmapBitsPerPage()
+	bitsPerPage := pf.freeBitmapBitsPerPage()
 	needed := (total + bitsPerPage - 1) / bitsPerPage
 	ids := pf.bitmapPageIDs()
 	for uint64(len(ids)) < needed {
@@ -241,7 +241,7 @@ func (pf *PagedFile) persistFreeBitmap() error {
 		if chunk > len(bitmap)-offset {
 			chunk = len(bitmap) - offset
 		}
-		p := newPage(id)
+		p := pf.newPage(id)
 		// Preserve the on-disk LSN for an existing bitmap page. The checksum
 		// is computed over the LSN, so dropping it to zero would make every
 		// no-op flush look like a dirty page and defeat writePageDirty.

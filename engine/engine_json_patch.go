@@ -93,12 +93,13 @@ func (j *jsonEngine) patchDocLocked(c *jsonCollection, id uint64, updates map[st
 	if err != nil {
 		return false, true, nil
 	}
+	cap := j.pf.jsonChunkCapacity()
 	for _, span := range spans {
 		if span.start < 1 || span.end > len(patchedPayload) || span.start >= span.end {
 			return false, true, nil
 		}
 		// ponytail: 不跨 chunk 才原地改；跨块或变长就整文档重写。
-		if span.start/jsonChunkCapacity != (span.end-1)/jsonChunkCapacity {
+		if span.start/cap != (span.end-1)/cap {
 			return false, true, nil
 		}
 	}
@@ -129,7 +130,7 @@ func (j *jsonEngine) patchDocLocked(c *jsonCollection, id uint64, updates map[st
 		crc:       jsonDocChecksum(patchedPayload),
 	}
 	for _, span := range spans {
-		chunkIdx := span.start / jsonChunkCapacity
+		chunkIdx := span.start / cap
 		pageID, err := j.chunkPageAt(ref.chunkRoot, chunkIdx)
 		if err != nil {
 			return false, false, err
@@ -138,7 +139,7 @@ func (j *jsonEngine) patchDocLocked(c *jsonCollection, id uint64, updates map[st
 		if err != nil {
 			return false, false, err
 		}
-		off := pageHeaderSize + jsonChunkHeaderSize + span.start%jsonChunkCapacity
+		off := pageHeaderSize + jsonChunkHeaderSize + span.start%cap
 		copy(p[off:off+(span.end-span.start)], patchedPayload[span.start:span.end])
 		if err := j.pf.writePageDirty(pageID, p); err != nil {
 			return false, false, err

@@ -393,7 +393,7 @@ func (pf *PagedFile) btreeBuild(inputs []btreeBuildInput) (uint64, []uint64, err
 	leaves := make([]leafRef, 0)
 	// Sizes are measured in payload bytes; entries start at btreeEntryStart
 	// within the payload, whose length is pageSize - pageHeaderSize.
-	payloadSize := pageSize - pageHeaderSize
+	payloadSize := pf.pageSize - pageHeaderSize
 	cur := make([]btreeEntry, 0)
 	curSize := btreeEntryStart
 	flushLeaf := func(root bool) error {

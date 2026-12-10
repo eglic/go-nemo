@@ -103,7 +103,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if last != nil {
 			asTablePage(last).setNext(id)
 			h = last.header()
-			h.PayloadSize = uint32(pageSize - pageHeaderSize)
+			h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
 			last.setHeader(h)
 			modified[last.header().PageID] = last
 			tp.setPrev(last.header().PageID)
@@ -122,7 +122,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 
 	for id, p := range modified {
 		h := p.header()
-		h.PayloadSize = uint32(pageSize - pageHeaderSize)
+		h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
 		p.setHeader(h)
 		if err := d.pf.writePageDirty(id, p); err != nil {
 			return nil, err
@@ -438,7 +438,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	}
 	for id, p := range modified {
 		h := p.header()
-		h.PayloadSize = uint32(pageSize - pageHeaderSize)
+		h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
 		p.setHeader(h)
 		if err := d.pf.writePageDirty(id, p); err != nil {
 			return nil, err

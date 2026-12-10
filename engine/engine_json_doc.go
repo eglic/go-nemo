@@ -23,10 +23,20 @@ const (
 	jsonChunkHeaderSize = 8 + 4 + 4 + 8
 	// Compressed pages use the same 24B header; a whole-document flate stream
 	// is split across them, so chunkCount can shrink compared with raw pages.
-	jsonChunkCapacity = pageSize - pageHeaderSize - jsonChunkHeaderSize
-	// maxJSONDocChunks caps a document at 16MB.
-	maxJSONDocChunks = maxJSONDocumentBytes / jsonChunkCapacity
+	// JSON pages default to 2KB so an empty envelope does not reserve 8KB.
+	jsonDefaultPageSize = 1536
 )
+
+func jsonChunkCapacityFor(pageSize int) int {
+	return pageSize - pageHeaderSize - jsonChunkHeaderSize
+}
+
+// jsonChunkCapacity is the per-engine payload capacity of one chunk page.
+func (pf *PagedFile) jsonChunkCapacity() int { return jsonChunkCapacityFor(pf.pageSize) }
+
+func maxJSONDocChunksFor(capacity int) int {
+	return (maxJSONDocumentBytes + capacity - 1) / capacity
+}
 
 // jsonDocRef is the B+ tree payload for one document. It is encoded as three
 // u64 values so it fits the existing leaf entry format.
@@ -56,20 +66,23 @@ func decodeJSONDocRef(vals []uint64) (jsonDocRef, error) {
 
 // splitJSONDoc chunks a document payload. The caller checks the 16MB limit
 // before calling; chunkCount > maxJSONDocChunks is rejected here as well.
-func splitJSONDoc(payload []byte) ([][]byte, error) {
+func splitJSONDoc(payload []byte, capacity int) ([][]byte, error) {
 	if len(payload) > maxJSONDocumentBytes {
 		return nil, fmt.Errorf("JSON document too large: %d bytes (max %d)", len(payload), maxJSONDocumentBytes)
 	}
-	count := (len(payload) + jsonChunkCapacity - 1) / jsonChunkCapacity
+	if capacity <= 0 {
+		return nil, fmt.Errorf("invalid JSON chunk capacity %d", capacity)
+	}
+	count := (len(payload) + capacity - 1) / capacity
 	if count == 0 {
 		count = 1
 	}
-	if count > maxJSONDocChunks {
-		return nil, fmt.Errorf("JSON document needs %d chunks (max %d)", count, maxJSONDocChunks)
+	if count > maxJSONDocChunksFor(capacity) {
+		return nil, fmt.Errorf("JSON document needs %d chunks (max %d)", count, maxJSONDocChunksFor(capacity))
 	}
 	chunks := make([][]byte, 0, count)
-	for off := 0; off < len(payload); off += jsonChunkCapacity {
-		end := off + jsonChunkCapacity
+	for off := 0; off < len(payload); off += capacity {
+		end := off + capacity
 		if end > len(payload) {
 			end = len(payload)
 		}
@@ -83,8 +96,8 @@ func splitJSONDoc(payload []byte) ([][]byte, error) {
 
 // writeJSONChunk fills one chunk page.
 func writeJSONChunk(p Page, docID uint64, chunkOffset uint32, data []byte, next uint64) error {
-	if len(data) > jsonChunkCapacity {
-		return fmt.Errorf("JSON chunk too large: %d bytes (max %d)", len(data), jsonChunkCapacity)
+	if cap := len(p) - pageHeaderSize - jsonChunkHeaderSize; len(data) > cap {
+		return fmt.Errorf("JSON chunk too large: %d bytes (max %d)", len(data), cap)
 	}
 	h := p.header()
 	h.PageType = jsonChunkPageType
@@ -104,7 +117,7 @@ func writeJSONChunk(p Page, docID uint64, chunkOffset uint32, data []byte, next 
 
 // writeJSONCompressedChunk fills one compressed-stream chunk page.
 func writeJSONCompressedChunk(p Page, docID uint64, chunkOffset uint32, data []byte, next uint64) error {
-	if len(data) > jsonChunkCapacity {
+	if cap := len(p) - pageHeaderSize - jsonChunkHeaderSize; len(data) > cap {
 		return fmt.Errorf("compressed JSON chunk too large: %d bytes", len(data))
 	}
 	h := p.header()
@@ -155,7 +168,7 @@ func readJSONChunk(p Page) (docID uint64, chunkOffset uint32, data []byte, next 
 	chunkOffset = getU32(p, pageHeaderSize+8)
 	used := int(getU32(p, pageHeaderSize+12))
 	next = getU64(p, pageHeaderSize+16)
-	if used < 0 || used > jsonChunkCapacity {
+	if cap := len(p) - pageHeaderSize - jsonChunkHeaderSize; used < 0 || used > cap {
 		return 0, 0, nil, 0, fmt.Errorf("invalid JSON chunk length %d", used)
 	}
 	start := pageHeaderSize + jsonChunkHeaderSize
@@ -181,8 +194,8 @@ func readJSONChunkMeta(p Page) (docID uint64, chunkOffset uint32, rawLen int, ne
 func (pf *PagedFile) docHasCompressedChunk(root uint64) (bool, error) {
 	next := root
 	for count := 0; validPageID(next); count++ {
-		if count >= maxJSONDocChunks {
-			return false, fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunks)
+		if count >= maxJSONDocChunksFor(pf.jsonChunkCapacity()) {
+			return false, fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunksFor(pf.jsonChunkCapacity()))
 		}
 		p, err := pf.readPage(next)
 		if err != nil {
@@ -203,11 +216,6 @@ func (pf *PagedFile) docHasCompressedChunk(root uint64) (bool, error) {
 // jsonDocChecksum is the document CRC stored in DocRef.
 func jsonDocChecksum(payload []byte) uint32 { return calculateChecksum(payload) }
 
-// splitJSONBytes splits raw or compressed bytes into chunk payloads.
-func splitJSONBytes(data []byte, compressed bool) ([][]byte, error) {
-	return splitJSONDoc(data)
-}
-
 // writeJSONDoc writes payload as a chunk chain and returns the root page id.
 // Pages are allocated first so a mid-way failure can return them to the free
 // set instead of leaking; writes go through writePageDirty so the caller's WAL
@@ -219,7 +227,7 @@ func (pf *PagedFile) writeJSONDoc(docID uint64, payload []byte) (uint64, error) 
 		data = comp
 		compressed = true
 	}
-	chunks, err := splitJSONBytes(data, compressed)
+	chunks, err := splitJSONDoc(data, pf.jsonChunkCapacity())
 	if err != nil {
 		return 0, err
 	}
@@ -248,7 +256,7 @@ func (pf *PagedFile) writeJSONDoc(docID uint64, payload []byte) (uint64, error) 
 		if i+1 < len(pages) {
 			next = pages[i+1].id
 		}
-		offset := uint32(i * jsonChunkCapacity)
+		offset := uint32(i * pf.jsonChunkCapacity())
 		var werr error
 		if compressed {
 			werr = writeJSONCompressedChunk(pages[i].p, docID, offset, chunks[i], next)
@@ -285,8 +293,8 @@ func (pf *PagedFile) readJSONDoc(docID uint64, ref jsonDocRef) ([]byte, error) {
 	raw := make([]byte, 0, ref.totalLen)
 	var stored []byte
 	for count := 0; validPageID(next); count++ {
-		if count >= maxJSONDocChunks {
-			return nil, fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunks)
+		if count >= maxJSONDocChunksFor(pf.jsonChunkCapacity()) {
+			return nil, fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunksFor(pf.jsonChunkCapacity()))
 		}
 		p, err := pf.readPage(next)
 		if err != nil {
@@ -345,8 +353,8 @@ func (pf *PagedFile) freeJSONDoc(chunkRoot uint64) error {
 	var ids []uint64
 	next := chunkRoot
 	for count := 0; validPageID(next); count++ {
-		if count >= maxJSONDocChunks {
-			return fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunks)
+		if count >= maxJSONDocChunksFor(pf.jsonChunkCapacity()) {
+			return fmt.Errorf("JSON chunk chain exceeds %d pages", maxJSONDocChunksFor(pf.jsonChunkCapacity()))
 		}
 		p, err := pf.readPage(next)
 		if err != nil {

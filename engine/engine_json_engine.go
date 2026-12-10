@@ -54,17 +54,21 @@ type jsonEngine struct {
 	activeReaders int
 	// readMu gives readers a consistent view against writers (commits hold the
 	// write side; it also covers the collections map and tree/page mutation).
-	readMu sync.RWMutex
-	retiredDocs   []uint64
-	retiredTrees  []uint64
-	readOnly      bool
-	closed        bool
+	readMu       sync.RWMutex
+	retiredDocs  []uint64
+	retiredTrees []uint64
+	readOnly     bool
+	closed       bool
 }
 
 func jsonEnginePath(dir string) string { return filepath.Join(dir, "json.nm") }
 
 // openJSONEngine opens (or creates) the JSON engine files under dir.
 func openJSONEngine(dir string) (*jsonEngine, error) {
+	return openJSONEngineWithPageSize(dir, jsonDefaultPageSize)
+}
+
+func openJSONEngineWithPageSize(dir string, pageSize int) (*jsonEngine, error) {
 	path := jsonEnginePath(dir)
 	fresh := false
 	if st, err := os.Stat(path); err != nil {
@@ -78,7 +82,7 @@ func openJSONEngine(dir string) (*jsonEngine, error) {
 	var pf *PagedFile
 	var err error
 	if fresh {
-		pf, err = createPagedFile(path)
+		pf, err = createPagedFileSized(path, pageSize)
 	} else {
 		pf, err = openPagedFile(path)
 	}

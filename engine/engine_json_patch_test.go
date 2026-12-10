@@ -94,7 +94,7 @@ func TestJSONDocPatchCrossChunk(t *testing.T) {
 	var target []byte
 	var targetID uint64
 	found := false
-	for n := 7000; n < 7600 && !found; n++ {
+	for n := 0; n < 2000 && !found; n++ {
 		doc, err := encodeJSONDocument(jsonTestNode(t, `{"a":"`+strings.Repeat("x", n)+`","n":1}`))
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +103,8 @@ func TestJSONDocPatchCrossChunk(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("locate n: %v", err)
 		}
-		if off < jsonChunkCapacity && off+jsonScalarCellSize > jsonChunkCapacity {
+		cap := jsonChunkCapacityFor(jsonDefaultPageSize)
+		if m := off % cap; m < cap && m+jsonScalarCellSize > cap {
 			target = doc
 			found = true
 		}

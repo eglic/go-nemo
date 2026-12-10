@@ -493,7 +493,7 @@ func writeChainBytes(pf *PagedFile, root uint64, magic [4]byte, data []byte) ([]
 		}
 		pages = []Page{p}
 	}
-	capacity := pageSize - pageHeaderSize - 24
+	capacity := pf.pageSize - pageHeaderSize - 24
 	needed := 1
 	if len(data) > 0 {
 		needed = (len(data) + capacity - 1) / capacity

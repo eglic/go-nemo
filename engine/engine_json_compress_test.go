@@ -38,7 +38,8 @@ func TestJSONChunkCompression(t *testing.T) {
 	if err != nil || !compressed {
 		t.Fatalf("docHasCompressedChunk = %v (err %v)", compressed, err)
 	}
-	rawChunks := (len(payload) + jsonChunkCapacity - 1) / jsonChunkCapacity
+	chunkCap := jsonChunkCapacityFor(jsonDefaultPageSize)
+	rawChunks := (len(payload) + chunkCap - 1) / chunkCap
 	count := 0
 	for next := ref.chunkRoot; validPageID(next); count++ {
 		p, err := j.pf.readPage(next)

@@ -647,7 +647,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					tp.setNext(invalidPageID)
 				}
 				h := p.header()
-				h.PayloadSize = uint32(pageSize - pageHeaderSize)
+				h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
 				p.setHeader(h)
 			}
 			for _, p := range chain {

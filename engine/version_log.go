@@ -106,7 +106,7 @@ func (d *DB) replaceVersionLog(encoded []byte, root uint64) (uint64, error) {
 		if err != nil {
 			return 0, err
 		}
-		if err := d.pf.writePage(id, newPage(id)); err != nil {
+		if err := d.pf.writePage(id, d.pf.newPage(id)); err != nil {
 			return 0, err
 		}
 		root = id

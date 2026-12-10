@@ -20,6 +20,8 @@ import (
 )
 
 const (
+	// pageSize is the default/NEMO page size. Each PagedFile records its own
+	// size in the header (data.nm stays 8192; json.nm defaults to 2048).
 	pageSize       = 8192
 	pageHeaderSize = 36
 	dbHeaderSize   = 128
@@ -100,11 +102,11 @@ type DatabaseHeader struct {
 
 const headerFlagErrorLogDisabled uint64 = 1 << 0
 
-func newDatabaseHeader() DatabaseHeader {
+func newDatabaseHeader(size int) DatabaseHeader {
 	h := DatabaseHeader{
 		Magic:             magicBytes,
 		FormatVersion:     2,
-		PageSize:          pageSize,
+		PageSize:          uint32(size),
 		CreationTimestamp: uint64(time.Now().Unix()),
 		NextPageID:        1,
 	}
@@ -141,8 +143,8 @@ func (h *DatabaseHeader) deserialize(b []byte) error {
 	if h.FormatVersion != 2 {
 		return fmt.Errorf("unsupported format version %d", h.FormatVersion)
 	}
-	if h.PageSize != pageSize {
-		return fmt.Errorf("page size mismatch: %d", h.PageSize)
+	if h.PageSize < 512 || h.PageSize > 65536 {
+		return fmt.Errorf("unsupported page size %d", h.PageSize)
 	}
 	copy(h.DatabaseID[:], b[16:32])
 	h.CreationTimestamp = getU64(b, 32)
@@ -211,8 +213,10 @@ func (h *PageHeader) deserialize(b []byte) {
 // Page is one 8192-byte disk page.
 type Page []byte
 
-func newPage(id uint64) Page {
-	p := make(Page, pageSize)
+func newPage(id uint64) Page { return newPageSized(id, pageSize) }
+
+func newPageSized(id uint64, size int) Page {
+	p := make(Page, size)
 	var h PageHeader
 	h.PageID = id
 	h.PageType = PageInvalid
@@ -251,6 +255,7 @@ type PagedFile struct {
 	header   DatabaseHeader
 	walHook  pageWriteHook
 	readOnly bool
+	pageSize int
 	// freePages/freeSet track reusable page ids from the NFR1 bitmap chain.
 	// They are rebuilt from disk on open and persisted on every flush.
 	freePages []uint64
@@ -269,13 +274,22 @@ func (pf *PagedFile) ResetCacheStats() { pf.cache.resetStats() }
 
 func (pf *PagedFile) setWALHook(h pageWriteHook) { pf.walHook = h }
 
+func (pf *PagedFile) newPage(id uint64) Page { return newPageSized(id, pf.pageSize) }
+
 func createPagedFile(path string) (*PagedFile, error) {
+	return createPagedFileSized(path, pageSize)
+}
+
+func createPagedFileSized(path string, size int) (*PagedFile, error) {
+	if size < 512 || size > 65536 {
+		return nil, fmt.Errorf("unsupported page size %d", size)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	pf := &PagedFile{path: path, file: f, header: newDatabaseHeader(), freeSet: make(map[uint64]bool), cache: newPageCache(0)}
-	page0 := make(Page, pageSize)
+	pf := &PagedFile{path: path, file: f, pageSize: size, header: newDatabaseHeader(size), freeSet: make(map[uint64]bool), cache: newPageCache(0)}
+	page0 := make(Page, size)
 	pf.header.Checksum = 0
 	pf.header.serialize(page0)
 	pf.header.Checksum = calculateChecksum(page0[:dbHeaderSize])
@@ -290,26 +304,46 @@ func createPagedFile(path string) (*PagedFile, error) {
 // openPagedFileReadOnly opens an existing page file without write access. It
 // is used by the JSON engine's read-only mode, where recovery/undo is refused.
 func openPagedFileReadOnly(path string) (*PagedFile, error) {
+	return openPagedFileMode(path, true)
+}
+
+func openPagedFile(path string) (*PagedFile, error) {
+	return openPagedFileMode(path, false)
+}
+
+func openPagedFileMode(path string, readOnly bool) (*PagedFile, error) {
+	size, err := readPageSizeHint(path)
+	if err != nil {
+		return nil, err
+	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	if st.Size()%pageSize != 0 {
+	if st.Size()%int64(size) != 0 {
 		return nil, fmt.Errorf("database file size is not page aligned")
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY, 0o644)
+	flags := os.O_RDWR
+	if readOnly {
+		flags = os.O_RDONLY
+	}
+	f, err := os.OpenFile(path, flags, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	pf := &PagedFile{path: path, file: f, readOnly: true, freeSet: make(map[uint64]bool), cache: newPageCache(0)}
-	page0, err := pf.readPage(0)
-	if err != nil {
+	pf := &PagedFile{path: path, file: f, pageSize: size, readOnly: readOnly, freeSet: make(map[uint64]bool), cache: newPageCache(0)}
+	page0 := make(Page, size)
+	if _, err := pf.file.ReadAt(page0, 0); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	if err := pf.header.deserialize(page0); err != nil {
 		_ = f.Close()
 		return nil, err
+	}
+	if int(pf.header.PageSize) != size {
+		_ = f.Close()
+		return nil, fmt.Errorf("page size mismatch: header %d, file %d", pf.header.PageSize, size)
 	}
 	stored := pf.header.Checksum
 	pf.header.Checksum = 0
@@ -323,38 +357,23 @@ func openPagedFileReadOnly(path string) (*PagedFile, error) {
 	return pf, nil
 }
 
-func openPagedFile(path string) (*PagedFile, error) {
-	st, err := os.Stat(path)
+// readPageSizeHint reads the header's PageSize field (offset 12) before the
+// full first page can be sized.
+func readPageSizeHint(path string) (int, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	if st.Size()%pageSize != 0 {
-		return nil, fmt.Errorf("database file size is not page aligned")
+	defer f.Close()
+	var buf [16]byte
+	if _, err := io.ReadFull(f, buf[:]); err != nil {
+		return 0, err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, err
+	size := int(binary.LittleEndian.Uint32(buf[12:16]))
+	if size < 512 || size > 65536 {
+		return 0, fmt.Errorf("unsupported page size %d", size)
 	}
-	pf := &PagedFile{path: path, file: f, freeSet: make(map[uint64]bool), cache: newPageCache(0)}
-	page0, err := pf.readPage(0)
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if err := pf.header.deserialize(page0); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	stored := pf.header.Checksum
-	pf.header.Checksum = 0
-	pf.header.serialize(page0)
-	actual := calculateChecksum(page0[:dbHeaderSize])
-	if stored != actual {
-		_ = f.Close()
-		return nil, fmt.Errorf("database header checksum mismatch")
-	}
-	pf.header.Checksum = stored
-	return pf, nil
+	return size, nil
 }
 
 // readPageReadOnly returns a page that callers must not mutate. It avoids the
@@ -375,8 +394,8 @@ func (pf *PagedFile) readPage(id uint64) (Page, error) {
 			return p, nil
 		}
 	}
-	p := make(Page, pageSize)
-	if _, err := pf.file.ReadAt(p, int64(id)*pageSize); err != nil {
+	p := make(Page, pf.pageSize)
+	if _, err := pf.file.ReadAt(p, int64(id)*int64(pf.pageSize)); err != nil {
 		return nil, err
 	}
 	pf.cache.mu.Lock()
@@ -409,8 +428,8 @@ func (pf *PagedFile) pageBeforeImage(id uint64) (Page, error) {
 			return p, nil
 		}
 	}
-	p := make(Page, pageSize)
-	off := int64(id) * pageSize
+	p := make(Page, pf.pageSize)
+	off := int64(id) * int64(pf.pageSize)
 	n, err := pf.file.ReadAt(p, off)
 	if err != nil && err != io.EOF {
 		return nil, err
@@ -418,7 +437,7 @@ func (pf *PagedFile) pageBeforeImage(id uint64) (Page, error) {
 	pf.cache.mu.Lock()
 	pf.cache.stats.ReadAt++
 	pf.cache.mu.Unlock()
-	if n == pageSize {
+	if n == pf.pageSize {
 		return p, nil
 	}
 	if n > 0 {
@@ -427,7 +446,7 @@ func (pf *PagedFile) pageBeforeImage(id uint64) (Page, error) {
 	if id == 0 {
 		return p, nil
 	}
-	before := newPage(id)
+	before := newPageSized(id, pf.pageSize)
 	h := before.header()
 	h.PageType = PageInvalid
 	before.setHeader(h)
@@ -458,7 +477,7 @@ func (pf *PagedFile) writePage(id uint64, p Page) error {
 	if id != 0 {
 		p.seal()
 	}
-	_, err := pf.file.WriteAt(p, int64(id)*pageSize)
+	_, err := pf.file.WriteAt(p, int64(id)*int64(pf.pageSize))
 	if err == nil {
 		pf.cache.mu.Lock()
 		pf.cache.stats.WriteAt++
@@ -515,7 +534,7 @@ func pageImageEqual(a, b Page) bool {
 // writeRecoveryPage bypasses WAL and sealing; recovery has already stamped
 // the page LSN and checksum into the after image.
 func (pf *PagedFile) writeRecoveryPage(id uint64, p Page) error {
-	_, err := pf.file.WriteAt(p, int64(id)*pageSize)
+	_, err := pf.file.WriteAt(p, int64(id)*int64(pf.pageSize))
 	if err == nil {
 		pf.cache.mu.Lock()
 		pf.cache.stats.WriteAt++

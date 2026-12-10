@@ -28,10 +28,10 @@ import (
 var walMaxSegmentSize = 256 << 20
 
 const (
-	walRecHeaderSize         = 41
-	walSegHeaderSize         = 24
-	walSegMagic       uint32 = 0x4b4c5741
-	walSegVersion     uint32 = 1
+	walRecHeaderSize        = 41
+	walSegHeaderSize        = 24
+	walSegMagic      uint32 = 0x4b4c5741
+	walSegVersion    uint32 = 1
 
 	walTypeTxnBegin        uint8 = 1
 	walTypeTxnCommit       uint8 = 2
@@ -885,10 +885,10 @@ func redoPage(pf *PagedFile, r walRecord) error {
 	if err != nil {
 		return err
 	}
-	if img.PageSize != pageSize {
-		return fmt.Errorf("page image size %d does not match page size", img.PageSize)
+	if int(img.PageSize) != pf.pageSize {
+		return fmt.Errorf("page image size %d does not match page size %d", img.PageSize, pf.pageSize)
 	}
-	p := make(Page, pageSize)
+	p := make(Page, pf.pageSize)
 	copy(p, img.After)
 	if img.PageID != 0 {
 		h := p.header()

@@ -10,9 +10,10 @@ import (
 )
 
 func TestJSONChunkRoundTrip(t *testing.T) {
-	for _, size := range []int{0, 1, 100, jsonChunkCapacity - 1, jsonChunkCapacity, jsonChunkCapacity + 1, 100000} {
+	chunkCap := jsonChunkCapacityFor(pageSize)
+	for _, size := range []int{0, 1, 100, chunkCap - 1, chunkCap, chunkCap + 1, 100000} {
 		payload := bytes.Repeat([]byte{byte('a' + size%26)}, size)
-		chunks, err := splitJSONDoc(payload)
+		chunks, err := splitJSONDoc(payload, chunkCap)
 		if err != nil {
 			t.Fatalf("size %d: %v", size, err)
 		}
@@ -58,7 +59,7 @@ func TestJSONDocRefRoundTrip(t *testing.T) {
 
 func TestJSONChunkRejectsInvalid(t *testing.T) {
 	page := newPage(1)
-	if err := writeJSONChunk(page, 1, 0, make([]byte, jsonChunkCapacity+1), 0); err == nil ||
+	if err := writeJSONChunk(page, 1, 0, make([]byte, jsonChunkCapacityFor(pageSize)+1), 0); err == nil ||
 		!strings.Contains(err.Error(), "too large") {
 		t.Fatalf("oversize chunk err = %v", err)
 	}
@@ -71,7 +72,7 @@ func TestJSONChunkRejectsInvalid(t *testing.T) {
 	h := page.header()
 	h.PageType = jsonChunkPageType
 	page.setHeader(h)
-	putU32(page, pageHeaderSize+12, uint32(jsonChunkCapacity+1))
+	putU32(page, pageHeaderSize+12, uint32(jsonChunkCapacityFor(pageSize)+1))
 	if _, _, _, _, err := readJSONChunk(page); err == nil {
 		t.Fatal("invalid usedLen accepted")
 	}

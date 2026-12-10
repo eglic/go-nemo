@@ -163,28 +163,40 @@ func TestJSONEngineFreePages(t *testing.T) {
 	if err := j.CreateCollection("c", nil); err != nil {
 		t.Fatal(err)
 	}
-	payload := bytes.Repeat([]byte("z"), 200000)
-	id, err := j.NewDocument("c", payload)
+	// 大批文档删除后，chunk/树页必须回到空闲位图并在重开后复用（文件不truncate）。
+	payload := bytes.Repeat([]byte("z"), 300)
+	payloads := make([][]byte, 2000)
+	for i := range payloads {
+		payloads[i] = payload
+	}
+	ids, err := j.InsertDocuments("c", payloads)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := j.DeleteDocument("c", id); err != nil {
+	sizeBeforeDelete := fileSize(t, filepath.Join(dir, "json.nm"))
+	if _, err := j.DeleteDocuments("c", ids, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
 	sizeAfterDelete := fileSize(t, filepath.Join(dir, "json.nm"))
+	if sizeAfterDelete != sizeBeforeDelete {
+		t.Fatalf("delete shrank file unexpectedly: %d -> %d", sizeBeforeDelete, sizeAfterDelete)
+	}
 
 	j, err = openJSONEngine(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer j.Close()
-	if _, err := j.NewDocument("c", payload); err != nil {
+	if free := j.pf.freePageCount(); free == 0 {
+		t.Fatal("free bitmap empty after deleting all documents")
+	}
+	if _, err := j.InsertDocuments("c", payloads); err != nil {
 		t.Fatal(err)
 	}
-	if got := fileSize(t, filepath.Join(dir, "json.nm")); got > sizeAfterDelete+pageSize {
+	if got := fileSize(t, filepath.Join(dir, "json.nm")); got > sizeAfterDelete+2*int64(pageSize) {
 		t.Fatalf("freed pages not reused: %d -> %d", sizeAfterDelete, got)
 	}
 }
@@ -196,4 +208,36 @@ func fileSize(t *testing.T, path string) int64 {
 		t.Fatal(err)
 	}
 	return st.Size()
+}
+
+// TestJSONPageSizeCompatibility: json.nm keeps its own page size; files created
+// before the 1.5KB default (8KB/2KB) stay readable.
+func TestJSONPageSizeCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	j, err := openJSONEngineWithPageSize(dir, 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CreateCollection("c", nil); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := encodeJSONDocument(jsonTestNode(t, `{"id":1,"name":"legacy"}`))
+	if _, err := j.NewDocument("c", payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJSONEngine(dir) // default 1536, file stays 8192
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if j.pf.pageSize != 8192 {
+		t.Fatalf("page size = %d, want 8192", j.pf.pageSize)
+	}
+	got, _, err := j.GetDocument("c", 1)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("legacy doc read: err=%v equal=%v", err, string(got) == string(payload))
+	}
 }
