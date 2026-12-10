@@ -27,7 +27,7 @@ var (
 )
 
 const (
-	stateFormatVersion = 8
+	stateFormatVersion = 9
 	catalogVersion     = 1
 )
 
@@ -224,15 +224,23 @@ func tableSchemaEntries(tables map[string]*Table, schemas map[string]uint32) map
 	return entries
 }
 
-// serializeStatePayload writes the NST1 payload (FORMAT_VERSION = 2).
+// serializeStatePayload writes the default space's NST1 payload.
 func serializeStatePayload(d *DB) ([]byte, error) {
-	return serializeStatePayloadWith(d, nil)
+	return serializeSpaceState(d, d.nemo, nil)
 }
 
-// serializeStatePayloadWith writes SQL state, optionally taking table rows
-// from a commit overlay instead of the shared tables. This keeps the NST1
-// record count aligned with the page images written by the same commit.
+// serializeStatePayloadWith writes the default space's payload using
+// optional commit overlays.
 func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, error) {
+	return serializeSpaceState(d, d.nemo, overrides)
+}
+
+// serializeSpaceState writes one space's NST1 payload. Only the default
+// space carries the database-wide sections (sequences, views, schemas, enums,
+// salt); every space writes its own tables, indexes and constraints keyed by
+// the master-assigned object id.
+func serializeSpaceState(d *DB, ns *nemoSpace, overrides map[string]*Table) ([]byte, error) {
+	globals := ns == d.nemo
 	w := &binWriter{}
 	w.raw(stateMagic[:])
 	w.u32(stateFormatVersion)
@@ -253,6 +261,9 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 		}
 	}
 	tableSchemaNames := sortedKeys(tableSchemas)
+	if !globals {
+		seqNames, schemaNames, tableSchemaNames = nil, nil, nil
+	}
 	w.u32(uint32(len(seqNames) + len(schemaNames) + len(tableSchemaNames)))
 	for _, name := range seqNames {
 		s := d.sequences[name]
@@ -306,15 +317,19 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 	}
 
 	tableNames := sortedKeys(d.tables)
-	tableNames = filterStrings(tableNames, func(name string) bool { return !d.tables[name].External })
+	tableNames = filterStrings(tableNames, func(name string) bool {
+		t := d.tables[name]
+		return !t.External && t.SpaceID == ns.id
+	})
 	w.u32(uint32(len(tableNames)))
 	for _, name := range tableNames {
+		objectID := d.tables[name].ObjectID
 		t := d.tables[name]
 		if overlay := overrides[name]; overlay != nil {
 			t = overlay
 		}
 		t.mu.RLock()
-		w.str(bareTableName(name))
+		w.u64(objectID)
 		w.u64(t.AutoColIdx)
 		w.str(t.AutoSeqName)
 		w.u32(uint32(len(t.Cols)))
@@ -383,12 +398,15 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 		t.mu.RUnlock()
 	}
 
-	indexNames := sortedKeys(d.indexes)
+	indexNames := filterStrings(sortedKeys(d.indexes), func(name string) bool {
+		t := d.tables[d.indexes[name].Table]
+		return t != nil && !t.External && t.SpaceID == ns.id
+	})
 	w.u32(uint32(len(indexNames)))
 	for _, name := range indexNames {
 		idx := d.indexes[name]
 		w.str(idx.Name)
-		w.str(bareTableName(idx.Table))
+		w.u64(d.tables[idx.Table].ObjectID)
 		w.str(idx.Column)
 		if idx.Unique {
 			w.u8(1)
@@ -404,12 +422,15 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 
 	// Constraints used to live in constraints.json; v4 keeps them in the
 	// state payload so DDL and CHECK/FK metadata share one WAL transaction.
-	constraintTables := sortedKeys(d.constraints)
+	constraintTables := filterStrings(sortedKeys(d.constraints), func(name string) bool {
+		t := d.tables[name]
+		return t != nil && !t.External && t.SpaceID == ns.id
+	})
 	w.u32(uint32(len(constraintTables)))
 	for _, table := range constraintTables {
 		list := append([]columnConstraint(nil), d.constraints[table]...)
 		sort.Slice(list, func(i, j int) bool { return list[i].Column < list[j].Column })
-		w.str(table)
+		w.u64(d.tables[table].ObjectID)
 		w.u32(uint32(len(list)))
 		for _, c := range list {
 			w.str(c.Column)
@@ -419,6 +440,9 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 		}
 	}
 	enumNames := sortedKeys(d.enums)
+	if !globals {
+		enumNames = nil
+	}
 	w.u32(uint32(len(enumNames)))
 	for _, name := range enumNames {
 		e := d.enums[name]
@@ -428,13 +452,19 @@ func serializeStatePayloadWith(d *DB, overrides map[string]*Table) ([]byte, erro
 			w.str(v)
 		}
 	}
-	w.str(d.passwordSalt)
+	if globals {
+		w.str(d.passwordSalt)
+	} else {
+		w.str("")
+	}
 	return w.b, nil
 }
 
-// deserializeStatePayload loads the NST1 payload. Rows still need to be read
-// from their record identifiers by the caller.
-func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string, map[string]*Table, map[string]*IndexMeta, map[string]uint32, map[string][]columnConstraint, map[string]*EnumDef, string, error) {
+// deserializeSpaceState loads one space's NST1 payload. Table, index and
+// constraint entries are keyed by object id; the master supplies the logical
+// schema/name for every id. Rows still need to be read from their record
+// identifiers by the caller.
+func (d *DB) deserializeSpaceState(b []byte, ns *nemoSpace) (map[string]*Sequence, map[string]string, map[string]*Table, map[string]*IndexMeta, map[string]uint32, map[string][]columnConstraint, map[string]*EnumDef, string, error) {
 	if len(b) < len(stateMagic) || string(b[:8]) != string(stateMagic[:]) {
 		return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("invalid NEMOSTA1 magic")
 	}
@@ -443,6 +473,7 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	if version != stateFormatVersion {
 		return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("unsupported state version %d", version)
 	}
+	byObject := d.masterNemoTables()
 	sequences := make(map[string]*Sequence)
 	n := r.u32()
 	for i := uint32(0); i < n; i++ {
@@ -499,9 +530,18 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	for i := uint32(0); i < n; i++ {
 		t := &Table{}
 		var err error
-		if t.Name, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, "", err
+		objectID := r.u64()
+		mt, ok := byObject[objectID]
+		if !ok {
+			return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: object id %d is not registered in master", objectID)
 		}
+		if mt.Space != ns.name {
+			return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: table %s.%s belongs to space %s, not %s", mt.Schema, mt.Name, mt.Space, ns.name)
+		}
+		t.Name = masterTableInternalName(mt)
+		t.ObjectID = objectID
+		t.SpaceID = ns.id
+		t.pf = ns.pf
 		t.AutoColIdx = r.u64()
 		if t.AutoSeqName, err = r.str(); err != nil {
 			return nil, nil, nil, nil, nil, nil, nil, "", err
@@ -632,9 +672,12 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 		if idx.Name, err = r.str(); err != nil {
 			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
-		if idx.Table, err = r.str(); err != nil {
-			return nil, nil, nil, nil, nil, nil, nil, "", err
+		tableID := r.u64()
+		mt, ok := byObject[tableID]
+		if !ok {
+			return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: index %s references unknown object %d", idx.Name, tableID)
 		}
+		idx.Table = masterTableInternalName(mt)
 		if idx.Column, err = r.str(); err != nil {
 			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
@@ -648,12 +691,15 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	if version >= 4 {
 		n = r.u32()
 		for i := uint32(0); i < n; i++ {
-			table, err := r.str()
-			if err != nil {
-				return nil, nil, nil, nil, nil, nil, nil, "", err
+			tableID := r.u64()
+			mt, ok := byObject[tableID]
+			if !ok {
+				return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("state: constraint references unknown object %d", tableID)
 			}
+			table := masterTableInternalName(mt)
 			count := r.u32()
 			list := make([]columnConstraint, 0, count)
+			var err error
 			for j := uint32(0); j < count; j++ {
 				var c columnConstraint
 				if c.Column, err = r.str(); err != nil {
@@ -708,18 +754,30 @@ func deserializeStatePayload(b []byte) (map[string]*Sequence, map[string]string,
 	if !r.empty() {
 		return nil, nil, nil, nil, nil, nil, nil, "", fmt.Errorf("trailing bytes in state payload")
 	}
-	// NST1 stores bare table names for legacy compatibility. Restore Go's
-	// internal schema-qualified keys from the reserved table/schema entries.
-	restoredTables := make(map[string]*Table, len(tables))
-	for bare, t := range tables {
-		internal := internalTableName(bare, schemas, tableSchemas)
-		t.Name = internal
-		restoredTables[internal] = t
+	return sequences, views, tables, indexes, schemas, constraints, enums, passwordSalt, nil
+}
+
+// masterTableInternalName is the registry-side internal name: bare for the
+// main schema, qualified for every other schema.
+func masterTableInternalName(mt MasterTable) string {
+	if mt.Schema == "" || mt.Schema == "main" {
+		return mt.Name
 	}
-	for _, idx := range indexes {
-		idx.Table = internalTableName(idx.Table, schemas, tableSchemas)
+	return mt.Schema + "." + mt.Name
+}
+
+// masterNemoTables indexes the registered NEMO tables by object id.
+func (d *DB) masterNemoTables() map[uint64]MasterTable {
+	out := make(map[uint64]MasterTable)
+	if d.master == nil {
+		return out
 	}
-	return sequences, views, restoredTables, indexes, schemas, constraints, enums, passwordSalt, nil
+	for _, mt := range d.master.Tables {
+		if mt.Engine == "nemo" {
+			out[mt.ObjectID] = mt
+		}
+	}
+	return out
 }
 
 // Catalog serialization. The payload matches CatalogSerializer::save: IDs are

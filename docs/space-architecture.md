@@ -1,6 +1,6 @@
 # 多 Space 架构设计（0.4）
 
-状态：**架构冻结；Phase 1 路由骨架、Phase 2 NemoSpace 已实现，Phase 3 进行中（自定义 NEMO space 只能打开空文件，尚无表路由）。**本文只定抽象和边界，不描述当前补丁式实现。
+状态：**架构冻结；Phase 1/2 已实现，Phase 3 主体完成（自定义 NEMO space 可建表、读写与恢复，state v9）。**本文只定抽象和边界，不描述当前补丁式实现。
 表分区、跨引擎表移动不在范围内。
 
 ## 1. 目标
@@ -27,8 +27,7 @@
 
 - NEMO 只有 `DB.pf` 一个 `PagedFile`，表、索引、页、WAL、checkpoint 都绑定它；
 - JSON/FIFO 各一个全局实例；
-- master 有 tablespace/table 记录，但执行器没有按它路由；
-- NEMO 自定义 space 已能物化空 `PagedFile`（`CREATE NEMO SPACE` + `OpenNemoSpace`），但还不能建表；LOG ROTATE 能建文件；
+- 自定义 NEMO space 可建表、读写、恢复；JSON/FIFO 仍单实例；
 - 表定义在 master 与引擎本地 catalog 有重复，缺少统一校验。
 
 本设计完成后，上述“单实例”假设全部移除。
@@ -255,8 +254,8 @@ archive 必须：
 - 仍只有默认 space，行为不变；
 - 全量回归通过。
 
-当前：`ResolveTable` / `ResolveQualifiedTable` / `Spaces()` 已实现；`TableRef.LocalID` 是过渡
-占位字段（等于 object_id），Phase 3 删除；尚未接 read/write 路由。
+当前：`ResolveTable` / `ResolveQualifiedTable` / `Spaces()` 已实现，read/write 已按表所属
+space 路由；`TableRef.LocalID` 是过渡占位字段（等于 object_id），待删除。
 
 ### Phase 2：NEMO 单 space 拆分
 
@@ -267,15 +266,14 @@ archive 必须：
 
 ### Phase 3：NEMO 多 space + 全局 WAL
 
-- WAL space_id；✅ 页图载荷带 SpaceID、脏页表带 SpaceID、恢复按 space 分发（NEMO 仍只开默认 space）
-- NemoSpace 文件物化/SpaceManager.OpenNemoSpace；✅ 仍只支持空自定义空间
-- 多 space 表路由/提交/恢复仍待做；
-- 多 PagedFile；
-- 跨 space 事务/JOIN；
-- DDL `IN SPACE`；
-- recovery/checkpoint/VACUUM；
-- 全局 checkpoint 指针固定 `master.nm`（§5.2）；
-- DDL `state` 状态机（§5.4）。
+- WAL space_id；✅ 页图载荷带 SpaceID、脏页表带 SpaceID、恢复按 space 分发
+- NemoSpace 文件物化/SpaceManager.OpenNemoSpace；✅ 启动时打开 master 登记的全部 NEMO space
+- 多 PagedFile；✅ 每 space 一个句柄，页/索引/state 链各自独立
+- 跨 space 事务/JOIN；✅ 单一全局 WAL + 统一提交
+- DDL `IN SPACE`；✅ `CREATE TABLE ... IN NEMO SPACE`
+- recovery/checkpoint 按 space；✅ VACUUM 仍未遍历
+- 全局 checkpoint 指针固定 `master.nm`（§5.2）；✅
+- DDL `state` 状态机（§5.4）；✅ creating→active 与启动修复
 
 ### Phase 4：JSON/FIFO 多 space
 

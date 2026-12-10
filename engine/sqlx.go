@@ -224,6 +224,8 @@ type xddl struct {
 	FIFORetry       int
 	FIFORetrySet    bool
 	FIFOFailAction  uint8
+	Space           string
+	SpaceEngine     string
 	Log             bool
 	LogSegment      int
 	LogIndexes      [][]string
@@ -1848,6 +1850,28 @@ func (p *xparser) parseCreate() (xstmt, error) {
 			} else {
 				return nil, fmt.Errorf("COMMENT expects a string")
 			}
+		}
+		if p.acceptKw("IN") {
+			engine := "nemo"
+			switch {
+			case p.acceptKw("NEMO"):
+				engine = "nemo"
+			case p.acceptKw("JSON"):
+				engine = "json"
+			case p.acceptKw("FIFO"):
+				engine = "fifo"
+			case p.acceptKw("LOG"):
+				engine = "log"
+			}
+			if err := p.expectKw("SPACE"); err != nil {
+				return nil, err
+			}
+			name, err := p.ident()
+			if err != nil {
+				return nil, err
+			}
+			s.SpaceEngine = engine
+			s.Space = strings.ToLower(name)
 		}
 		if logTable {
 			for p.cur().kind != tokEOF && !p.sym(";") {

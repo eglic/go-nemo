@@ -112,6 +112,15 @@ func TestUncommittedOverlayNotPersistedByLaterCommit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cleanDir, "main.nm"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The registry lives in master.ms; copying only the data file would drop
+	// the logical table definitions.
+	registry, err := os.ReadFile(filepath.Join(dir, "master.ms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cleanDir, "master.ms"), registry, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	clean, err := Open(cleanDir)
 	if err != nil {
 		t.Fatal(err)

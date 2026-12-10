@@ -42,6 +42,8 @@ type Table struct {
 	pf *PagedFile
 	// SpaceID is the master-assigned space this table lives in.
 	SpaceID uint64
+	// ObjectID is the master-assigned stable identity of this table.
+	ObjectID uint64
 	// base backs a lazy transaction view. Unmaterialized rows resolve through
 	// the version store at snapshotTS.
 	base       *Table
@@ -323,6 +325,9 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if id, ok := mcat.spaceID("nemo", "main"); ok {
 		d.nemo.id = id
 	}
+	if err := d.openNemoSpaces(); err != nil {
+		return fail(err)
+	}
 	for _, fn := range opts.HostFunctions {
 		if err := d.registerHostFunction(fn); err != nil {
 			return fail(err)
@@ -375,6 +380,9 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 			return cleanup(err)
 		}
 	}
+	if err := d.repairMasterStates(); err != nil {
+		return cleanup(err)
+	}
 	// Sidecars load after NST1 has populated tables and indexes. Logical row
 	// ids must be restored before index roots, otherwise a B+ tree would
 	// resolve to different rows after reopen.
@@ -391,7 +399,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if err := pf.initFreePages(); err != nil {
 		return cleanup(err)
 	}
-	pf.setWALHook(d.logPageWrite)
+	d.installWALHooks()
 	if max := wm.maxTransactionID(); max > d.nextTx {
 		d.nextTx = max
 	}
@@ -526,16 +534,39 @@ func (d *DB) recoverySpace(spaceID uint64) (*PagedFile, error) {
 	return nil, fmt.Errorf("WAL references unknown space %d", spaceID)
 }
 
-// logPageWrite writes a physical before/after page image to WAL before data.nm
-// is modified. d.mu is held by the caller while pages are persisted.
-func (d *DB) logPageWrite(id uint64, before, after Page) (uint64, error) {
-	payload := makePageImagePayload(d.nemo.id, id, before, after)
+// installWALHooks wires every open NEMO space to a page-write hook tagged with
+// that space's id, so one WAL can route images back to their own file.
+func (d *DB) installWALHooks() {
+	for _, ns := range d.nemoSpaceList() {
+		ns := ns
+		ns.pf.setWALHook(func(id uint64, before, after Page) (uint64, error) {
+			return d.logPageWriteFor(ns, id, before, after)
+		})
+	}
+}
+
+// logPageWriteFor writes a physical before/after page image tagged with the
+// owning space id. d.mu is held by the caller while pages are persisted.
+func (d *DB) logPageWriteFor(ns *nemoSpace, id uint64, before, after Page) (uint64, error) {
+	payload := makePageImagePayload(ns.id, id, before, after)
 	return d.wal.append(walTypePageWrite, d.walTxn, payload)
 }
 
-// loadPages restores tables, sequences, views and indexes from data.nm.
+// loadPages restores the local catalogs of every open NEMO space.
 func (d *DB) loadPages() error {
-	pages, err := d.nemo.pf.chainPages(d.nemo.pf.header.MetadataRootPage, pageStateMagic)
+	for _, ns := range d.nemoSpaceList() {
+		if err := d.loadSpaceState(ns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadSpaceState merges one space's local catalog into the DB-wide maps. The
+// master supplies each object's schema/name; the space file only carries the
+// physical roots and column layout.
+func (d *DB) loadSpaceState(ns *nemoSpace) error {
+	pages, err := ns.pf.chainPages(ns.pf.header.MetadataRootPage, pageStateMagic)
 	if err != nil {
 		return fmt.Errorf("load SQL state: %w", err)
 	}
@@ -546,21 +577,25 @@ func (d *DB) loadPages() error {
 	if err != nil {
 		return err
 	}
-	sequences, views, tables, indexes, schemas, constraints, enums, passwordSalt, err := deserializeStatePayload(payload)
+	sequences, views, tables, indexes, schemas, constraints, enums, passwordSalt, err := d.deserializeSpaceState(payload, ns)
 	if err != nil {
 		return err
 	}
-	if len(schemas) > 0 {
-		d.schemas = schemas
+	if ns == d.nemo {
+		if len(schemas) > 0 {
+			d.schemas = schemas
+		}
+		d.sequences = sequences
+		d.views = views
+		d.enums = enums
+		d.passwordSalt = passwordSalt
 	}
-	for _, t := range tables {
+	for name, t := range tables {
 		// Coarse-grained storage: keep only the physical handles resident.
 		// Row values are decoded from their disk page on first access and
 		// cached in the bounded window, so opening a large table loads no
 		// rows into memory.
 		t.db = d
-		t.pf = d.nemo.pf
-		t.SpaceID = d.nemo.id
 		if len(t.RecordIDs) == 0 && t.RootPage != 0 {
 			if err := d.loadTableHandles(t); err != nil {
 				return err
@@ -575,14 +610,14 @@ func (d *DB) loadPages() error {
 		// the process, so the version needs no in-memory row value yet.
 		t.ensureRowIDsDisk()
 		d.bindTableLoader(t)
+		d.tables[name] = t
 	}
-	d.sequences = sequences
-	d.views = views
-	d.tables = tables
-	d.indexes = indexes
-	d.constraints = constraints
-	d.enums = enums
-	d.passwordSalt = passwordSalt
+	for name, idx := range indexes {
+		d.indexes[name] = idx
+	}
+	for name, list := range constraints {
+		d.constraints[name] = list
+	}
 	return nil
 }
 
@@ -771,39 +806,23 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 		}
 	}
 
-	// 2. NST1 state chain.
-	stateBytes, err := serializeStatePayloadWith(d, overrides)
-	if err != nil {
-		return err
-	}
-	root := d.nemo.pf.header.MetadataRootPage
-	if root == 0 {
-		id, p, err := d.nemo.pf.allocatePage()
+	// 2. NST1 state chains, one per open space. Only the default space carries
+	// the database-wide sections; every space persists its own tables.
+	for _, ns := range d.nemoSpaceList() {
+		stateBytes, err := serializeSpaceState(d, ns, overrides)
 		if err != nil {
 			return err
 		}
-		root = id
-		d.nemo.pf.header.MetadataRootPage = root
-		_ = p
-	}
-	pages, err := d.nemo.pf.chainPages(root, pageStateMagic)
-	if err != nil {
-		pages = nil
-	}
-	pages, err = writeChainBytes(d.nemo.pf, root, pageStateMagic, stateBytes)
-	if err != nil {
-		return err
-	}
-	for _, p := range pages {
-		if err := d.nemo.pf.writePageDirty(p.header().PageID, p); err != nil {
+		if err := d.writeStateChain(ns, stateBytes); err != nil {
 			return err
 		}
 	}
 
-	// 3. NCAT1 catalog chain.
+	// 3. NCAT1 catalog mirror. It describes the default space only; each custom
+	// space's NST1 chain is its own physical catalog.
 	catalogTables := make(map[string]*Table, len(d.tables))
 	for name, t := range d.tables {
-		if !t.External {
+		if !t.External && t.SpaceID == d.nemo.id {
 			catalogTables[name] = t
 		}
 	}
@@ -826,11 +845,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 		catRoot = id
 		d.nemo.pf.header.CatalogRootPage = catRoot
 	}
-	catPages, err := d.nemo.pf.chainPages(catRoot, pageCatalogMagic)
-	if err != nil {
-		catPages = nil
-	}
-	catPages, err = writeChainBytes(d.nemo.pf, catRoot, pageCatalogMagic, catBytes)
+	catPages, err := writeChainBytes(d.nemo.pf, catRoot, pageCatalogMagic, catBytes)
 	if err != nil {
 		return err
 	}
@@ -855,10 +870,12 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 		d.pendingVersionRoot = root
 	}
 
-	// 6. Free page bitmap. Must come last: it may allocate its own metadata
-	// pages, and its contents describe the page set after all rewrites above.
-	if err := d.nemo.pf.persistFreeBitmap(); err != nil {
-		return err
+	// 6. Free page bitmap per space. Must come last: it may allocate its own
+	// metadata pages, and its contents describe each file after the rewrites.
+	for _, ns := range d.nemoSpaceList() {
+		if err := ns.pf.persistFreeBitmap(); err != nil {
+			return err
+		}
 	}
 	// Persist the MVCC watermark alongside the version log. legacy readers
 	// ignore these header bytes, so the layout stays compatible.
@@ -869,7 +886,36 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	} else {
 		d.nemo.pf.header.VersionLogRoot = d.versionLogRoot
 	}
-	return d.nemo.pf.flushHeader()
+	for _, ns := range d.nemoSpaceList() {
+		if err := ns.pf.flushHeader(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeStateChain rewrites a space's NST1 chain in place, allocating the chain
+// root on first use.
+func (d *DB) writeStateChain(ns *nemoSpace, stateBytes []byte) error {
+	root := ns.pf.header.MetadataRootPage
+	if root == 0 {
+		id, _, err := ns.pf.allocatePage()
+		if err != nil {
+			return err
+		}
+		root = id
+		ns.pf.header.MetadataRootPage = root
+	}
+	pages, err := writeChainBytes(ns.pf, root, pageStateMagic, stateBytes)
+	if err != nil {
+		return err
+	}
+	for _, p := range pages {
+		if err := ns.pf.writePageDirty(p.header().PageID, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Flush persists all in-memory state to data.nm inside an implicit WAL
@@ -960,9 +1006,11 @@ func (d *DB) checkpointLocked(compact bool) error {
 	if err := d.wal.flush(); err != nil {
 		return err
 	}
-	d.nemo.pf.header.CheckpointLSN = beginLSN
-	if err := d.nemo.pf.flushHeader(); err != nil {
-		return err
+	for _, ns := range d.nemoSpaceList() {
+		ns.pf.header.CheckpointLSN = beginLSN
+		if err := ns.pf.flushHeader(); err != nil {
+			return err
+		}
 	}
 	if err := writeMasterRecord(filepath.Join(d.dir, "master.nm"), beginLSN); err != nil {
 		return err
@@ -1044,6 +1092,7 @@ func (d *DB) Close() error {
 			continue
 		}
 		if sp.pf != nil {
+			sp.pf.setWALHook(nil)
 			_ = sp.pf.close()
 		}
 		delete(d.nemoSpaces, name)

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -139,37 +140,78 @@ func (d *DB) EnsureSpaceFile(engine, name string) error {
 	return nil
 }
 
-// OpenNemoSpace opens or creates an empty NEMO space. Only spaces without a
-// local catalog are accepted until Phase 3 table routing lands.
+// OpenNemoSpace opens a registered NEMO space, materializing an empty file
+// for spaces that were just created.
 func (m *SpaceManager) OpenNemoSpace(name string) (*nemoSpace, error) {
-	sp, ok := m.Get("nemo", name)
-	if !ok {
-		return nil, fmt.Errorf("space nemo.%s does not exist", name)
-	}
-	m.db.mu.RLock()
 	if ns := m.db.nemoSpaces[name]; ns != nil {
-		m.db.mu.RUnlock()
 		return ns, nil
 	}
-	m.db.mu.RUnlock()
-	path := m.Path(sp)
-	pf, err := openPagedFile(path)
+	for _, sp := range m.db.MasterSpaces() {
+		if sp.Engine == "nemo" && sp.Name == name {
+			return m.db.openNemoSpace(sp)
+		}
+	}
+	return nil, fmt.Errorf("space nemo.%s does not exist", name)
+}
+
+// openNemoSpaces opens every NEMO space registered in master so recovery,
+// state loading and table routing can address the whole database.
+func (d *DB) openNemoSpaces() error {
+	for _, sp := range d.MasterSpaces() {
+		if sp.Engine != "nemo" {
+			continue
+		}
+		if _, err := d.openNemoSpace(sp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// openNemoSpace opens one registry space (or returns the cached handle).
+func (d *DB) openNemoSpace(sp MasterSpace) (*nemoSpace, error) {
+	if ns := d.nemoSpaces[sp.Name]; ns != nil {
+		return ns, nil
+	}
+	path := filepath.Join(d.dir, sp.File)
+	var pf *PagedFile
+	var err error
+	if d.readOnly {
+		pf, err = openPagedFileReadOnly(path)
+	} else {
+		pf, err = openPagedFile(path)
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("space nemo.%s: %w", sp.Name, err)
+	}
+	if pf.pageSize != sp.PageSize {
+		_ = pf.close()
+		return nil, fmt.Errorf("space nemo.%s page size %d does not match master %d", sp.Name, pf.pageSize, sp.PageSize)
 	}
 	if err := pf.initFreePages(); err != nil {
 		_ = pf.close()
 		return nil, err
 	}
-	if pf.header.MetadataRootPage != 0 {
-		_ = pf.close()
-		return nil, fmt.Errorf("NEMO space %s already contains tables; routing not implemented", name)
-	}
-	ns := &nemoSpace{id: sp.ID, name: name, file: sp.File, pageSize: pf.pageSize, pf: pf}
-	m.db.mu.Lock()
-	m.db.nemoSpaces[name] = ns
-	m.db.mu.Unlock()
+	ns := &nemoSpace{id: sp.ID, name: sp.Name, file: sp.File, pageSize: pf.pageSize, pf: pf}
+	d.nemoSpaces[sp.Name] = ns
 	return ns, nil
+}
+
+// nemoSpaceList returns the default space first, then custom spaces in name
+// order so state serialization and flush stay deterministic.
+func (d *DB) nemoSpaceList() []*nemoSpace {
+	out := []*nemoSpace{d.nemo}
+	names := make([]string, 0, len(d.nemoSpaces))
+	for name := range d.nemoSpaces {
+		if name != d.nemo.name {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		out = append(out, d.nemoSpaces[name])
+	}
+	return out
 }
 
 // closeNemoSpaceForDrop closes a cached custom NEMO space before its file is

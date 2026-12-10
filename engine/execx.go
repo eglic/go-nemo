@@ -824,6 +824,30 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		return Result{}, d.DropSchema(s.Name)
 	case "CREATE_TABLE":
 		d.mu.Lock()
+		ns := d.nemo
+		spaceName := ""
+		if s.Space != "" {
+			if s.SpaceEngine != "" && s.SpaceEngine != "nemo" {
+				d.mu.Unlock()
+				return Result{}, fmt.Errorf("CREATE %s TABLE ... IN SPACE is not implemented", strings.ToUpper(s.SpaceEngine))
+			}
+			sp, ok := d.Spaces().Get("nemo", s.Space)
+			if !ok {
+				d.mu.Unlock()
+				return Result{}, wrapError(ErrorNotFound, ErrNotFound, "space nemo.%s does not exist", s.Space)
+			}
+			if sp.State != "active" && sp.State != "empty" {
+				d.mu.Unlock()
+				return Result{}, fmt.Errorf("space nemo.%s is not active", s.Space)
+			}
+			opened, err := d.Spaces().OpenNemoSpace(s.Space)
+			if err != nil {
+				d.mu.Unlock()
+				return Result{}, err
+			}
+			ns = opened
+			spaceName = s.Space
+		}
 		if _, ok := d.tables[s.Name]; ok {
 			d.mu.Unlock()
 			if s.IfNotExists {
@@ -839,7 +863,7 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			d.mu.Unlock()
 			return Result{}, err
 		}
-		t := &Table{Name: s.Name, Comment: s.TableComment, UniqueGroups: s.TableUniques, PrimaryKey: s.TablePrimaryKey, pf: d.nemo.pf, SpaceID: d.nemo.id}
+		t := &Table{Name: s.Name, Comment: s.TableComment, UniqueGroups: s.TableUniques, PrimaryKey: s.TablePrimaryKey, pf: ns.pf, SpaceID: ns.id}
 		for i, c := range s.Columns {
 			if err := tableColumnError(c); err != nil {
 				d.mu.Unlock()
@@ -908,6 +932,16 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 				}
 			}
 		}
+		schema, name, space := d.masterTableParts(s.Name, "nemo")
+		if spaceName != "" {
+			space = spaceName
+		}
+		objectID, err := d.RegisterMasterTableState(schema, name, "nemo", space, s.TableComment, "creating", s.Columns)
+		if err != nil {
+			d.mu.Unlock()
+			return Result{}, err
+		}
+		t.ObjectID = objectID
 		d.tables[s.Name] = t
 		d.bindTableLoader(t)
 		for _, c := range t.Cols {
@@ -920,11 +954,7 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		if err := d.Flush(); err != nil {
 			return Result{}, err
 		}
-		schema, name, space := d.masterTableParts(s.Name, "nemo")
-		if _, err := d.RegisterMasterTable(schema, name, "nemo", space, s.TableComment, s.Columns); err != nil {
-			return Result{}, err
-		}
-		return Result{}, nil
+		return Result{}, d.SetMasterTableState(schema, name, "active")
 	case "DROP_TABLE":
 		if !d.hasNemoTable(s.Name) {
 			if eng, c, ok := d.jsonCollection(s.Name); ok {

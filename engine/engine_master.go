@@ -738,6 +738,11 @@ func (d *DB) DropSpace(engine, name string) error {
 	if d.master.Spaces[i].Builtin {
 		return fmt.Errorf("cannot drop builtin space %s.%s", engine, name)
 	}
+	for _, t := range d.master.Tables {
+		if t.Engine == engine && t.Space == name {
+			return fmt.Errorf("space %s.%s is not empty: table %s.%s lives in it", engine, name, t.Schema, t.Name)
+		}
+	}
 	file := d.master.Spaces[i].File
 	d.master.Spaces = append(d.master.Spaces[:i], d.master.Spaces[i+1:]...)
 	if err := d.masterSaveLocked(); err != nil {
@@ -1034,9 +1039,16 @@ func (d *DB) MasterTables() []MasterTable {
 	return out
 }
 
-// RegisterMasterTable adds or updates a table definition and increments its
-// version. Object IDs are stable.
+// RegisterMasterTable adds or updates an active table definition. Object IDs
+// are stable.
 func (d *DB) RegisterMasterTable(schema, name, engine, space, definition string, cols []Column) (uint64, error) {
+	return d.RegisterMasterTableState(schema, name, engine, space, definition, "active", cols)
+}
+
+// RegisterMasterTableState is RegisterMasterTable with an explicit lifecycle
+// state. Physical creation registers "creating" first and flips it to
+// "active" once the local catalog holds the object.
+func (d *DB) RegisterMasterTableState(schema, name, engine, space, definition, state string, cols []Column) (uint64, error) {
 	d.masterMu.Lock()
 	defer d.masterMu.Unlock()
 	if d.master == nil {
@@ -1053,7 +1065,7 @@ func (d *DB) RegisterMasterTable(schema, name, engine, space, definition string,
 		t := &d.master.Tables[i]
 		if t.Schema == schema && t.Name == name {
 			t.Version++
-			t.State = "active"
+			t.State = state
 			t.Engine, t.Space, t.Definition, t.Columns = engine, space, definition, mcols
 			if err := d.masterSaveLocked(); err != nil {
 				return 0, err
@@ -1063,11 +1075,80 @@ func (d *DB) RegisterMasterTable(schema, name, engine, space, definition string,
 	}
 	id := d.master.NextObjectID
 	d.master.NextObjectID++
-	d.master.Tables = append(d.master.Tables, MasterTable{ObjectID: id, Schema: schema, Name: name, Engine: engine, Space: space, Version: 1, State: "active", Definition: definition, Columns: mcols})
+	d.master.Tables = append(d.master.Tables, MasterTable{ObjectID: id, Schema: schema, Name: name, Engine: engine, Space: space, Version: 1, State: state, Definition: definition, Columns: mcols})
 	if err := d.masterSaveLocked(); err != nil {
 		return 0, err
 	}
 	return id, nil
+}
+
+// repairMasterStates resolves DDL crash windows at open: a "creating" table
+// with a local object is activated, one without is dropped from the registry;
+// an "active" table with no local object refuses the open.
+func (d *DB) repairMasterStates() error {
+	if d.master == nil {
+		return nil
+	}
+	type change struct {
+		schema, name, state string
+	}
+	var changes []change
+	for _, mt := range d.master.Tables {
+		if mt.Engine != "nemo" {
+			continue
+		}
+		t := d.tables[masterTableInternalName(mt)]
+		switch mt.State {
+		case "creating":
+			if t != nil && t.ObjectID == mt.ObjectID {
+				changes = append(changes, change{mt.Schema, mt.Name, "active"})
+			} else {
+				changes = append(changes, change{mt.Schema, mt.Name, "drop"})
+			}
+		case "active":
+			if t == nil {
+				return fmt.Errorf("master table %s.%s has no local object in space %s", mt.Schema, mt.Name, mt.Space)
+			}
+			if t.ObjectID == 0 {
+				t.ObjectID = mt.ObjectID
+			}
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	if d.readOnly {
+		return wrapError(ErrorNeedsRecovery, ErrNeedsRecovery, "database has %d pending DDL record(s); open writable once", len(changes))
+	}
+	for _, c := range changes {
+		if c.state == "drop" {
+			if err := d.RemoveMasterTable(c.schema, c.name); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := d.SetMasterTableState(c.schema, c.name, c.state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetMasterTableState flips a registered table's lifecycle state.
+func (d *DB) SetMasterTableState(schema, name, state string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	for i := range d.master.Tables {
+		t := &d.master.Tables[i]
+		if t.Schema == schema && t.Name == name {
+			t.State = state
+			return d.masterSaveLocked()
+		}
+	}
+	return wrapError(ErrorNotFound, ErrNotFound, "table %q is not registered", name)
 }
 
 func (d *DB) RemoveMasterTable(schema, name string) error {
