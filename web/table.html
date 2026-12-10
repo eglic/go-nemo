@@ -7,8 +7,9 @@
 <div class="page-head">
 <div class="page-head-main">
 <p class="kicker">Table</p>
-<h1>{{.Table.Name}} {{if eq .Table.Engine "json"}}<span class="tag"><i class="fa-solid fa-code" aria-hidden="true"></i>JSON 引擎</span>{{else if .Table.External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite 只读</span>{{end}}</h1>
-{{if .Table.Comment}}<p class="page-sub">{{.Table.Comment}}</p>{{else if eq .Table.Engine "json"}}<p class="page-sub">每行是一个 JSON 文档；<span class="mono">$</span> 列是完整文档，其余列为原型字段投影。</p>{{else}}<p class="page-sub">表结构与数据预览。</p>{{end}}
+<h1>{{.Table.Name}} {{if eq .Table.Engine "json"}}<span class="tag"><i class="fa-solid fa-code" aria-hidden="true"></i>JSON 引擎</span>{{else if eq .Table.Engine "fifo"}}<span class="tag"><i class="fa-solid fa-right-left" aria-hidden="true"></i>FIFO 引擎</span>{{else if .Table.External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite 只读</span>{{end}}</h1>
+{{if .Table.Comment}}<p class="page-sub">{{.Table.Comment}}</p>{{else if eq .Table.Engine "json"}}<p class="page-sub">每行是一个 JSON 文档；<span class="mono">$</span> 列是完整文档，其余列为原型字段投影。</p>
+{{else if eq .Table.Engine "fifo"}}<p class="page-sub">FIFO 队列只读查看；出队请使用 <span class="mono">FIFO POP</span>。</p>{{else}}<p class="page-sub">表结构与数据预览。</p>{{end}}
 </div>
 <div class="page-actions"><span class="tag"><i class="fa-solid fa-table-columns" aria-hidden="true"></i>{{len .Table.Columns}} 列</span></div>
 </div>

@@ -236,6 +236,19 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		cols = append(cols, engine.ColumnInfo{Name: "$", Type: "JSONB", Nullable: true})
 		v.Tables = append(v.Tables, tableSummary{Name: c.Name, FullName: c.Name, Columns: cols, Engine: "json", JSONIndexes: c.Indexes})
 	}
+	// FIFO 队列也属于 main schema。
+	fifoQueues, err := s.cfg.DB.FIFOQueues()
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, q := range fifoQueues {
+		v := byName["main"]
+		if v == nil {
+			v = &schemaView{Name: "main"}
+			byName["main"] = v
+		}
+		v.Tables = append(v.Tables, tableSummary{Name: q.Name, FullName: q.Name, Columns: q.Columns, Engine: "fifo"})
+	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {
 		out = append(out, *v)
@@ -248,7 +261,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		}
 	}
 	sortSchemaList(out)
-	return out, len(cat.Tables) + len(jsonCols), nil
+	return out, len(cat.Tables) + len(jsonCols) + len(fifoQueues), nil
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {

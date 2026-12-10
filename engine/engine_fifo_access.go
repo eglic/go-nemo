@@ -91,3 +91,46 @@ func (d *DB) fifoQueueForRead(name string) (*fifoEngine, *fifoQueue, bool, error
 	}
 	return f, q, true, nil
 }
+
+// FIFOQueues returns queue definitions for Web/CLI introspection. Read-only
+// handles report none until FIFO read-only open is implemented.
+func (d *DB) FIFOQueues() ([]FIFOQueueInfo, error) {
+	if d.readOnly {
+		return nil, nil
+	}
+	f := d.fifoEngineIfExists()
+	if f == nil {
+		return nil, nil
+	}
+	f.readMu.RLock()
+	defer f.readMu.RUnlock()
+	names := sortedKeys(f.queues)
+	out := make([]FIFOQueueInfo, 0, len(names))
+	for _, name := range names {
+		q := f.queues[name]
+		cols := make([]ColumnInfo, 0, len(q.Columns))
+		for _, c := range q.Columns {
+			cols = append(cols, ColumnInfo{
+				Name:     c.Name,
+				Type:     c.Type.Name(),
+				Nullable: c.Nullable,
+				Length:   c.Length,
+			})
+		}
+		out = append(out, FIFOQueueInfo{Name: q.Name, Columns: cols})
+	}
+	return out, nil
+}
+
+// fifoQueuesIfAny is the metadata helper; it opens FIFO only if it exists.
+func (d *DB) fifoQueuesIfAny() []FIFOQueueInfo {
+	if d.readOnly {
+		return nil
+	}
+	f := d.fifoEngineIfExists()
+	if f == nil {
+		return nil
+	}
+	infos, _ := d.FIFOQueues()
+	return infos
+}

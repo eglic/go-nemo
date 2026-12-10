@@ -369,3 +369,36 @@ func TestJSONTablePagePagination(t *testing.T) {
 		t.Fatalf("pager/total missing from page")
 	}
 }
+
+// TestFIFOCollectionPages checks FIFO queues appear in the schema page and
+// their table page renders queued rows read-only.
+func TestFIFOCollectionPages(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20))`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO q (id,name) VALUES (1,'a'),(2,'b')`, nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.routes()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") || !strings.Contains(rec.Body.String(), "q") {
+		t.Fatalf("schema page = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/q", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 队列只读查看") || !strings.Contains(rec.Body.String(), "a") {
+		t.Fatalf("fifo table page = %d: %s", rec.Code, rec.Body.String())
+	}
+}

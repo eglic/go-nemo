@@ -49,6 +49,15 @@ func TestFIFOSQLQueue(t *testing.T) {
 	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][1].I != 1 {
 		t.Fatalf("stat = %v (err %v)", rs.Rows, err)
 	}
+	// metadata.tables/columns 也要看到 FIFO 引擎
+	rs, err = db.Query(ctx, "SELECT engine FROM metadata.tables WHERE table_name='q'", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].S != "fifo" {
+		t.Fatalf("metadata.tables = %v (err %v)", rs.Rows, err)
+	}
+	rs, err = db.Query(ctx, "SELECT count(*) FROM metadata.columns WHERE table_name='q'", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 2 {
+		t.Fatalf("metadata.columns = %v (err %v)", rs.Rows, err)
+	}
 	// FIFO 不允许显式事务
 	tx, err := db.Begin()
 	if err != nil {

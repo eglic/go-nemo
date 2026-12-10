@@ -60,6 +60,9 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 		for _, c := range d.jsonCollectionsIfAny() {
 			addRow(StringOf(TypeText, "main"), StringValue(c.Name), StringOf(TypeText, "BASE TABLE"), StringValue(""), BoolValue(false), StringOf(TypeText, "json"))
 		}
+		for _, q := range d.fifoQueuesIfAny() {
+			addRow(StringOf(TypeText, "main"), StringValue(q.Name), StringOf(TypeText, "BASE TABLE"), StringValue(""), BoolValue(false), StringOf(TypeText, "fifo"))
+		}
 	case "columns":
 		add(addText("table_schema"), addText("table_name"), addInt("ordinal_position"), addText("column_name"), addText("data_type"),
 			addBool("is_nullable"), addText("column_default"), addInt("character_maximum_length"), addBool("is_primary_key"), addBool("is_unique"), addText("comment"))
@@ -74,6 +77,14 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 				}
 				addRow(StringOf(TypeText, schema), StringOf(TypeText, base), IntValue(int64(i+1)), StringValue(c.Name), StringValue(c.Type),
 					BoolValue(c.Nullable), def, IntValue(int64(c.Length)), BoolValue(c.PrimaryKey), BoolValue(c.Unique), StringValue(c.Comment))
+			}
+		}
+		for _, q := range d.fifoQueuesIfAny() {
+			for i, c := range q.Columns {
+				defVal := NullValue()
+				addRow(StringOf(TypeText, "main"), StringValue(q.Name), IntValue(int64(i+1)), StringValue(c.Name),
+					StringValue(c.Type), BoolValue(c.Nullable), defVal, IntValue(int64(c.Length)),
+					BoolValue(false), BoolValue(false), StringValue(""))
 			}
 		}
 		for _, c := range d.jsonCollectionsIfAny() {
