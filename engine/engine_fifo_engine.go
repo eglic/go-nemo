@@ -76,12 +76,14 @@ type fifoStats struct {
 }
 
 type fifoEngine struct {
-	dir      string
-	pf       *PagedFile
-	wal      *walManager
-	walTxn   uint64
-	nextTxn  uint64
-	queues   map[string]*fifoQueue
+	dir     string
+	pf      *PagedFile
+	wal     *walManager
+	walTxn  uint64
+	nextTxn uint64
+	queues  map[string]*fifoQueue
+	// spaceID is the master-assigned id of this FIFO space.
+	spaceID  uint64
 	readMu   sync.RWMutex
 	writeMu  sync.Mutex
 	closed   bool
@@ -168,7 +170,7 @@ func openFIFOEngineReadOnly(dir string) (*fifoEngine, error) {
 }
 
 func (f *fifoEngine) logPageWrite(id uint64, before, after Page) (uint64, error) {
-	payload := makePageImagePayload(defaultNemoSpaceID, id, before, after)
+	payload := makePageImagePayload(f.spaceImageID(), id, before, after)
 	return f.wal.appendBatched(walTypePageWrite, f.walTxn, payload)
 }
 

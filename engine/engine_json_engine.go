@@ -46,6 +46,9 @@ type jsonEngine struct {
 	walTxn      uint64
 	nextTxn     uint64
 	catalogRoot uint64
+	// spaceID is the master-assigned id of this JSON space; page images
+	// carry it so one WAL prefix can route back to the right file.
+	spaceID     uint64
 	collections map[string]*jsonCollection
 	writeMu     sync.Mutex
 	// retireMu guards activeReaders + the deferred page lists (see
@@ -208,7 +211,7 @@ func (j *jsonEngine) Close() error {
 
 // logPageWrite is the WAL hook for json.nm page images.
 func (j *jsonEngine) logPageWrite(id uint64, before, after Page) (uint64, error) {
-	payload := makePageImagePayload(defaultNemoSpaceID, id, before, after)
+	payload := makePageImagePayload(j.spaceImageID(), id, before, after)
 	return j.wal.appendBatched(walTypePageWrite, j.walTxn, payload)
 }
 

@@ -631,6 +631,19 @@ func (d *DB) spacePageDefault(engine string) int {
 	return defaultSpacePage(engine)
 }
 
+// masterSpaceID returns a registered space id, or 0 when absent.
+func (d *DB) masterSpaceID(engine, name string) uint64 {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return 0
+	}
+	if id, ok := d.master.spaceID(engine, name); ok {
+		return id
+	}
+	return 0
+}
+
 // spaceID resolves a registered space ID by engine and name.
 func (m *masterCatalog) spaceID(engine, name string) (uint64, bool) {
 	for _, sp := range m.Spaces {

@@ -31,6 +31,7 @@ func (d *DB) JSONEngine() (*jsonEngine, error) {
 	if err != nil {
 		return nil, err
 	}
+	eng.spaceID = d.masterSpaceID("json", "main")
 	d.jsonEng = eng
 	return eng, nil
 }

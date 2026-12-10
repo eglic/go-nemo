@@ -32,6 +32,7 @@ func (d *DB) FIFOEngine() (*fifoEngine, error) {
 	if err != nil {
 		return nil, err
 	}
+	f.spaceID = d.masterSpaceID("fifo", "main")
 	d.fifoEng = f
 	return f, nil
 }
