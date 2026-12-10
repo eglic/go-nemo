@@ -7,7 +7,7 @@
 
 | 项 | 值 |
 | :-- | :-- |
-| 数据文件 | `fifo.nm`（与 `data.nm`/`json.nm` 并列） |
+| 数据文件 | `main.mq`（与 `main.nm`/`main.jb` 并列） |
 | 默认页大小 | **1024B** |
 | 页大小配置 | 连接串 `?FifoPageSize=2048` / `OpenOptions.FifoPageSize`，仅首次创建生效 |
 | 只读变量 | `@@fifo_page_size` |
@@ -116,14 +116,14 @@ failed --FAILED DROP--> 删除
 
 ## 归档与导出
 
-- `archive` 成员已加入 `fifo.nm`（格式版本 4）；只搬 FIFO 时复制 `fifo.nm` + `wal/F*.wal`，目标目录仍需一个可打开的 `data.nm`；
+- `archive` 成员已加入 `main.mq`（当前格式 v8）；只搬 FIFO 时复制 `main.mq` + `wal/F*.wal`，目标目录仍需一个可打开的 `main.nm`；
 - `dump --ddl` 输出 `CREATE FIFO TABLE ... CAPACITY n DELAY n LEASE n RETRY n FAIL_ACTION ...`；
 - `dump --data --table <队列>` 输出按 seq 顺序的 `INSERT INTO ... (列...) VALUES ...`，可 `-f` 回灌；
 - 只读 Web（`--readonly`）可以列队列并只读浏览表页。
 
 ## 只读模式
 
-`OpenOptions{ReadOnly:true}` 下以只读页文件打开 `fifo.nm`，不建 WAL、不写页；
+`OpenOptions{ReadOnly:true}` 下以只读页文件打开 `main.mq`，不建 WAL、不写页；
 若 `F*.wal` 仍有未完成提交，会拒绝并提示先用可写模式打开一次完成恢复。
 `FIFO POP`/INSERT 在只读句柄上返回错误。
 
@@ -159,14 +159,14 @@ FIFO 与 NEMO/JSON 没有共享事务或快照，因此：
 
 实现（只离线）：
 
-1. 独占锁打开库，确认 `fifo.nm` 存在；
-2. 创建 `fifo.nm.vacuum`（同页大小）：
+1. 独占锁打开库，确认 `main.mq` 存在；
+2. 创建 `main.mq.vacuum`（同页大小）：
    - 按队列、按 seq 顺序重写 ready 行；
    - 保留 inflight/failed 行及其 msgID/token/lease/retry；
    - 重建三棵树与 FSC1 v3 目录；保留 NextMsgID/NextClaimToken；
 3. fsync 新文件；清空 `F*.wal`（此时应无未提交组）；
 4. 关闭旧文件，`rename` 替换，重新打开并重载目录；
-5. 失败保留旧 `fifo.nm`，临时文件下次清理。
+5. 失败保留旧 `main.mq`，临时文件下次清理。
 
 触发：`nss-nemo vacuum <db> --engine fifo [--full=false]`；默认离线 `vacuum <db>` 也会处理 FIFO。
 在线 SQL `VACUUM FIFO` 明确拒绝。完整重建会保留 ready/inflight/failed 状态、token/lease/
@@ -196,10 +196,10 @@ FIFO 是当前碎片最少的引擎：
 
 建议实现（离线 `nss-nemo vacuum <db> --engine fifo`）：
 
-1. 独占锁打开库，确认 fifo.nm 存在；
-2. 创建 `fifo.nm.vacuum`（同页大小），按队列、按 seq 顺序重写所有存活行；
+1. 独占锁打开库，确认 main.mq 存在；
+2. 创建 `main.mq.vacuum`（同页大小），按队列、按 seq 顺序重写所有存活行；
 3. 重建 B+ 树与 FSC1 目录，fsync；
 4. 关闭旧文件，`rename` 替换；重开引擎/重载目录；
-5. 失败时保留旧 fifo.nm，临时文件下次清理。
+5. 失败时保留旧 main.mq，临时文件下次清理。
 
 是否需要先做基准（出队/入队 100 万次后的文件大小 vs 存活行大小）再决定是否实现，可按实际队列形态定。

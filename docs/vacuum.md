@@ -87,10 +87,10 @@ nss-nemo vacuum <db> --engine json --full
 ## JSON 完整重建
 
 1. 取 JSON 引擎写锁，确认无读者；
-2. 用原页大小创建 `json.nm.vacuum`，复制 DatabaseID/创建时间/Flags/ContentVersion，
+2. 用原页大小创建 `main.jb.vacuum`，复制 DatabaseID/创建时间/Flags/ContentVersion，
    重新写所有存活文档 chunk、文档树、路径索引（`btreeBuild`）、JSC1 目录、空闲位图；
 3. fsync 新文件，确认 J WAL 为空；
-4. 关闭旧文件，`rename(tmp, json.nm)`；
+4. 关闭旧文件，`rename(tmp, main.jb)`；
 5. 重新打开、重载目录与空闲位图。
 
 崩溃安全：旧文件在 rename 前不动；rename 原子；保留 `.vacuum` 临时文件不致命。

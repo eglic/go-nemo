@@ -14,9 +14,9 @@
 
 ```text
 <db>/
-  data.nm           NEMO 表引擎页文件（页 0 是 DatabaseHeader）
-  json.nm           JSON 引擎页文件（规划）
-  master.nm         checkpoint 主记录（32B，见 3.5）
+  main.nm           NEMO 表引擎页文件（页 0 是 DatabaseHeader）
+  main.jb           JSON 引擎页文件（规划）
+  master.ms         checkpoint 主记录（32B，见 3.5）
   lock              pid 锁文件
   wal/
     N00000001.wal   NEMO WAL 段（前缀 N）
@@ -125,7 +125,7 @@ txnCount   × { u64 ID | u64 FirstLSN | u64 LastLSN }
 dirtyCount × { u64 PageID | u64 RecLSN }
 ```
 
-### 3.5 master.nm（32B）
+### 3.5 master.ms（32B）
 
 ```text
 8B "NEMOMCP1" | u32 version 1 | u64 CheckpointLSN | u64 Timestamp(unixnano) | u32 checksum
@@ -272,9 +272,9 @@ Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/col
 
 ## 7. JSON 引擎编码（v1 已实现；v2 为设计）
 
-> 页大小按文件记录在 header 的 `PageSize` 字段：`data.nm` 默认 8192B、`json.nm` 默认 1536B；
+> 页大小按文件记录在 header 的 `PageSize` 字段：`main.nm` 默认 8192B、`main.jb` 默认 1536B；
 > 新建库可用连接字符串 `?NemoPageSize=8192&JsonPageSize=1536` 指定（仅创建时生效），
-> 旧的 8192B/2048B `json.nm` 仍可直接打开。读取端接受 512..65536 的页大小，
+> 旧的 8192B/2048B `main.jb` 仍可直接打开。读取端接受 512..65536 的页大小，
 > 分块/记录容量按各自页大小计算。
 
 ### 7.1 文档节点 tag
@@ -391,7 +391,7 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 - JSON 引擎格式尚未冻结（未实现）。
 - 项目 0.x：不承诺磁盘格式兼容；升级以 `dump --ddl` + 重灌为路径。
 
-## 9. FIFO 引擎（fifo.nm）
+## 9. FIFO 引擎（main.mq）
 
 - 页大小默认 **1024B**（连接串 `FifoPageSize`，文件 header 记录）；与 NEMO/JSON 文件互相独立；
 - 页头/页校验/WAL 页图格式复用通用 paged file；WAL 前缀 `F`；

@@ -41,7 +41,7 @@ flowchart LR
 | `engine/external*.go` | 只读 SQLite schema、简单查询下推与回退 |
 | `engine/engine_json_encoding.go` | JSON 文档编解码 v1：ord 键序、off 表、嵌套数组、重复键拒绝 |
 | `engine/engine_json_doc.go` | JSON chunk 页（PageType=7）、DocRef、链读/写/释放 |
-| `engine/engine_json_engine.go` | JSON 引擎：json.nm、J*.wal、集合目录 JSC1、CRUD、恢复 |
+| `engine/engine_json_engine.go` | JSON 引擎：main.jb、J*.wal、集合目录 JSC1、CRUD、恢复 |
 | `engine/engine_json_sql.go` | JSON 集合的 SQL 表面：虚拟表、INSERT/UPDATE/DELETE、原型校验 |
 | `engine/engine_json_access.go` | DB 懒加载 JSON 引擎与元数据暴露 |
 | `engine/engine_json_patch.go` | v2 原地补丁：标量槽/字符串余量覆盖、跨 chunk 回退 |
@@ -79,17 +79,17 @@ flowchart LR
 
 ### 恢复与检查点
 
-`Open` 校验 `data.nm` 头与页，执行 WAL 的 analysis/redo/undo，再加载 state。state 包含表、约束、索引根；逻辑 RowID 写在记录头，Open 扫描表页重建 `RecordID`/`RowID`。version-log 根与 content version 在数据库 header。
+`Open` 校验 `main.nm` 头与页，执行 WAL 的 analysis/redo/undo，再加载 state。state 包含表、约束、索引根；逻辑 RowID 写在记录头，Open 扫描表页重建 `RecordID`/`RowID`。version-log 根与 content version 在数据库 header。
 
-`Checkpoint` 不再重写表页：它刷新 state、索引、free bitmap 与 header，写 `CheckpointBegin/CheckpointEnd` 与 `master.nm`，更新 `DatabaseHeader.CheckpointLSN`，再截断安全 WAL 段。`VACUUM` 才执行全表重写与尾页回收。
+`Checkpoint` 不再重写表页：它刷新 state、索引、free bitmap 与 header，写 `CheckpointBegin/CheckpointEnd` 与 `master.ms`，更新 `DatabaseHeader.CheckpointLSN`，再截断安全 WAL 段。`VACUUM` 才执行全表重写与尾页回收。
 
 ## 数据与存储
 
-`data.nm` 页 0 是 128 字节 `DatabaseHeader`，页大小 8192 字节。表页是 slotted page；记录由记录头、null bitmap、定长区与变长 offset 数组组成。表数据由表页 slot 定位，记录头保存逻辑 RowID；state 只保存根页与 schema。
+`main.nm` 页 0 是 128 字节 `DatabaseHeader`，页大小 8192 字节。表页是 slotted page；记录由记录头、null bitmap、定长区与变长 offset 数组组成。表数据由表页 slot 定位，记录头保存逻辑 RowID；state 只保存根页与 schema。
 
 单条记录必须能放进一个空表页（页 8192B 扣页头、表页头、slot 与记录头后约 8KB）。NEMO 表引擎不实现溢出页：超限记录在分配任何页之前就被拒绝并报 `row too large`，因此失败插入不会增长文件。TEXT/BLOB/JSON 这类长内容规划到独立的 FT/LFS/JSON 表引擎，不塞进 NEMO 表。
 
-数据库目录只有 `data.nm`、`wal/`（NEMO 段名 `N*.wal`，JSON/KV 规划为 `J*`/`K*`）和 checkpoint 后的 `master.nm`。约束、逻辑行 ID、B+ 树根、version-log 根和 content version 都在 `data.nm` 内；不再生成 JSON sidecar。
+数据库目录只有 `main.nm`、`wal/`（NEMO 段名 `N*.wal`，JSON/KV 规划为 `J*`/`K*`）和 checkpoint 后的 `master.ms`。约束、逻辑行 ID、B+ 树根、version-log 根和 content version 都在 `main.nm` 内；不再生成 JSON sidecar。
 
 WAL 记录包含事务控制、页写、CLR 与 checkpoint 状态；页写保存 before/after 全页镜像，page 0 也纳入 WAL。
 

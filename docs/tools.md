@@ -31,8 +31,8 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 | `nss-nemo://./data/mydb` | 去掉前缀后按目录路径 |
 | `nss-nemo://./data/mydb?NemoPageSize=8192&JsonPageSize=1536&FifoPageSize=1024` | 目录 + 创建时页大小选项 |
 
-页大小选项只在 `data.nm` / `json.nm` / `fifo.nm` **首次创建**时生效，之后以文件 header 为准；
-新建库时指定 `JsonPageSize` 会立即建出空的 `json.nm` 把页大小固定下来，后续会话无需再传。
+页大小选项只在 `main.nm` / `main.jb` / `main.mq` **首次创建**时生效，之后以文件 header 为准；
+新建库时指定 `JsonPageSize` 会立即建出空的 `main.jb` 把页大小固定下来，后续会话无需再传。
 可选项大小写不敏感，范围 512..65536；未知选项直接报错。例子：
 
 ```bash
@@ -40,7 +40,7 @@ nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
 nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 ```
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`json.nm`（JSON 引擎）、`fifo.nm`（FIFO 引擎）、`kv.nm`（KV AOF）、`master.ms`（MST1 注册表 + M WAL）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`、`main.jb`（JSON 引擎）、`main.mq`（FIFO 引擎）、`kv.nm`（KV AOF）、`master.ms`（MST1 注册表 + M WAL）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
 `.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔，表在首次查询时物化。
 
@@ -50,15 +50,15 @@ nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 
 | 想迁移 | 复制内容 | 目标目录要求 |
 | :-- | :-- | :-- |
-| NEMO 表 | `data.nm`；WAL 非空时再带 `wal/N*.wal` + `master.nm` | 目标只要 `data.nm` 就是完整 NEMO 库 |
-| JSON 集合 | `json.nm` + `wal/J*.wal` | 目标目录仍需一个可打开的 `data.nm`（可先建空库，再放入源 `json.nm`） |
-| FIFO 队列 | `fifo.nm` + `wal/F*.wal` | 同样需要一个可打开的 `data.nm` 外壳 |
+| NEMO 表 | `main.nm`；WAL 非空时再带 `wal/N*.wal` + `master.ms` | 目标只要 `main.nm` 就是完整 NEMO 库 |
+| JSON 集合 | `main.jb` + `wal/J*.wal` | 目标目录仍需一个可打开的 `main.nm`（可先建空库，再放入源 `main.jb`） |
+| FIFO 队列 | `main.mq` + `wal/F*.wal` | 同样需要一个可打开的 `main.nm` 外壳 |
 
-`master.nm`（32B，`NEMOMCP1`）只保存**最近 checkpoint 的 LSN**，不含业务数据：
+`master.ms`（32B，`NEMOMCP1`）只保存**最近 checkpoint 的 LSN**，不含业务数据：
 
-- 源库干净关闭（`wal/` 为空）时**不需要**复制；`data.nm` 本身完整，打开后下次 checkpoint 会重建它；
-- 复制了非空 `wal/N*.wal` 时**必须**一起复制 `master.nm`，否则 NEMO recovery 会从最早段开始重放（页 LSN 幂等，通常仍能恢复，但更慢；只读打开可能因“需要恢复”被拒绝）；
-- `archive`/`extract` 故意不包含 `master.nm`：归档前会 checkpoint 清空 WAL，解出后首次打开重建；
+- 源库干净关闭（`wal/` 为空）时**不需要**复制；`main.nm` 本身完整，打开后下次 checkpoint 会重建它；
+- 复制了非空 `wal/N*.wal` 时**必须**一起复制 `master.ms`，否则 NEMO recovery 会从最早段开始重放（页 LSN 幂等，通常仍能恢复，但更慢；只读打开可能因“需要恢复”被拒绝）；
+- `archive`/`extract` 故意不包含 `master.ms`：归档前会 checkpoint 清空 WAL，解出后首次打开重建；
 - JSON 引擎没有 master 文件，`J*.wal` 自身携带提交信息。
 
 注意：
@@ -130,9 +130,9 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 
 ### info 与 checkpoint
 
-- `info <db>` 输出路径、引擎版本、content version、`data.nm` 大小、WAL 段数、schema/table/view/index/sequence 数量。
+- `info <db>` 输出路径、引擎版本、content version、`main.nm`/`main.jb`/`main.mq`/`main.lg`/`master.ms` 大小、WAL 段数、schema/table/view/index/sequence 数量。
 - `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
-- `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header，写 `master.nm` 并截断安全 WAL；SQL 也可执行 `CHECKPOINT`。存在活跃事务时失败。
+- `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header，并截断安全 WAL；SQL 也可执行 `CHECKPOINT`。存在活跃事务时失败。master.ms 由 DDL 独立原子写入。
 - `info` 会显示外部 SQLite schema 和表的数量；外部表不参与 checkpoint 或 dump DDL。
 - `checkpoint` 不再重写表页，也不压缩删除后的空间；需要压缩时执行 `vacuum`。
 
@@ -143,7 +143,7 @@ nss-nemo archive <db> [-o out.nmz]
 nss-nemo extract out.nmz -o <dir> [--force]
 ```
 
-`archive` 以独占锁打开数据库、先 checkpoint，再把 `data.nm` 写入 zip（deflate level 5）。`wal/`、`master.nm` 和 `lock` 不打包；所有元数据已经在 `data.nm` 内。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
+`archive` 以独占锁打开数据库、先 checkpoint，再把 `master.ms`、`main.nm`、`main.jb`、`main.mq`、`main.lg`、`kv.nm` 写入 zip（deflate level 5）。`wal/` 和 `lock` 不打包；各引擎元数据仍在各自文件内，逻辑注册表在 `master.ms`。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
 
 manifest 记录格式版本、引擎版本、content version、database id、页大小、数据大小与 sha256，并为 entry 记录大小与 sha256。`extract` 在写目标目录前逐个校验，校验失败不落盘；目标目录非空需 `--force`。解包后重建空 `wal/`，不写 `meta.json`。
 
@@ -169,7 +169,7 @@ SET @@ERROR_LOG = ON;
 SELECT @@ERROR_LOG;
 ```
 
-设置持久化在 `data.nm` header；关闭后失败事件不再写日志。只读打开时不能修改该开关。
+设置持久化在 `main.nm` header；关闭后失败事件不再写日志。只读打开时不能修改该开关。
 
 ### 事务
 
@@ -191,7 +191,7 @@ CLI 已合并到主线 0.4。当前状态：
 | `dump --data` SQL/CSV | 可用 | 128 行批量、CSV header |
 | `load` CSV | 可用 | header、null、batch |
 | `info`、`checkpoint` | 可用 | archive info；checkpoint 只写元数据 |
-| `archive`、`extract` | 可用 | 只打包 data.nm，zip + manifest + sha256 |
+| `archive`、`extract` | 可用 | 只打包 main.nm，zip + manifest + sha256 |
 | `vacuum` | 可用 | 全表压缩并 checkpoint |
 | 外部 SQLite schema | 可用 | `*.db` 只读挂载，名称受限，不支持热插拔 |
 | `@@ERROR_LOG` / error.log | 可用 | 数据库级持久开关，只记失败 |
@@ -207,7 +207,7 @@ CLI 已合并到主线 0.4。当前状态：
 - `load` 多 batch 非原子；`--batch 0` 可整文件一次写入。
 - 复杂类型（ARRAY、DICT、JSON 等）在 CSV 中按文本处理，回读能力有限。
 - CLI 不是多进程锁服务，不能替代 engine 的并发约束。
-- `archive` 只打包 `data.nm`，归档前必须 checkpoint；WAL 中未 checkpoint 的尾部不进入归档。
+- `archive` 只打包 `main.nm`，归档前必须 checkpoint；WAL 中未 checkpoint 的尾部不进入归档。
 
 ## 回滚方式
 
@@ -215,7 +215,7 @@ SQL 脚本用 `BEGIN`/`COMMIT` 包裹；失败时执行 `ROLLBACK`。CLI 退出�
 
 导入失败时，已提交 batch 不会自动撤销；需要整文件原子时使用 `--batch 0`，或先导入临时表再切换。
 
-DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整个数据库目录包含 `data.nm`、`wal/` 和可能的 `master.nm`，不要只复制 `data.nm` 而丢掉 WAL。
+DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整个数据库目录包含 `main.nm`、`wal/` 和可能的 `master.ms`，不要只复制 `main.nm` 而丢掉 WAL。
 
 ## 常见问题
 
@@ -239,12 +239,12 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 
 | 命令 | 现状 | 说明 |
 | --- | --- | --- |
-| 连接串 `FifoPageSize=` / `@@fifo_page_size` | ✅ | 新建 `fifo.nm` 时生效 |
+| 连接串 `FifoPageSize=` / `@@fifo_page_size` | ✅ | 新建 `main.mq` 时生效 |
 | `.tables` | ✅ | 队列带 ` (fifo)` 后缀 |
-| `info` | ✅ | 输出 `fifo.nm` 大小与 `fifo_queues` |
+| `info` | ✅ | 输出 `main.mq` 大小与 `fifo_queues` |
 | `dump --ddl` | ✅ | `CREATE FIFO TABLE ...` |
 | `dump --data --table` | ✅ | 按 seq 输出 INSERT，可回灌 |
-| `archive` / `extract` | ✅ | 成员含 `fifo.nm`，格式 v4 |
+| `archive` / `extract` | ✅ | 成员含 `main.mq`，当前格式 v8 |
 | `vacuum` | ⚠ | 仅离线规划中：`vacuum --engine fifo`；在线 SQL `VACUUM FIFO` 拒绝 |
 | 只读打开 | ✅ | `--readonly` 可浏览，POP/INSERT 被拒 |
 
@@ -256,10 +256,10 @@ SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABL
 | --- | --- | --- |
 | `-c` / `-f` / 交互 SQL | ✅ | 与普通 SQL 相同 |
 | `.tables` | ✅ | 列出 NEMO 表与 main schema 下的 JSON 集合（JSON 条目带 ` (json)` 后缀） |
-| `info` | ✅ | 输出 `json.nm`/`fifo.nm` 大小、`json_tables`、`fifo_queues` 计数 |
+| `info` | ✅ | 输出 `main.jb`/`main.mq` 大小、`json_tables`、`fifo_queues` 计数 |
 | `dump --ddl` | ✅ | 输出 `CREATE JSON TABLE ... PROTOTYPE`（保留 VARCHAR(N) 等原始类型拼写）、`ALLOW EXTRA` 与 JSON 路径索引 |
 | `dump --data --table <JSON集合>` | ✅ | 生成 `INSERT INTO <表> ($) VALUES (...)`（不包 `BEGIN`，JSON 集合不支持显式事务） |
-| `archive` / `extract` | ✅ | 归档成员包含 `json.nm`/`fifo.nm`/`kv.nm`，格式版本 5；v2-v4 旧归档仍可解 |
+| `archive` / `extract` | ✅ | 归档成员包含 `master.ms`/`main.jb`/`main.mq`/`main.lg`/`kv.nm`，格式版本 8；v2-v7 旧归档仍可解 |
 | `vacuum` | ✅ | 统一 DB.Vacuum：`--engine nemo/json/fifo`、`--full`（默认 true）；FIFO 仅离线 |
 | `dump --data --format csv` | ⚠ | 走 `Scan`，列为“原型字段 + `$`”，适合查看；不保证 CSV 能原样回灌 |
 | 备份 | ✅ | `archive` 已包含 JSON 数据；停机复制整个目录仍然最稳 |

@@ -21,7 +21,7 @@ SELECT user_setting.$ FROM user_setting;
 SELECT user_setting.$.user_id FROM user_setting;
 ```
 
-`CREATE JSON TABLE` 现在直接创建 JSON 引擎集合（`json.nm` + `J*.wal`），不再借用 NEMO 表。当前能力：
+`CREATE JSON TABLE` 现在直接创建 JSON 引擎集合（`main.jb` + `J*.wal`），不再借用 NEMO 表。当前能力：
 
 - 原型字段作为集合虚拟表的列（嵌套对象/数组以 JSON 文本列呈现），`$` 是完整文档；
 - `SELECT` 支持字段、`$`、嵌套路径 `$.view.size`、数组下标 `$.items[1].sku`、`WHERE`/`ORDER BY`；
@@ -81,9 +81,9 @@ SELECT __id, __version FROM c;
 | `@@point_precision` | 读写 | POINT 显示精度 |
 | `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
 | `@@length_strict` | 读写 | 长度检查开关：`on`（缺省，超长报 `value too long`）或 `off`（静默按声明长度截断） |
-| `@@nemo_page_size` | 只读 | `data.nm` 的页大小（字节） |
-| `@@json_page_size` | 只读 | `json.nm` 的页大小（字节）；未创建时返回创建默认值 |
-| `@@fifo_page_size` | 只读 | `fifo.nm` 的页大小（字节）；未创建时返回创建默认值 |
+| `@@nemo_page_size` | 只读 | `main.nm` 的页大小（字节） |
+| `@@json_page_size` | 只读 | `main.jb` 的页大小（字节）；未创建时返回创建默认值 |
+| `@@fifo_page_size` | 只读 | `main.mq` 的页大小（字节）；未创建时返回创建默认值 |
 | `@@password_salt` | 只读 | 16 位密码盐；Web/database/sql 返回 16 个星号，CLI 返回明文 |
 
 ## FIFO 表
@@ -99,7 +99,7 @@ FIFO STAT jobs;
 DROP FIFO TABLE jobs;
 ```
 
-FIFO 是独立引擎（`fifo.nm` + `F*.wal`），不与 NEMO 交叉事务；不允许
+FIFO 是独立引擎（`main.mq` + `F*.wal`），不与 NEMO 交叉事务；不允许
 `UPDATE`/`DELETE`、显式事务，也不允许和其它表/引擎 JOIN 或 `INSERT ... SELECT`
 跨引擎。`FIFO CLAIM` 后必须用同一 token `ACK` 或 `FAIL`，租约到期在下次 CLAIM
 时回收。详见 `docs/fifo-engine.md`。

@@ -1,6 +1,6 @@
 # JSON 存储引擎设计草案
 
-状态：**P1 核心已实现，P2 起待做**。实现文件按 `engine_json_*` 命名：`engine_json_encoding.go`（文档编解码 v1）、`engine_json_doc.go`（chunk/DocRef）、`engine_json_engine.go`（json.nm/J WAL/目录/CRUD）、`engine_json_sql.go`（SQL 表面）、`engine_json_access.go`（DB 懒加载）；字节级规范见[存储编码规范](encoding.md) §7。术语：NEMO 表引擎指现有的 8KB 页关系表引擎；JSON 引擎指本文讨论的独立文档引擎。
+状态：**P1 核心已实现，P2 起待做**。实现文件按 `engine_json_*` 命名：`engine_json_encoding.go`（文档编解码 v1）、`engine_json_doc.go`（chunk/DocRef）、`engine_json_engine.go`（main.jb/J WAL/目录/CRUD）、`engine_json_sql.go`（SQL 表面）、`engine_json_access.go`（DB 懒加载）；字节级规范见[存储编码规范](encoding.md) §7。术语：NEMO 表引擎指现有的 8KB 页关系表引擎；JSON 引擎指本文讨论的独立文档引擎。
 
 ## 0. 结论与关键决策
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 文档编码 | 二进制规范化 JSON（键排序、数字归一），不以原始文本为真相；**用 `ord` 表保留键序** | 路径索引提取、二进制比较、免二次解析；键序靠每字段 2 字节序号还原，不存原文（重复键写入时拒绝） |
 | 文档大小 | 单文档上限 16MB，文档拆 chunk 存（~8KB/块） | 与 MongoDB 对齐；NEMO 的"单行一页"模型不适合大文档 |
-| 主存储 | `id → 文档头` 的 B+ 树 + chunk 链；新文件 `json.nm` | 复用现有 PagedFile/WAL/B+ 树，只需参数化文件与 WAL 前缀 |
+| 主存储 | `id → 文档头` 的 B+ 树 + chunk 链；新文件 `main.jb` | 复用现有 PagedFile/WAL/B+ 树，只需参数化文件与 WAL 前缀 |
 | WAL | 独立 `wal/J*.wal`，redo-only 页图日志，无 undo | 按既定策略：JSON 引擎不做多文档事务，WAL 只保证可用性 |
 | 读一致性 | 读已提交（不做文档快照） | 需求确认：不需要快照隔离 |
 | 部分更新 | 标量固定 32B 槽、`STRING` 预留 10% 余量，范围内原地更新；超出或结构变化整文档重写。**编码 v2 引入**，v1（P1）为紧凑编码，读取端兼容两版 | 避免"改一个字段重写整个文档"；MongoDB 单字段更新 / MySQL 8 部分更新的同类目标 |
@@ -53,9 +53,9 @@
 
 ```text
 <db>/
-  data.nm            NEMO 表引擎（现有）
-  json.nm            JSON 引擎（新）
-  master.nm          catalog（engine 字段 + 集合列表）
+  main.nm            NEMO 表引擎（现有）
+  main.jb            JSON 引擎（新）
+  master.ms          catalog（engine 字段 + 集合列表）
   wal/
     N00000001.wal    NEMO redo
     J00000001.wal    JSON redo（本引擎）
@@ -79,7 +79,7 @@ DocChunk 链（每页 ~8KB 文档片段，头含 docID、offset、len、next、c
 | 现有件 | 位置 | 复用方式 |
 | --- | --- | --- |
 | 8KB 页、页头、CRC32C | `engine/format.go` | 直接复用；新增页类型 `PageDocChunk` |
-| 页文件 + 页缓存 + WAL 钩子 | `PagedFile`（`openPagedFile`/`setWALHook`） | 以 `json.nm` 开第二个实例 |
+| 页文件 + 页缓存 + WAL 钩子 | `PagedFile`（`openPagedFile`/`setWALHook`） | 以 `main.jb` 开第二个实例 |
 | 页图 WAL + checkpoint + 段轮转 | `engine/wal.go` | `walManager` 增加前缀参数，使用 `J` |
 | 空闲页 bitmap 链（NFR1） | `engine/free_pages.go` | 复用 |
 | B+ 树 | `engine/btree.go`（build/lookup/range/release） | 主键树与路径索引树复用 |
@@ -93,14 +93,14 @@ DocChunk 链（每页 ~8KB 文档片段，头含 docID、offset、len、next、c
 | 层 | NEMO 表引擎 | JSON 引擎 | 是否共享 |
 | --- | --- | --- | --- |
 | 页容器 | 8192B，36B `PageHeader`，CRC32C `seal()` | 相同 | ✅ 共享 `format.go` |
-| 页文件与缓存 | `PagedFile` + 页缓存 + WAL 钩子 | `json.nm` 再开一个 `PagedFile` 实例 | ✅ 共享代码 |
+| 页文件与缓存 | `PagedFile` + 页缓存 + WAL 钩子 | `main.jb` 再开一个 `PagedFile` 实例 | ✅ 共享代码 |
 | WAL | 页图 before/after + txn 记录，`N*.wal` | 页图 before/after + 提交组，`J*.wal` | ✅ 共享 `wal.go`（前缀参数化） |
 | 空闲页 | NFR1 bitmap 链 | 相同 | ✅ 共享 `free_pages.go` |
 | B+ 树页格式 | 键=字符串，叶子值=u64 列表 | 同页格式；主键树值=DocRef，路径索引树值=docID | ✅ 共享 `btree.go` |
 | 表/集合的物理组织 | **slotted 表页**：36B 页头 + 32B 表页头 + 12B/槽 + 记录；记录 ≤ 一页 | **chunk 链**：B+ 树 id → `DocRef{chunkRoot,len,version,crc}`，文档按 ~8KB 切块串联 | ❌ 全新 |
 | 记录格式 | 40B 记录头（长度/flag/rowID）+ null bitmap + 定长区 + 变长偏移数组 + 变长数据；按列序 | 节点树：1B tag + 对象(ord 表/offset 表/键值) + 数组(offset 表) + 32B 标量槽 + STRING(10% 余量)；按路径访问 | ❌ 全新 |
 | 行/文档标识 | `RecordID{page,slot}` + RowID + 版本链 | `docID` + `version`（CAS）+ chunk 链；无 slot | ❌ 全新 |
-| 元数据 | schema/行状态在 `data.nm` 的 state payload（NST1） | 集合定义/索引定义在 `json.nm` 自己的 catalog 页；`master.nm` 只登记 engine+名字 | ❌ 全新（state 格式不复用） |
+| 元数据 | schema/行状态在 `main.nm` 的 state payload（NST1） | 集合定义/索引定义在 `main.jb` 自己的 catalog 页；`master.ms` 只登记 engine+名字 | ❌ 全新（state 格式不复用） |
 | 事务/MVCC | 快照隔离、version store、savepoint | 无事务/无 MVCC，单文档原子，读已提交 | ❌ 不共享 |
 | 索引维护 | 提交时整表重建或 fast path 增量（表页内） | 路径表达式索引，随文档写组增量删旧/插新，multikey 多条目 | ❌ 全新逻辑（仅复用树格式） |
 | 值编解码 | `serializeValue`：列值按类型标签写字节，无结构 | 标量叶子沿用同样的类型标签语义（int64/double/string/…），但嵌入节点树 | ⚠️ 只复用"标量字节约定"，不复用元组序列化器 |
@@ -235,7 +235,7 @@ PROTOTYPE { user_id: BIGINT REQUIRED PRIMARY KEY, view: { size: INT } }
 ALLOW EXTRA;
 ```
 
-沿用现有语法；`metadata.tables.engine = 'json'`。集合定义（原型、ALLOW EXTRA、key 字段）存 `json.nm` 的 catalog 页，`master.nm` 只登记名字与 engine。
+沿用现有语法；`metadata.tables.engine = 'json'`。集合定义（原型、ALLOW EXTRA、key 字段）存 `main.jb` 的 catalog 页，`master.ms` 只登记名字与 engine。
 
 ### 8.2 读取
 
@@ -270,7 +270,7 @@ ALLOW EXTRA;
 
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
-| P1 | 二进制编解码 v1（`ord` 键序、off 表、嵌套数组）+ chunk 存储 + id 树 + CRUD + 原型校验 + `json.nm`/`J*.wal` + checkpoint | 1 万文档随机读写、kill -9 恢复、`go test -race` |
+| P1 | 二进制编解码 v1（`ord` 键序、off 表、嵌套数组）+ chunk 存储 + id 树 + CRUD + 原型校验 + `main.jb`/`J*.wal` + checkpoint | 1 万文档随机读写、kill -9 恢复、`go test -race` |
 | P2 | 路径索引（单值 + multikey）+ 规划器接入 + metadata 投影 | 索引命中率与全扫对比基准；索引维护与崩溃测试 |
 | P3 | 编码 v2（32B 标量槽 + STRING 余量）+ 原地更新（chunk 内 patch）+ 生成列投影 + `JSON_TABLE` 表函数 + **一次性删除隐藏子表** | v1/v2 读取兼容；部分更新后文档/索引一致；旧 JSON TABLE 测试全绿迁移 |
 | P4 | 倒排/containment 索引、版本 CAS、压缩（可选，纯 Go） | 基准与回归 |
@@ -283,8 +283,8 @@ ALLOW EXTRA;
 | 文档编解码 v1（`ord` 键序、off 表、嵌套数组、重复键拒绝、16MB） | ✅ | `engine_json_encoding.go`，含损坏/截断/深度校验 |
 | chunk 页（PageType=7）+ DocRef 3×u64 + 链校验/释放 | ✅ | `engine_json_doc.go`；240KB 往返、重开持久化 |
 | 增量 B+ 树 put/remove（分裂、删除、multikey） | ✅ | `btree_mutate.go`（共享设施） |
-| `json.nm` + `J*.wal` 提交组、恢复、空闲页 bitmap | ✅ | 每次提交 flushHeader，等同 checkpoint；J 段自动清理 |
-| 集合目录 `JSC1`（名字/原型/NextDocID/DocRoot） | ✅ | 存于 json.nm 元数据链 |
+| `main.jb` + `J*.wal` 提交组、恢复、空闲页 bitmap | ✅ | 每次提交 flushHeader，等同 checkpoint；J 段自动清理 |
+| 集合目录 `JSC1`（名字/原型/NextDocID/DocRoot） | ✅ | 存于 main.jb 元数据链 |
 | CRUD + 扫描（id 升序）+ 版本 +1 | ✅ | Go API + SQL 表面 |
 | `CREATE/ALTER/DROP JSON TABLE`、`SELECT`（字段/`$`/嵌套路径）、`INSERT/UPDATE/DELETE` | ✅ | 集合虚拟表 + `jsonPathValue`；旧的 NEMO 隐藏子表已删除 |
 | 原型 Required/默认值/ALLOW EXTRA 校验 | ✅ | INSERT 时校验 |
@@ -330,14 +330,14 @@ API 下用独立基准跑，而不是放进 CI。
 | 层 | 内容 |
 | :-- | :-- |
 | 编解码 | v2 二进制（32B 标量槽、字符串余量）、v1 只读兼容、重复键拒绝、深度 64、字段 65535、单文档 16MB |
-| 存储 | chunk 页（PageType=7 原始 / 8 flate 压缩流）、按文件页大小（json.nm 默认 2KB）、DocRef（chunkRoot/version/len/crc）、链校验、跨块回退、空闲页 bitmap 持久化 |
+| 存储 | chunk 页（PageType=7 原始 / 8 flate 压缩流）、按文件页大小（main.jb 默认 2KB）、DocRef（chunkRoot/version/len/crc）、链校验、跨块回退、空闲页 bitmap 持久化 |
 | 目录 | JSC1 v2（集合/原型/NextDocID/DocRoot/索引），兼容 v1 |
 | WAL/恢复 | `J*.wal`、组提交（每提交一次 fsync）、只重放已提交组、页 LSN 幂等、打开/关闭清段 |
 | CRUD | 插入/覆盖/删除、批量 API、版本 CAS（`__version`）、原地补丁与回退；补丁会同步维护索引 |
 | 索引 | 路径索引（`$.a`、`$.a.b`、`$.a[0]`、`$.items[*]`）、multikey、UNIQUE、建索引回填、增删改维护、DROP、等值与数值/字符串范围下推、跨类型安全超集 |
 | SQL | `CREATE/ALTER(ADD)/DROP JSON TABLE`、`SELECT`（字段/`$`/`$.path`）、`INSERT`（列/`$`）、`UPDATE`（字段/`$`）、`DELETE`、`JSON_TABLE`、JOIN、`metadata.tables.engine=json` |
 | 类型 | JSONB 一等二进制值；`JSON` 为别名；CAST 文本↔JSONB；拒绝 JSONB 隐式写入文本/标量列 |
-| 只读打开 | ✅ `OpenOptions{ReadOnly:true}` 下以只读页文件打开 `json.nm`，不建 WAL/不写页；J WAL 非空时拒绝并提示先可写恢复 |
+| 只读打开 | ✅ `OpenOptions{ReadOnly:true}` 下以只读页文件打开 `main.jb`，不建 WAL/不写页；J WAL 非空时拒绝并提示先可写恢复 |
 
 ### 尚未完成 / 已知限制
 
@@ -369,11 +369,11 @@ NEMO_JSON_SCALE=1 NEMO_JSON_SCALE_DIR=D:/Temp/nemo-scale \
   go test ./engine -run TestJSONScale100k -v -timeout 30m
 ```
 
-本机结果（Intel Ultra 5 125H / Windows，json.nm 默认 1536B 页，批量 2000 文档/提交）：
+本机结果（Intel Ultra 5 125H / Windows，main.jb 默认 1536B 页，批量 2000 文档/提交）：
 
 | 指标 | 结果 |
 | :-- | :-- |
-| 写入 100,000 文档 | **14.8 s**（~0.15 ms/doc），`json.nm` 154 MiB |
+| 写入 100,000 文档 | **14.8 s**（~0.15 ms/doc），`main.jb` 154 MiB |
 | 路径索引回填（`$.n`） | 8.5 s |
 | 随机读 1000 次 | 29 µs/次 |
 | 全量扫描 100,000 文档并解码 | 0.81 s（~8.1 µs/doc） |
@@ -382,7 +382,7 @@ NEMO_JSON_SCALE=1 NEMO_JSON_SCALE_DIR=D:/Temp/nemo-scale \
 
 页大小对比（同数据集、同机器）：
 
-| 页大小 | 写入 | json.nm | 随机读 | 扫描 | 索引回填 | Web 表页 |
+| 页大小 | 写入 | main.jb | 随机读 | 扫描 | 索引回填 | Web 表页 |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | 8 KB | 52.8 s | 788 MiB | 126 µs | 3.62 s | 28.7 s | 48.6 ms |
 | 2 KB | 21.0 s | 202 MiB | 46 µs | 1.01 s | 9.7 s | 65.6 ms |

@@ -105,7 +105,7 @@ checkpoint/`Close` 不再重写表页，只写 state、索引、free bitmap 与 
 | 指标 | nss-nemo JSON | SQLite 3.50.4 | DuckDB 1.4.3 |
 | :-- | :-- | :-- | :-- |
 | 写入方式 | API 批量 2000/提交（页图 WAL + fsync） | Python，WAL + `synchronous=FULL`，每批 2000 提交 | `COPY` CSV 单事务批量导入 |
-| 写入 100k | **14.8 s**（0.15 ms/doc，json.nm 1.5KB 页） | **0.164 s** | **0.142 s** |
+| 写入 100k | **14.8 s**（0.15 ms/doc，main.jb 1.5KB 页） | **0.164 s** | **0.142 s** |
 | 文件大小 | **154 MiB** | **4.2 MiB** | **1.5 MiB** |
 | 随机读 1000 次 | 29 µs/次 | 9.3 µs/次 | 929 µs/次（无索引）；ART 索引后 763 µs |
 | 全量扫描 + JSON 解码 | 0.81 s（8.1 µs/doc） | 0.213 s（Python `json.loads`） | 0.049 s（列式读取，未逐行解码） |

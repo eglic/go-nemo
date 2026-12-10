@@ -7,12 +7,12 @@
 当前开发线为 0.4。项目使用自有磁盘格式，不再读取或写出外部参考引擎、nemo-py 的完整格式；旧版 Go 格式也不保证可打开。0.4 的数据库目录包含：
 
 ```text
-data.nm
+main.nm
 wal/
-master.nm
+master.ms
 ```
 
-JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json` 或 `meta.json`。
+JSON sidecar 已并入 `main.nm`，不再生成 `constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json` 或 `meta.json`。
 
 当前 state 版本为 8，保存 COMMENT、VARCHAR 长度、复合唯一/主键、全局 ENUM 和 JSON TABLE 原型。普通表不允许 `JSON`/`JSONB` 列，`INTERVAL` 只能作为表达式/函数结果。WAL 段名自 0.4 起带引擎前缀（NEMO 为 `N*.wal`）；不含前缀的旧段不再被读取，升级前应先 `checkpoint` 或按重建处理。
 
@@ -30,7 +30,7 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 
 ## 已验证
 
-- `data.nm` 重开后从记录头恢复行 ID，并恢复主键/UNIQUE/DEFAULT、CHECK/FK、索引根和 content version。
+- `main.nm` 重开后从记录头恢复行 ID，并恢复主键/UNIQUE/DEFAULT、CHECK/FK、索引根和 content version。
 - WAL 回放、checkpoint、崩溃恢复和 free page 复用有测试。
 - 数据库目录关闭后不产生 JSON sidecar。
 - 并发读写与 `-race` 通过现有测试。
@@ -49,7 +49,7 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 1. 读取 `@@engine_version` 与 `@@content_version` 识别库版本。
 2. 备份时停止写入，执行 `checkpoint`，再复制整个数据库目录。
 3. 跨 minor 升级前先在副本上打开并跑校验查询；不要直接覆盖生产目录。
-4. 发生不兼容时保留旧二进制和旧目录，按变更日志重灌，而不是尝试手工改 `data.nm`。
+4. 发生不兼容时保留旧二进制和旧目录，按变更日志重灌，而不是尝试手工改 `main.nm`。
 
 ## 变更日志
 
@@ -58,7 +58,7 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-07 | 1.0 | 重写兼容性文档：移除 外部 承诺，改为自有格式/API 边界 |
 | 2026-12-08 | 0.4 | state v7；JSON TABLE、ENUM、复合约束与 SQLite 只读下推 |
 | 2026-12-09 | 0.4 | state v8：`ARRAY(SUBTYPE,LEN)` 声明与元素类型；数组字面量 `[1,2,3]`；WAL 段名带引擎前缀（`N*`）；NEMO 表拒绝 TEXT/BLOB/JSON/JSONB 并限制声明长度 |
-| 2026-12-09 | 0.4 | JSON 引擎 P1：`json.nm` + `J*.wal`、文档编解码 v1、chunk/DocRef、集合目录 JSC1、CRUD 与 SQL 表面；`CREATE JSON TABLE` 不再创建 NEMO 隐藏子表 |
+| 2026-12-09 | 0.4 | JSON 引擎 P1：`main.jb` + `J*.wal`、文档编解码 v1、chunk/DocRef、集合目录 JSC1、CRUD 与 SQL 表面；`CREATE JSON TABLE` 不再创建 NEMO 隐藏子表 |
 | 2026-12-09 | 0.4 | JSON 路径索引（`CREATE INDEX ... ON coll ($.path)`）与等值规划器下推；JSC1 目录 v2 |
 | 2026-12-09 | 0.4 | JSON 文档编码 v2（32B 标量槽、字符串余量）与原地 patch；v1 文档只读兼容 |
 | 2026-12-09 | 0.4 | JSONB 成为一等二进制值：JSON 函数不再做文本往返；JSONB 不能隐式写入文本/标量列（显式 CAST 除外） |
@@ -76,9 +76,9 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-10 | 0.4 | JSON 引擎只读打开：只读页文件 + 读取目录/文档；WAL 待恢复时拒绝只读 |
 | 2026-12-10 | 0.4 | JSON 路径索引支持 UNIQUE（JSC1 v3）；字符串等值/范围下推；整文档 flate 压缩块（PageType=8） |
 | 2026-12-10 | 0.4 | 库级页大小：连接串 `NemoPageSize`/`JsonPageSize` 创建时生效；新增只读 `@@nemo_page_size`/`@@json_page_size` |
-| 2026-12-10 | 0.4 | 新增 FIFO 引擎（`fifo.nm` + `F*.wal`，默认 1KB 页，`FifoPageSize`、`@@fifo_page_size`）；归档格式 v4 |
+| 2026-12-10 | 0.4 | 新增 FIFO 引擎（`main.mq` + `F*.wal`，默认 1KB 页，`FifoPageSize`、`@@fifo_page_size`）；归档格式 v4 |
 | 2026-12-10 | 0.4 | FIFO 表支持 `CAPACITY`（默认 10000）与 `DELAY`（默认 3s，0..3600），FSC1 升 v2 |
 | 2026-12-10 | 0.4 | FIFO 支持 `CLAIM/ACK/FAIL/FAILED/RETRY`、`LEASE/RETRY/FAIL_ACTION` 与 `INSERT RETURNING`，FSC1 升 v3 |
 | 2026-12-10 | 0.4 | 新增 KV 引擎（`kv.nm` AOF v1、`kv_*` 函数、`KV SCAN/STAT/COMPACT`）；归档格式 v5 |
-| 2026-12-10 | 0.4 | master.ms 改为 MST1 二进制 + M*.wal，登记 tablespace/schema/table/version |
+| 2026-12-10 | 0.4 | 默认文件改为 main.nm/main.jb/main.mq/main.lg；master.ms 为 MST1 二进制 + M*.wal；archive v8 |
 | 2026-12-10 | 0.4 | VACUUM 统一入口：SQL `VACUUM [FULL] [engine]`、CLI `--engine/--full`；JSON/FIFO 完整重建 |
