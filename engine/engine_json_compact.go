@@ -20,14 +20,36 @@ func (j *jsonEngine) compactOnClose() error {
 // Compact rebuilds every collection's document tree and index trees from the
 // live documents in one write group.
 func (j *jsonEngine) Compact() error {
-	return j.commit(func() error {
+	var truncateSize int64
+	err := j.commit(func() error {
 		for _, name := range sortedKeys(j.collections) {
 			if err := j.rebuildCollectionLocked(j.collections[name]); err != nil {
 				return err
 			}
 		}
-		return j.persistCatalog()
+		// 重建后的旧树/已删文档先归还空闲位图（写锁内没有读者）。
+		j.flushRetiredForce()
+		if err := j.persistCatalog(); err != nil {
+			return err
+		}
+		// 计划尾部截断；commit 会先把新 header/位图落盘。
+		size, err := j.pf.planTruncateFreeTail()
+		if err != nil {
+			return err
+		}
+		truncateSize = size
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// header 已落盘后再截文件：即使这里失败，数据库仍然一致（只是多留了尾部）。
+	if truncateSize > 0 {
+		if err := j.pf.file.Truncate(truncateSize); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rebuildCollectionLocked rebuilds c's trees; callers hold the write group.

@@ -174,7 +174,9 @@ func TestJSONEngineFreePages(t *testing.T) {
 		t.Fatal(err)
 	}
 	sizeBeforeDelete := fileSize(t, filepath.Join(dir, "json.nm"))
-	if _, err := j.DeleteDocuments("c", ids, 0); err != nil {
+	// 只删 50 个（< Compact 阈值），验证空闲位图持久化与复用；整体回收由
+	// TestJSONCompactTruncatesTail 覆盖。
+	if _, err := j.DeleteDocuments("c", ids[:50], 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Close(); err != nil {
@@ -182,7 +184,7 @@ func TestJSONEngineFreePages(t *testing.T) {
 	}
 	sizeAfterDelete := fileSize(t, filepath.Join(dir, "json.nm"))
 	if sizeAfterDelete != sizeBeforeDelete {
-		t.Fatalf("delete shrank file unexpectedly: %d -> %d", sizeBeforeDelete, sizeAfterDelete)
+		t.Fatalf("delete (no compact) changed file size: %d -> %d", sizeBeforeDelete, sizeAfterDelete)
 	}
 
 	j, err = openJSONEngine(dir)
@@ -191,9 +193,9 @@ func TestJSONEngineFreePages(t *testing.T) {
 	}
 	defer j.Close()
 	if free := j.pf.freePageCount(); free == 0 {
-		t.Fatal("free bitmap empty after deleting all documents")
+		t.Fatal("free bitmap empty after deleting documents")
 	}
-	if _, err := j.InsertDocuments("c", payloads); err != nil {
+	if _, err := j.InsertDocuments("c", payloads[:50]); err != nil {
 		t.Fatal(err)
 	}
 	if got := fileSize(t, filepath.Join(dir, "json.nm")); got > sizeAfterDelete+2*int64(pageSize) {

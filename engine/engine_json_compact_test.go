@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"path/filepath"
 	"testing"
 )
 
@@ -90,5 +91,49 @@ func TestJSONCloseCompactsDeletionHeavy(t *testing.T) {
 	}
 	if ids, err := j.LookupIndex("c", "i_n", jsonIntNode(95)); err != nil || len(ids) != 1 || ids[0] != 95 {
 		t.Fatalf("index after reopen = %v (err %v)", ids, err)
+	}
+}
+
+// TestJSONCompactTruncatesTail checks VACUUM-style Compact returns trailing
+// free pages to the OS (not just the free bitmap).
+func TestJSONCompactTruncatesTail(t *testing.T) {
+	j, dir := openTestJSONEngine(t)
+	if err := j.CreateCollection("c", nil); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("{\"k\":\"0123456789\"}")
+	payloads := make([][]byte, 1000)
+	for i := range payloads {
+		payloads[i] = payload
+	}
+	ids, err := j.InsertDocuments("c", payloads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizeBefore := fileSize(t, filepath.Join(dir, "json.nm"))
+	if _, err := j.DeleteDocuments("c", ids, 0); err != nil {
+		t.Fatal(err)
+	}
+	sizeDeleted := fileSize(t, filepath.Join(dir, "json.nm"))
+	if err := j.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	sizeCompacted := fileSize(t, filepath.Join(dir, "json.nm"))
+	if sizeCompacted >= sizeDeleted/2 {
+		t.Fatalf("compact did not truncate: before=%d deleted=%d compacted=%d", sizeBefore, sizeDeleted, sizeCompacted)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJSONEngine(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if _, err := j.InsertDocuments("c", payloads[:10]); err != nil {
+		t.Fatalf("insert after truncate: %v", err)
+	}
+	if got := fileSize(t, filepath.Join(dir, "json.nm")); got > sizeCompacted+32*int64(pageSize) {
+		t.Fatalf("file grew unexpectedly after truncate: %d -> %d", sizeCompacted, got)
 	}
 }

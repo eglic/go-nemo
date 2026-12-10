@@ -276,3 +276,39 @@ func (pf *PagedFile) persistFreeBitmap() error {
 
 // freePageCount is used by tests and diagnostics.
 func (pf *PagedFile) freePageCount() int { return len(pf.freePages) }
+
+// planTruncateFreeTail drops trailing free page ids and lowers NextPageID so a
+// following file truncate can reclaim the tail. The caller persists the header
+// (and free bitmap) first; crashing between header flush and truncate leaves a
+// harmless oversized file.
+func (pf *PagedFile) planTruncateFreeTail() (int64, error) {
+	if pf.readOnly {
+		return 0, nil
+	}
+	next := pf.header.NextPageID
+	if next <= 1 {
+		return 0, nil
+	}
+	maxUsed := next - 1
+	for maxUsed > 0 && pf.freeSet[maxUsed] {
+		maxUsed--
+	}
+	newNext := maxUsed + 1
+	if newNext >= next {
+		return 0, nil
+	}
+	kept := pf.freePages[:0]
+	for _, id := range pf.freePages {
+		if id < newNext {
+			kept = append(kept, id)
+		}
+	}
+	pf.freePages = kept
+	for id := range pf.freeSet {
+		if id >= newNext {
+			delete(pf.freeSet, id)
+		}
+	}
+	pf.header.NextPageID = newNext
+	return int64(newNext) * int64(pf.pageSize), nil
+}
