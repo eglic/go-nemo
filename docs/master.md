@@ -55,9 +55,9 @@ tables:
 
 `str` 是 `u32 len + bytes`。所有 count/长度上限由解码器校验。
 
-多 space（Phase 3 待实现）：space 记录需要增加 `id u64`（内置 space 固定、自定义 space
-递增），WAL/页缓存通过它对齐；表记录不写 `local_id`，本地 catalog 以 `object_id` 为键
-（见 space-architecture §3）。payload 变更按 0.x 约定整库重建，不升 version。
+多 space（Phase 3 待实现）：space 记录需要增加 `id u64`（所有 space 都分配，按创建顺序递增、
+删除后不复用），WAL 页图与路由通过它对齐；表记录不写 `local_id`，本地 catalog 以 `object_id`
+为键（见 space-architecture §3）。payload 变更按 0.x 约定整库重建，不升 version。
 
 ## 2. 写入与 M*.wal
 

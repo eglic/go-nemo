@@ -28,7 +28,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [ ] nemoSpace 本地物理 catalog：表根、索引根、free bitmap
 - [ ] CREATE NEMO TABLE ... IN NEMO SPACE
 - [ ] TableRef -> NemoSpace 路由；去掉 d.nemo.pf 单文件假设
-- [ ] 页缓存 key 改为 (SpaceID, PageID)
+- [x] 页缓存按 PagedFile 隔离，不需要改键（要改的是 WAL 脏页表）
 - [ ] WAL redo/undo 按 SpaceID 分发
 - [ ] checkpoint 脏页表（analysis DPT）带 SpaceID（当前 pageID 单键）
 - [ ] master space 记录增加 space_id；全局 checkpoint 指针固定 master.nm

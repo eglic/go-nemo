@@ -57,7 +57,7 @@ TableRef {
 ```
 
 - `TableRef` 是逻辑权威，存在 master.ms；
-- `Space.id` 由 master 分配并持久化在 space 记录里（内置 space 固定：NEMO main = 1；自定义 space 从 2 起递增），space 文件本身不存 id，身份只来自 master；
+- `Space.id` 由 master 分配并持久化在 space 记录里：所有 space 都分配 id（内置与自定义、不分引擎），按创建顺序从 1 递增，删除后不复用；默认顺序 NEMO main=1、JSON main=2、FIFO main=3、LOG main=4，自定义从 5 起；space 文件本身不存 id，身份只来自 master；
 - 本地 catalog 以 `object_id` 为键，不存 schema 名也不存表名；不再有独立的 `local_id`，space 内句柄编号只存在于本地 catalog；
 - `schema` 只在 master，engine 本地 catalog 不依赖 schema 名；
 - 表名/schema 重命名只改 master，不动物理对象。
@@ -149,14 +149,16 @@ LSN 写进 master.ms，避免每次 checkpoint 重写全量注册表。
 
 ### 5.3 页缓存
 
-缓存键从 `pageID` 改为：
+页缓存是 `PagedFile` 的私有成员（`page_cache.go`），天然按 space 隔离，**不需要换键**；
+WAL 的脏页表是全局的，必须从 `pageID` 改成：
 
 ```text
 (spaceID, pageID)
 ```
 
-页缓存、脏页表、free page bitmap 都按 space 隔离。各 space 页大小可以不同（master 的 space
-记录里有 `page_size`），缓存项要按页大小分组或按 space 取页大小，不能全局假设 8192。
+页缓存、脏页表、free page bitmap 都按 space 隔离。
+页大小取该引擎的默认值（NEMO 8192、JSON 1536、FIFO 1024），连接串的页大小参数统一覆盖；
+同一引擎的所有 space 因此同页大小，master 记录 `page_size` 只用于打开时校验，别处不假设 8192。
 
 ### 5.4 事务与 MVCC
 
@@ -223,7 +225,7 @@ CREATE FIFO TABLE q (...) IN FIFO SPACE ts4;
 冲突处理：
 
 - master 有表、本地没有：`active` 才报错，不自动建；`creating` 按 §5.4 修复；
-- 本地有表、master 没有：标记 orphan，启动时移入隔离区（改名保留，不直接删），人工确认后回收；
+- 本地有表、master 没有：标记 orphan，启动时把 object_id 清单打进 warning；不改文件、不删数据，回收由运维手工处理；
 - object_id 不一致：拒绝打开，要求人工修复；
 - 同名表跨引擎：由 master 唯一键 `(schema,name)` 拒绝；
 - 同名 space：由 `(engine,name)` 唯一键拒绝。
@@ -300,10 +302,15 @@ archive 必须：
 | 跨引擎表移动 | 不支持 |
 | 表分区 | 不在范围 |
 | 旧库迁移 | 不做，删除重建 |
+| space id | 所有 space 都分配，按创建顺序递增，删除后不复用 |
+| space 页大小 | 取引擎默认值，连接串参数统一覆盖 |
+| 本地 catalog 键 | `object_id`（不再有 local_id） |
+| DDL 原子性 | master `state` 机 creating→active，启动自动修复 |
+| orphan | 只告警，不自动改/删文件 |
+| 旧 WAL / 旧 checkpoint payload | 不兼容，不写兼容分支 |
 
 ## 12 待决问题
 
 - 多文件锁语义：`lock` 仍是目录级独占；多 space 的打开顺序、部分 space 损坏时的启动策略未定；
-- 本地 catalog 格式演进：自定义 space 内的 NST1/NCT1 是否升版本；`state` 精确匹配要求自定义 space 文件与当前版本同版；
 - 每个 space header 的 `DatabaseID` 与 master 记录的校验规则；
 - 自定义 space 内已有表时 `OpenNemoSpace` 的加载路径（当前直接拒绝）。

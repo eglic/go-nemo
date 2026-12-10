@@ -119,8 +119,9 @@ Checksum = CRC32C(整页)，计算前 Checksum 字段置 0。
 u64 SpaceID | u64 PageID | u32 BeforeLen | Before[BeforeLen] | After[PageSize]
 ```
 
-SpaceID 是 master 分配的逻辑 space id（内置 NEMO main 固定为 1），用来把页图路由到对应的
-`PagedFile`；After 的长度是该 space 的页大小，不再假设 8192。
+SpaceID 是 master 分配的 space id（每个 space 都有，含内置；NEMO main 为 1，具体见
+space-architecture §3），用来把页图路由到对应的 `PagedFile`；After 的长度是该 space 的页大小，
+不再假设 8192。
 Before 为空表示新页。恢复时重放 After；abort/未提交的组按 Before 还原（本实现用页图 + 提交记录保证原子性）。
 
 ### 3.4 checkpoint end 负载（Type=21）
@@ -402,7 +403,7 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 
 ## 8. 版本与兼容
 
-- state 负载当前 **v8**（列增加 `ElemType`）；NEMO 读取端要求版本精确匹配，旧库按重建处理。
+- state 负载当前 **v8**（列增加 `ElemType`）；NEMO 读取端要求版本精确匹配，旧库按重建处理。多 space 落地时升 **v9**（本地 catalog 改 `object_id` 键）。
 - JSON 引擎格式尚未冻结（v1/v2 已实现，仍可能随版本改动）。
 - 项目 0.x：不承诺磁盘格式兼容；升级以 `dump --ddl` + 重灌为路径。
 
