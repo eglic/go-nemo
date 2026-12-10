@@ -13,8 +13,14 @@ func (d *DB) spaceX(s *xspace) (Result, error) {
 	}
 	switch s.Kind {
 	case "CREATE":
-		return Result{}, d.CreateSpace(s.Engine, s.Name, s.Page)
+		if err := d.CreateSpace(s.Engine, s.Name, s.Page); err != nil {
+			return Result{}, err
+		}
+		return Result{}, d.EnsureSpaceFile(s.Engine, s.Name)
 	case "DROP":
+		if s.Engine == "nemo" {
+			d.closeNemoSpaceForDrop(s.Name)
+		}
 		return Result{}, d.DropSpace(s.Engine, s.Name)
 	case "ALTER":
 		return Result{}, d.AlterSpacePage(s.Engine, s.Name, s.Page)

@@ -4,6 +4,8 @@ package engine
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -42,5 +44,43 @@ func TestSpaceRouterResolvesMasterTables(t *testing.T) {
 	}
 	if _, ok := db.ResolveQualifiedTable("missing"); ok {
 		t.Fatal("missing table resolved")
+	}
+}
+
+func TestNemoSpaceFileMaterialization(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE NEMO SPACE ts PAGE 4096", nil); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ts.nm")
+	pf, err := openPagedFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pf.pageSize != 4096 {
+		t.Fatalf("page size = %d", pf.pageSize)
+	}
+	_ = pf.close()
+	ns, err := db.Spaces().OpenNemoSpace("ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns.pageSize != 4096 || ns.file != "ts.nm" {
+		t.Fatalf("nemo space = %+v", ns)
+	}
+	if _, err := db.Spaces().OpenNemoSpace("ts"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "DROP NEMO SPACE ts", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("space file survived drop: %v", err)
 	}
 }

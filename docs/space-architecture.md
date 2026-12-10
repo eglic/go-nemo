@@ -253,7 +253,8 @@ archive 必须：
 ### Phase 3：NEMO 多 space + 全局 WAL
 
 - WAL space_id；✅ 页图载荷已带 SpaceID（仍单 space）
-- 多 space 路由/提交/恢复仍待做；
+- NemoSpace 文件物化/SpaceManager.OpenNemoSpace；✅ 仍只支持空自定义空间
+- 多 space 表路由/提交/恢复仍待做；
 - 多 PagedFile；
 - 跨 space 事务/JOIN；
 - DDL `IN SPACE`；

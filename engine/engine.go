@@ -96,11 +96,12 @@ func (rs *ResultSet) ensureColumnTypes() {
 
 // DB is an embedded database handle; it is safe for concurrent use.
 type DB struct {
-	dir     string
-	nemo    *nemoSpace
-	mu      sync.RWMutex
-	txMu    sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
-	writeMu sync.Mutex // serializes publish critical sections only
+	dir        string
+	nemo       *nemoSpace
+	nemoSpaces map[string]*nemoSpace
+	mu         sync.RWMutex
+	txMu       sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
+	writeMu    sync.Mutex // serializes publish critical sections only
 	// commitTS is the newest timestamp visible to new snapshots. publishTS is
 	// the newest timestamp whose row versions have been installed in memory.
 	// A reader whose snapshot is older than publishTS uses the version chain
@@ -275,7 +276,8 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	}
 	d := &DB{
 		dir:                dir,
-		nemo:               &nemoSpace{pf: pf},
+		nemo:               &nemoSpace{id: defaultNemoSpaceID, name: "main", file: "main.nm", pageSize: pf.pageSize, pf: pf},
+		nemoSpaces:         make(map[string]*nemoSpace),
 		tables:             make(map[string]*Table),
 		sequences:          make(map[string]*Sequence),
 		views:              make(map[string]string),
@@ -301,6 +303,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		logEngs:            make(map[string]*logEngine),
 		hostFuncs:          newHostFuncRegistry(),
 	}
+	d.nemoSpaces["main"] = d.nemo
 	d.errorLogOn.Store(pf.header.Flags&headerFlagErrorLogDisabled == 0)
 	d.pointPrecision.Store(6)
 	d.decimalPrecision.Store(8)
@@ -1008,6 +1011,15 @@ func (d *DB) Close() error {
 	_ = d.errLog.close()
 	d.closed = true
 	// The final header flush in pf.close() must not append to a closed WAL.
+	for name, sp := range d.nemoSpaces {
+		if sp == d.nemo {
+			continue
+		}
+		if sp.pf != nil {
+			_ = sp.pf.close()
+		}
+		delete(d.nemoSpaces, name)
+	}
 	d.nemo.pf.setWALHook(nil)
 	lock := d.lock
 	d.mu.Unlock()

@@ -8,5 +8,9 @@ package engine
 const defaultNemoSpaceID uint64 = 1
 
 type nemoSpace struct {
-	pf *PagedFile
+	id       uint64
+	name     string
+	file     string
+	pageSize int
+	pf       *PagedFile
 }

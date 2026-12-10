@@ -9,6 +9,7 @@ package engine
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -86,4 +87,88 @@ func (m *SpaceManager) ValidateTable(ref TableRef) error {
 		return fmt.Errorf("space %s.%s is not active", ref.Engine, ref.Space)
 	}
 	return nil
+}
+
+// EnsureSpaceFile materializes the physical file for an empty space. NEMO and
+// LOG files get a valid empty header; JSON/FIFO still rely on their engine open
+// path and are not created here yet.
+func (d *DB) EnsureSpaceFile(engine, name string) error {
+	sp, ok := d.Spaces().Get(engine, name)
+	if !ok {
+		return fmt.Errorf("space %s.%s does not exist", engine, name)
+	}
+	path := d.Spaces().Path(sp)
+	if engine == "nemo" {
+		if st, err := os.Stat(path); err == nil {
+			if st.Size() > 0 {
+				pf, err := openPagedFile(path)
+				if err != nil {
+					return err
+				}
+				if pf.pageSize != sp.PageSize {
+					_ = pf.close()
+					return fmt.Errorf("space %s page size %d does not match master %d", path, pf.pageSize, sp.PageSize)
+				}
+				return pf.close()
+			}
+		}
+		pf, err := createPagedFileSized(path, sp.PageSize)
+		if err != nil {
+			return err
+		}
+		return pf.close()
+	}
+	if engine == "log" {
+		le, err := d.logEngineAt(path)
+		if err != nil {
+			return err
+		}
+		_ = le
+	}
+	return nil
+}
+
+// OpenNemoSpace opens or creates an empty NEMO space. Only spaces without a
+// local catalog are accepted until Phase 3 table routing lands.
+func (m *SpaceManager) OpenNemoSpace(name string) (*nemoSpace, error) {
+	sp, ok := m.Get("nemo", name)
+	if !ok {
+		return nil, fmt.Errorf("space nemo.%s does not exist", name)
+	}
+	m.db.mu.RLock()
+	if ns := m.db.nemoSpaces[name]; ns != nil {
+		m.db.mu.RUnlock()
+		return ns, nil
+	}
+	m.db.mu.RUnlock()
+	path := m.Path(sp)
+	pf, err := openPagedFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := pf.initFreePages(); err != nil {
+		_ = pf.close()
+		return nil, err
+	}
+	if pf.header.MetadataRootPage != 0 {
+		_ = pf.close()
+		return nil, fmt.Errorf("NEMO space %s already contains tables; routing not implemented", name)
+	}
+	ns := &nemoSpace{id: 0, name: name, file: sp.File, pageSize: pf.pageSize, pf: pf}
+	m.db.mu.Lock()
+	m.db.nemoSpaces[name] = ns
+	m.db.mu.Unlock()
+	return ns, nil
+}
+
+// closeNemoSpaceForDrop closes a cached custom NEMO space before its file is
+// removed (Windows cannot unlink an open file).
+func (d *DB) closeNemoSpaceForDrop(name string) {
+	d.mu.Lock()
+	sp := d.nemoSpaces[name]
+	delete(d.nemoSpaces, name)
+	d.mu.Unlock()
+	if sp != nil && sp != d.nemo && sp.pf != nil {
+		_ = sp.pf.close()
+	}
 }
