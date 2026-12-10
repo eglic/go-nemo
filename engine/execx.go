@@ -704,7 +704,18 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		return Result{}, eng.CreateCollection(s.Name, data)
+		if err := eng.CreateCollection(s.Name, data); err != nil {
+			return Result{}, err
+		}
+		cols := make([]Column, 0, len(s.JSONFields))
+		for _, f := range s.JSONFields {
+			cols = append(cols, Column{Name: f.Name, Type: f.Type, Nullable: !f.Required})
+		}
+		schema, name, space := d.masterTableParts(s.Name, "json")
+		if _, err := d.RegisterMasterTable(schema, name, "json", space, string(data), cols); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
 	case "CREATE_ENUM":
 		if len(s.EnumValues) == 0 {
 			return Result{}, fmt.Errorf("ENUM %q must have at least one value", s.Name)
@@ -872,11 +883,23 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			}
 		}
 		d.mu.Unlock()
-		return Result{}, d.Flush()
+		if err := d.Flush(); err != nil {
+			return Result{}, err
+		}
+		schema, name, space := d.masterTableParts(s.Name, "nemo")
+		if _, err := d.RegisterMasterTable(schema, name, "nemo", space, s.TableComment, s.Columns); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
 	case "DROP_TABLE":
 		if !d.hasNemoTable(s.Name) {
 			if eng, c, ok := d.jsonCollection(s.Name); ok {
-				return Result{}, eng.DropCollection(c.Name)
+				if err := eng.DropCollection(c.Name); err != nil {
+					return Result{}, err
+				}
+				schema, name, _ := d.masterTableParts(s.Name, "json")
+				_ = d.RemoveMasterTable(schema, name)
+				return Result{}, nil
 			}
 		}
 		d.mu.Lock()
@@ -894,6 +917,10 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		d.mu.Unlock()
 		if !ok && !s.IfExists {
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", s.Name)
+		}
+		if ok {
+			schema, name, _ := d.masterTableParts(s.Name, "nemo")
+			_ = d.RemoveMasterTable(schema, name)
 		}
 		return Result{}, d.Flush()
 	case "TRUNCATE_TABLE":

@@ -73,6 +73,14 @@ func (d *DB) createFIFOSQL(s *xddl) (Result, error) {
 		}
 		return Result{}, err
 	}
+	mcols := make([]Column, 0, len(cols))
+	for _, c := range cols {
+		mcols = append(mcols, Column{Name: c.Name, Type: c.Type, Length: c.Length, Nullable: c.Nullable})
+	}
+	schema, name, space := d.masterTableParts(s.Name, "fifo")
+	if _, err := d.RegisterMasterTable(schema, name, "fifo", space, "", mcols); err != nil {
+		return Result{}, err
+	}
 	return Result{}, nil
 }
 
@@ -90,6 +98,8 @@ func (d *DB) dropFIFOSQL(s *xddl) (Result, error) {
 		}
 		return Result{}, err
 	}
+	schema, name, _ := d.masterTableParts(s.Name, "fifo")
+	_ = d.RemoveMasterTable(schema, name)
 	return Result{}, nil
 }
 

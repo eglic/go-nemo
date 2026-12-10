@@ -38,6 +38,25 @@ type MasterSchema struct {
 	Defaults map[string]string `json:"defaults"` // engine -> space name
 }
 
+type MasterColumn struct {
+	Name     string
+	Type     uint16
+	Length   int
+	Nullable bool
+}
+
+type MasterTable struct {
+	ObjectID   uint64
+	Schema     string
+	Name       string
+	Engine     string
+	Space      string
+	Version    uint64
+	State      string
+	Definition string
+	Columns    []MasterColumn
+}
+
 type MasterLogArchive struct {
 	Source  string `json:"source"`
 	Archive string `json:"archive"`
@@ -47,11 +66,13 @@ type MasterLogArchive struct {
 }
 
 type masterCatalog struct {
-	Version     int                `json:"version"`
-	Spaces      []MasterSpace      `json:"spaces"`
-	Schemas     []MasterSchema     `json:"schemas"`
-	LogArchives []MasterLogArchive `json:"log_archives,omitempty"`
-	Globals     map[string]string  `json:"globals,omitempty"`
+	Version      int                `json:"version"`
+	Spaces       []MasterSpace      `json:"spaces"`
+	Schemas      []MasterSchema     `json:"schemas"`
+	LogArchives  []MasterLogArchive `json:"log_archives,omitempty"`
+	Globals      map[string]string  `json:"globals,omitempty"`
+	Tables       []MasterTable      `json:"tables,omitempty"`
+	NextObjectID uint64             `json:"next_object_id,omitempty"`
 }
 
 func masterPath(dir string) string { return filepath.Join(dir, "master.ms") }
@@ -92,8 +113,15 @@ func defaultMaster(opts OpenOptions) *masterCatalog {
 func loadMaster(dir string, opts OpenOptions) (*masterCatalog, error) {
 	path := masterPath(dir)
 	raw, err := os.ReadFile(path)
+	wal, werr := readMasterWAL(dir)
+	if werr != nil {
+		return nil, werr
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
+			if wal != nil {
+				return decodeMaster(wal)
+			}
 			m := defaultMaster(opts)
 			if opts.ReadOnly {
 				return m, nil
@@ -105,7 +133,18 @@ func loadMaster(dir string, opts OpenOptions) (*masterCatalog, error) {
 		}
 		return nil, err
 	}
-	return decodeMaster(raw)
+	m, err := decodeMaster(raw)
+	if err != nil {
+		return nil, err
+	}
+	if wal != nil {
+		wm, err := decodeMaster(wal)
+		if err != nil {
+			return nil, err
+		}
+		return wm, nil
+	}
+	return m, nil
 }
 
 func encodeMaster(m *masterCatalog) ([]byte, error) {
@@ -276,6 +315,9 @@ func saveMaster(path string, m *masterCatalog) error {
 	if err != nil {
 		return err
 	}
+	if err := appendMasterWAL(filepath.Dir(path), raw); err != nil {
+		return err
+	}
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -295,7 +337,10 @@ func saveMaster(path string, m *masterCatalog) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return removeMasterWAL(filepath.Dir(path))
 }
 
 // MasterSpaces returns the logical tablespace registry.
@@ -704,4 +749,103 @@ func (d *DB) ExternalSpaces() []MasterSpace {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// MasterTables returns registered table definitions.
+func (d *DB) MasterTables() []MasterTable {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return nil
+	}
+	out := make([]MasterTable, len(d.master.Tables))
+	for i, t := range d.master.Tables {
+		out[i] = t
+		out[i].Columns = append([]MasterColumn(nil), t.Columns...)
+	}
+	return out
+}
+
+// RegisterMasterTable adds or updates a table definition and increments its
+// version. Object IDs are stable.
+func (d *DB) RegisterMasterTable(schema, name, engine, space, definition string, cols []Column) (uint64, error) {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return 0, fmt.Errorf("master catalog is not loaded")
+	}
+	if d.master.NextObjectID == 0 {
+		d.master.NextObjectID = 1
+	}
+	mcols := make([]MasterColumn, 0, len(cols))
+	for _, c := range cols {
+		mcols = append(mcols, MasterColumn{Name: c.Name, Type: uint16(c.Type), Length: c.Length, Nullable: c.Nullable})
+	}
+	for i := range d.master.Tables {
+		t := &d.master.Tables[i]
+		if t.Schema == schema && t.Name == name {
+			t.Version++
+			t.State = "active"
+			t.Engine, t.Space, t.Definition, t.Columns = engine, space, definition, mcols
+			if err := d.masterSaveLocked(); err != nil {
+				return 0, err
+			}
+			return t.ObjectID, nil
+		}
+	}
+	id := d.master.NextObjectID
+	d.master.NextObjectID++
+	d.master.Tables = append(d.master.Tables, MasterTable{ObjectID: id, Schema: schema, Name: name, Engine: engine, Space: space, Version: 1, State: "active", Definition: definition, Columns: mcols})
+	if err := d.masterSaveLocked(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (d *DB) RemoveMasterTable(schema, name string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	out := d.master.Tables[:0]
+	for _, t := range d.master.Tables {
+		if t.Schema == schema && t.Name == name {
+			continue
+		}
+		out = append(out, t)
+	}
+	d.master.Tables = out
+	return d.masterSaveLocked()
+}
+
+func (d *DB) BumpMasterTableVersion(schema, name string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	for i := range d.master.Tables {
+		t := &d.master.Tables[i]
+		if t.Schema == schema && t.Name == name {
+			t.Version++
+			return d.masterSaveLocked()
+		}
+	}
+	return nil
+}
+
+// masterTableParts splits a qualified table name and resolves its default
+// space for metadata registration.
+func (d *DB) masterTableParts(table, engine string) (schema, name, space string) {
+	schema, name = "main", table
+	if i := strings.IndexByte(table, '.'); i > 0 {
+		schema, name = table[:i], table[i+1:]
+	}
+	if sp, ok := d.SchemaDefaultSpace(schema, engine); ok {
+		space = sp
+	} else {
+		space = "main"
+	}
+	return
 }

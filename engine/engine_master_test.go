@@ -146,3 +146,91 @@ func TestMasterFormatMST1(t *testing.T) {
 		t.Fatal("corrupt master accepted")
 	}
 }
+
+func TestMasterWALReplay(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(context.Background(), "CREATE SPACE wal_space PAGE 4096", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "wal", "M00000001.wal")); !os.IsNotExist(err) {
+		t.Fatalf("WAL should be removed after checkpoint: %v", err)
+	}
+	m, err := loadMaster(dir, OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a catalog update that only reached the WAL.
+	m.Spaces = append(m.Spaces, MasterSpace{Engine: "nemo", Name: "recovered", File: "recovered.nm", PageSize: 4096, State: "empty"})
+	raw, err := encodeMaster(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMasterWAL(dir, raw); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadMaster(dir, OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, sp := range got.Spaces {
+		if sp.Name == "recovered" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("WAL replay missing space: %+v", got.Spaces)
+	}
+}
+
+func TestMasterTableRegistry(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE n (id INT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE JSON TABLE j PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY }", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE q (id BIGINT) DELAY 0", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE l (id BIGINT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	tables := db.MasterTables()
+	if len(tables) != 4 {
+		t.Fatalf("master tables = %+v", tables)
+	}
+	engines := map[string]bool{}
+	for _, mt := range tables {
+		if mt.ObjectID == 0 || mt.Version != 1 || mt.Space == "" {
+			t.Fatalf("bad table entry: %+v", mt)
+		}
+		engines[mt.Engine] = true
+	}
+	for _, e := range []string{"nemo", "json", "fifo", "log"} {
+		if !engines[e] {
+			t.Fatalf("missing engine %s in %+v", e, tables)
+		}
+	}
+	if _, err := db.Exec(ctx, "DROP TABLE n", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, mt := range db.MasterTables() {
+		if mt.Name == "n" {
+			t.Fatalf("dropped table still registered: %+v", mt)
+		}
+	}
+}

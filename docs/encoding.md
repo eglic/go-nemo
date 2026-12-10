@@ -410,3 +410,11 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 - expireAt 是绝对 UnixNano，0 表示不过期；过期条目在回放/读取时跳过；
 - Compact 用 `kv.nm.compact` 重写存活 SET 帧后 rename；
 - 无页大小配置；格式版本变更必须升 version。
+
+## 11. master.ms（MST1 v1）
+
+- 32B header：`MST1`、version 1、created、payloadLen、payload/header CRC；
+- payload：globals / spaces / schemas / log_archives / tables；
+- `wal/M00000001.wal` 追加完整 MST1 快照（`MWAL1` + len/CRC），
+  checkpoint 到 `master.ms` 后删除；
+- 详见 `docs/master.md`。

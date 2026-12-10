@@ -86,6 +86,10 @@ func (d *DB) createLogTableSQL(s *xddl) (Result, error) {
 		}
 		return Result{}, err
 	}
+	schema, name, space := d.masterTableParts(s.Name, "log")
+	if _, err := d.RegisterMasterTable(schema, name, "log", space, "", cols); err != nil {
+		return Result{}, err
+	}
 	return Result{}, nil
 }
 
@@ -104,6 +108,8 @@ func (d *DB) dropLogTableSQL(s *xddl) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	schema, name, _ := d.masterTableParts(s.Name, "log")
+	_ = d.RemoveMasterTable(schema, name)
 	if !ok && !s.IfExists {
 		return Result{}, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", s.Name)
 	}
