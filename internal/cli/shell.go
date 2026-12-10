@@ -50,11 +50,12 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		usage(stderr)
 		return exitUsage
 	}
-	dir, err := resolvePath(dbArg)
+	target, err := parseDBTarget(dbArg)
 	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
+	dir := target.dir
 	exists := databaseExists(dir)
 	if !exists && (*cmd != "" || *file != "") {
 		printError(stderr, missingDatabaseError(dir))
@@ -64,7 +65,7 @@ func runShell(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		printError(stderr, missingDatabaseError(dir))
 		return exitError
 	}
-	db, err := engine.Open(dir)
+	db, err := engine.OpenWithOptions(dir, target.opts)
 	if err != nil {
 		printError(stderr, err)
 		return exitError

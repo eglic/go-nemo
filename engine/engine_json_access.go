@@ -22,7 +22,11 @@ func (d *DB) JSONEngine() (*jsonEngine, error) {
 	if d.readOnly {
 		eng, err = openJSONEngineReadOnly(d.dir)
 	} else {
-		eng, err = openJSONEngine(d.dir)
+		size := d.jsonPageSizeOption
+		if size == 0 {
+			size = jsonDefaultPageSize
+		}
+		eng, err = openJSONEngineWithPageSize(d.dir, size)
 	}
 	if err != nil {
 		return nil, err
@@ -98,4 +102,22 @@ func (d *DB) CompactJSON() error {
 		return nil
 	}
 	return eng.Compact()
+}
+
+// jsonPageSize reports the JSON engine page size: live engine, existing file
+// header, configured creation default, or the built-in default.
+func (d *DB) jsonPageSize() int {
+	d.jsonMu.Lock()
+	eng, opt := d.jsonEng, d.jsonPageSizeOption
+	d.jsonMu.Unlock()
+	if eng != nil {
+		return eng.pf.pageSize
+	}
+	if size, err := readPageSizeHint(jsonEnginePath(d.dir)); err == nil {
+		return size
+	}
+	if opt > 0 {
+		return opt
+	}
+	return jsonDefaultPageSize
 }

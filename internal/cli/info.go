@@ -24,12 +24,13 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "info: database argument is required")
 		return exitUsage
 	}
-	dir, err := resolvePath(dbArg)
+	target, err := parseDBTarget(dbArg)
 	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	db, err := openExistingDB(dir)
+	dir := target.dir
+	db, err := openExistingDB(dir, target.opts)
 	if err != nil {
 		printError(stderr, err)
 		return exitError

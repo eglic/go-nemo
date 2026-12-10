@@ -30,16 +30,18 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "web: database argument is required")
 		return exitUsage
 	}
-	dir, err := resolvePath(dbArg)
+	target, err := parseDBTarget(dbArg)
 	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
+	dir := target.dir
 	if !databaseExists(dir) {
 		printError(stderr, missingDatabaseError(dir))
 		return exitError
 	}
-	db, err := engine.OpenWithOptions(dir, engine.OpenOptions{ReadOnly: *readonly})
+	target.opts.ReadOnly = *readonly
+	db, err := engine.OpenWithOptions(dir, target.opts)
 	if err != nil {
 		printError(stderr, err)
 		return exitError

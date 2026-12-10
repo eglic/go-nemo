@@ -37,19 +37,19 @@ const (
 // table page: page payload minus the slotted-page header and one slot entry.
 // Records above this can never be stored inline, so writers must reject them
 // before allocating a page; an oversized insert must not grow the file.
-var maxRecordBytes = func() int {
-	p := newPage(0)
+func maxRecordBytesFor(pageSize int) int {
+	p := newPageSized(0, pageSize)
 	tp := asTablePage(p)
 	tp.init()
 	return int(tp.freeSpace()) - slotSize
-}()
+}
 
 // checkRecordSize rejects records that cannot fit an empty table page. The
 // NEMO table engine keeps rows short; long payloads belong to the FT/LFS/JSON
 // engines instead of overflow chains.
-func checkRecordSize(b []byte) error {
-	if len(b) > maxRecordBytes {
-		return fmt.Errorf("row too large: record needs %d bytes, maximum is %d bytes (~8KB page)", len(b), maxRecordBytes)
+func checkRecordSize(pageSize int, b []byte) error {
+	if max := maxRecordBytesFor(pageSize); len(b) > max {
+		return fmt.Errorf("row too large: record needs %d bytes, maximum is %d bytes (%d-byte page)", len(b), max, pageSize)
 	}
 	return nil
 }

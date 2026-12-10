@@ -63,17 +63,19 @@ func runArchive(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "archive: database argument is required")
 		return exitUsage
 	}
-	dir, err := resolvePath(dbArg)
+	target, err := parseDBTarget(dbArg)
 	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
+	dir := target.dir
 	if _, err := os.Stat(filepath.Join(dir, "data.nm")); err != nil {
 		printError(stderr, fmt.Errorf("archive: %s: %w", dir, err))
 		return exitError
 	}
 
-	db, err := engine.OpenWithOptions(dir, engine.OpenOptions{Lock: true})
+	target.opts.Lock = true
+	db, err := engine.OpenWithOptions(dir, target.opts)
 	if err != nil {
 		printError(stderr, err)
 		return exitError

@@ -9,8 +9,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
@@ -89,6 +91,68 @@ func printVersion(w io.Writer) {
 	fmt.Fprintf(w, "Source: %s\n", cliSource)
 }
 
+// dbTarget is a resolved database directory plus creation-time options from a
+// connection string such as
+//
+//	nss-nemo:///path/to/db?NemoPageSize=8192&JsonPageSize=1536
+//
+// Page-size options only apply when data.nm/json.nm is first created; existing
+// files keep their header value.
+type dbTarget struct {
+	dir  string
+	opts engine.OpenOptions
+}
+
+func parseDBTarget(arg string) (dbTarget, error) {
+	raw := strings.TrimSpace(arg)
+	var opts engine.OpenOptions
+	pathPart := raw
+	if strings.HasPrefix(raw, "nss-nemo://") {
+		rest := strings.TrimPrefix(raw, "nss-nemo://")
+		p, query, _ := strings.Cut(rest, "?")
+		pathPart = p
+		if query != "" {
+			vals, err := url.ParseQuery(query)
+			if err != nil {
+				return dbTarget{}, fmt.Errorf("invalid connection string options: %w", err)
+			}
+			for key, list := range vals {
+				for _, value := range list {
+					switch strings.ToLower(key) {
+					case "nemopagesize":
+						n, err := parsePageSizeOption(key, value)
+						if err != nil {
+							return dbTarget{}, err
+						}
+						opts.NemoPageSize = n
+					case "jsonpagesize":
+						n, err := parsePageSizeOption(key, value)
+						if err != nil {
+							return dbTarget{}, err
+						}
+						opts.JSONPageSize = n
+					default:
+						return dbTarget{}, fmt.Errorf("unknown connection option %q", key)
+					}
+				}
+			}
+		}
+	}
+	dir, err := resolvePath(pathPart)
+	if err != nil {
+		return dbTarget{}, err
+	}
+	return dbTarget{dir: dir, opts: opts}, nil
+}
+
+func parsePageSizeOption(name, value string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < 512 || n > 65536 {
+		return 0, fmt.Errorf("%s must be between 512 and 65536, got %q", name, value)
+	}
+	return n, nil
+}
+
 func resolvePath(arg string) (string, error) {
 	s := strings.TrimSpace(arg)
 	s = strings.TrimPrefix(s, "nss-nemo://")
@@ -115,30 +179,31 @@ func missingDatabaseError(dir string) error {
 	return fmt.Errorf("database %q does not exist; create it with: %s %s --create", dir, engine.ProductName, dir)
 }
 
-func openExistingDB(dir string) (*engine.DB, error) {
+func openExistingDB(dir string, opts engine.OpenOptions) (*engine.DB, error) {
 	if !databaseExists(dir) {
 		return nil, missingDatabaseError(dir)
 	}
-	return engine.Open(dir)
+	return engine.OpenWithOptions(dir, opts)
 }
 
 func openDB(arg string) (*engine.DB, error) {
-	dir, err := resolvePath(arg)
+	target, err := parseDBTarget(arg)
 	if err != nil {
 		return nil, err
 	}
-	return openExistingDB(dir)
+	return openExistingDB(target.dir, target.opts)
 }
 
 func openDBLocked(arg string) (*engine.DB, error) {
-	dir, err := resolvePath(arg)
+	target, err := parseDBTarget(arg)
 	if err != nil {
 		return nil, err
 	}
-	if !databaseExists(dir) {
-		return nil, missingDatabaseError(dir)
+	if !databaseExists(target.dir) {
+		return nil, missingDatabaseError(target.dir)
 	}
-	return engine.OpenWithOptions(dir, engine.OpenOptions{Lock: true})
+	target.opts.Lock = true
+	return engine.OpenWithOptions(target.dir, target.opts)
 }
 
 // parseFlags accepts both "command flags... positional" and the more common

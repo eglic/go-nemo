@@ -141,8 +141,9 @@ type DB struct {
 	// value-too-long, off silently truncates CHAR/VARCHAR/BYTEA values.
 	lengthStrict atomic.Bool
 	// json engine is opened lazily; jsonMu guards the lazy open.
-	jsonMu  sync.Mutex
-	jsonEng *jsonEngine
+	jsonMu             sync.Mutex
+	jsonEng            *jsonEngine
+	jsonPageSizeOption int
 	// jsonPlannerHook is a test-only observation hook for index planning.
 	jsonPlannerHook func(coll string, candidates int)
 	errLog          *errorLogger
@@ -187,6 +188,12 @@ type OpenOptions struct {
 	// the default. This is the coarse-grained storage model's memory ceiling:
 	// resident rows no longer grow with table size.
 	RowWindowCapacity int
+	// NemoPageSize sets data.nm's page size when the file is first created.
+	// Zero uses the 8192 default; existing files keep their header value.
+	NemoPageSize int
+	// JSONPageSize sets json.nm's page size when the file is first created.
+	// Zero uses the 1536 default; existing files keep their header value.
+	JSONPageSize int
 }
 
 // Open opens or creates a database directory. The directory contains data.nm,
@@ -234,7 +241,11 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	var pf *PagedFile
 	var err error
 	if fresh {
-		pf, err = createPagedFile(dataPath)
+		pageSize := opts.NemoPageSize
+		if pageSize == 0 {
+			pageSize = 8192
+		}
+		pf, err = createPagedFileSized(dataPath, pageSize)
 	} else {
 		pf, err = openPagedFile(dataPath)
 	}
@@ -261,6 +272,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		persistVersions:   opts.PersistVersions,
 		versionLogRoot:    pf.header.VersionLogRoot,
 		contentVersion:    pf.header.ContentVersion,
+		jsonPageSizeOption: opts.JSONPageSize,
 		errLog:            newErrorLogger(dir),
 		rowWindow:         opts.RowWindowCapacity,
 		rows:              newRowWindow(opts.RowWindowCapacity),
@@ -362,6 +374,13 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	}
 	if err := d.attachSQLiteSchemas(); err != nil {
 		return cleanup(err)
+	}
+	// 新建库时显式指定了 JsonPageSize：立刻建出空的 json.nm，让页大小随文件
+	// header 持久化，后续会话无需再传 DSN 选项。
+	if fresh && !opts.ReadOnly && opts.JSONPageSize > 0 {
+		if _, err := d.JSONEngine(); err != nil {
+			return cleanup(err)
+		}
 	}
 	return d, nil
 }
@@ -589,7 +608,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					t.mu.Unlock()
 					return err
 				}
-				if err := checkRecordSize(b); err != nil {
+				if err := checkRecordSize(d.pf.pageSize, b); err != nil {
 					t.mu.Unlock()
 					return err
 				}

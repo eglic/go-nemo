@@ -133,3 +133,29 @@ func TestInfoAndVacuumSeeJSON(t *testing.T) {
 		t.Fatalf("vacuum = %d", code)
 	}
 }
+
+// TestConnectionStringPageSizes covers nss-nemo://...?NemoPageSize=&JsonPageSize=
+// and the read-only @@nemo_page_size / @@json_page_size variables.
+func TestConnectionStringPageSizes(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "db")
+	dsn := "nss-nemo://" + filepath.ToSlash(dir) + "?NemoPageSize=4096&JsonPageSize=2048"
+	if code := runCLIInput(ctx, []string{dsn, "--create"}, ""); code != exitOK {
+		t.Fatalf("create with DSN = %d", code)
+	}
+	if code := runCLI(ctx, []string{"-c", `CREATE JSON TABLE c PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY } ALLOW EXTRA`, dir}); code != exitOK {
+		t.Fatalf("create json table = %d", code)
+	}
+	var out bytes.Buffer
+	if code := runCLIWith(ctx, []string{"-c", "SELECT @@NEMO_PAGE_SIZE AS nemo, @@JSON_PAGE_SIZE AS json", dir}, &out); code != exitOK {
+		t.Fatalf("query variables = %d", code)
+	}
+	for _, want := range []string{"4096", "2048"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("variables missing %q:\n%s", want, out.String())
+		}
+	}
+	if code := runCLI(ctx, []string{"-c", "SELECT 1", "nss-nemo://" + filepath.ToSlash(dir) + "?Unknown=1"}); code == exitOK {
+		t.Fatal("unknown connection option accepted")
+	}
+}
