@@ -141,6 +141,12 @@ func (d *DB) execX(ctx context.Context, st xstmt, args []any, tx *Tx) (Result, e
 		}
 		_, res, err := d.fifoStatementX(ctx, s, args)
 		return res, err
+	case *xkv:
+		if tx != nil && !tx.implicit {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "KV does not support explicit transactions")
+		}
+		_, res, err := d.kvStatementX(ctx, s, args)
+		return res, err
 	case *xcontrol:
 		return d.controlX(s, args, tx)
 	default:
@@ -170,6 +176,12 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 			return ResultSet{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
 		}
 		rs, _, err := d.fifoStatementX(ctx, s, args)
+		return rs, err
+	case *xkv:
+		if tx != nil && !tx.implicit {
+			return ResultSet{}, wrapError(ErrorInvalid, ErrInvalid, "KV does not support explicit transactions")
+		}
+		rs, _, err := d.kvStatementX(ctx, s, args)
 		return rs, err
 	case *xcontrol:
 		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
@@ -3651,6 +3663,17 @@ func (d *DB) evalFunc(x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {
 	name := strings.ToLower(x.Name)
 	if x.Over == nil && isAggregate(name) {
 		return d.evalAggregate(name, x, c, env)
+	}
+	if strings.HasPrefix(name, "kv_") {
+		args := make([]Value, 0, len(x.Args))
+		for _, a := range x.Args {
+			v, err := evalX(a, c, env)
+			if err != nil {
+				return NullValue(), err
+			}
+			args = append(args, v)
+		}
+		return d.evalKVFunction(name, args, env)
 	}
 	switch name {
 	case "passwd":

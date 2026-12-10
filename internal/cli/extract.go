@@ -185,6 +185,9 @@ func runArchiveInfo(args []string, stdout, stderr io.Writer) int {
 	if ff, ok := files["fifo.nm"]; ok {
 		fmt.Fprintf(stdout, "fifo.nm:        %d bytes\n", ff.UncompressedSize64)
 	}
+	if kf, ok := files["kv.nm"]; ok {
+		fmt.Fprintf(stdout, "kv.nm:          %d bytes\n", kf.UncompressedSize64)
+	}
 	fmt.Fprintf(stdout, "data_sha256:    %s\n", manifest.DataSHA256)
 	fmt.Fprintf(stdout, "created_at:     %s\n", manifest.CreatedAt)
 	fmt.Fprintf(stdout, "entries:        %d\n", len(files))

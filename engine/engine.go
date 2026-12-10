@@ -147,6 +147,8 @@ type DB struct {
 	fifoMu             sync.Mutex
 	fifoEng            *fifoEngine
 	fifoPageSizeOption int
+	kvMu               sync.Mutex
+	kvEng              *kvEngine
 	// jsonPlannerHook is a test-only observation hook for index planning.
 	jsonPlannerHook func(coll string, candidates int)
 	errLog          *errorLogger
@@ -963,6 +965,12 @@ func (d *DB) Close() error {
 			err = e
 		}
 		d.fifoEng = nil
+	}
+	if d.kvEng != nil {
+		if e := d.kvEng.Close(); err == nil {
+			err = e
+		}
+		d.kvEng = nil
 	}
 	d.jsonMu.Unlock()
 	_ = d.errLog.close()

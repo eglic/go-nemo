@@ -53,6 +53,10 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if st, err := os.Stat(filepath.Join(dir, "fifo.nm")); err == nil {
 		fifoSize = st.Size()
 	}
+	kvSize := int64(0)
+	if st, err := os.Stat(filepath.Join(dir, "kv.nm")); err == nil {
+		kvSize = st.Size()
+	}
 	walSegments := 0
 	if entries, err := os.ReadDir(filepath.Join(dir, "wal")); err == nil {
 		for _, e := range entries {
@@ -67,6 +71,7 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "data.nm:         %d bytes\n", dataSize)
 	fmt.Fprintf(stdout, "json.nm:         %d bytes\n", jsonSize)
 	fmt.Fprintf(stdout, "fifo.nm:         %d bytes\n", fifoSize)
+	fmt.Fprintf(stdout, "kv.nm:           %d bytes\n", kvSize)
 	fmt.Fprintf(stdout, "wal:             %d segment(s)\n", walSegments)
 	externalTables := 0
 	for _, table := range cat.Tables {
@@ -84,6 +89,9 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fifoQueues = len(fe.Queues())
 	}
 	fmt.Fprintf(stdout, "fifo_queues:     %d\n", fifoQueues)
+	if st, err := db.KVStats(); err == nil {
+		fmt.Fprintf(stdout, "kv_keys:         %d\n", st.Keys)
+	}
 	fmt.Fprintf(stdout, "external_tables: %d\n", externalTables)
 	fmt.Fprintf(stdout, "views:           %d\n", len(cat.Views))
 	fmt.Fprintf(stdout, "indexes:         %d\n", len(cat.Indexes))

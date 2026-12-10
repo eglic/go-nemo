@@ -245,6 +245,7 @@ func (*xcontrol) xstmtNode() {}
 func (*xexplain) xstmtNode() {}
 func (*xshow) xstmtNode()    {}
 func (*xfifo) xstmtNode()    {}
+func (*xkv) xstmtNode()      {}
 
 type xcontrol struct{ Kind, Name, Value string }
 
@@ -260,6 +261,14 @@ type xfifo struct {
 	MsgID   uint64
 	Token   uint64
 	Action  uint8 // 0=queue default, 1=drop, 2=failed
+}
+
+// xkv is the KV management statement (SCAN/STAT/COMPACT). Reads/writes are
+// exposed as kv_* scalar functions.
+type xkv struct {
+	Kind   string
+	Prefix string
+	Limit  int
 }
 
 // xexplain wraps a statement so the executor can report a plan instead of
@@ -671,6 +680,30 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		p.acceptKw("TABLE")
 		name, _ := p.ident()
 		st = &xddl{Kind: "TRUNCATE_TABLE", Name: name}
+	case p.acceptKw("KV"):
+		s := &xkv{}
+		switch {
+		case p.acceptKw("SCAN"):
+			s.Kind = "SCAN"
+			if p.cur().kind == tokString {
+				s.Prefix = p.next().text
+			}
+			if p.acceptKw("LIMIT") {
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 {
+					return nil, fmt.Errorf("KV SCAN LIMIT expects a positive number")
+				}
+				s.Limit = n
+			}
+		case p.acceptKw("STAT"):
+			s.Kind = "STAT"
+		case p.acceptKw("COMPACT"):
+			s.Kind = "COMPACT"
+		default:
+			return nil, fmt.Errorf("KV expects SCAN/STAT/COMPACT")
+		}
+		st = s
 	case p.acceptKw("FIFO"):
 		kind := ""
 		switch {
