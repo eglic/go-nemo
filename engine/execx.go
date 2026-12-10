@@ -839,7 +839,7 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			d.mu.Unlock()
 			return Result{}, err
 		}
-		t := &Table{Name: s.Name, Comment: s.TableComment, UniqueGroups: s.TableUniques, PrimaryKey: s.TablePrimaryKey}
+		t := &Table{Name: s.Name, Comment: s.TableComment, UniqueGroups: s.TableUniques, PrimaryKey: s.TablePrimaryKey, pf: d.nemo.pf, SpaceID: d.nemo.id}
 		for i, c := range s.Columns {
 			if err := tableColumnError(c); err != nil {
 				d.mu.Unlock()
@@ -939,7 +939,7 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		d.mu.Lock()
 		old, ok := d.tables[s.Name]
 		if ok {
-			d.nemo.pf.releaseTableChain(old.RootPage)
+			d.pagesOf(old).releaseTableChain(old.RootPage)
 			delete(d.tables, s.Name)
 			d.dropTableConstraints(s.Name)
 			for name, idx := range d.indexes {
@@ -972,7 +972,7 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		n := len(t.Rows)
 		// The old page chain is about to be replaced; return it to the free
 		// set so TRUNCATE does not leak pages on every invocation.
-		d.nemo.pf.releaseTableChain(t.RootPage)
+		d.pagesOf(t).releaseTableChain(t.RootPage)
 		t.Rows = nil
 		t.Flags = nil
 		t.RowIDs = nil

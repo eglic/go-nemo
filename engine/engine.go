@@ -37,6 +37,11 @@ type Table struct {
 	// db is set on shared tables and lets rowAt resolve a logical row id to
 	// its disk page through the bounded row window.
 	db *DB
+	// pf is the PagedFile holding this table's pages; one file per NEMO
+	// space. It stays fixed for the table's lifetime.
+	pf *PagedFile
+	// SpaceID is the master-assigned space this table lives in.
+	SpaceID uint64
 	// base backs a lazy transaction view. Unmaterialized rows resolve through
 	// the version store at snapshotTS.
 	base       *Table
@@ -554,6 +559,8 @@ func (d *DB) loadPages() error {
 		// cached in the bounded window, so opening a large table loads no
 		// rows into memory.
 		t.db = d
+		t.pf = d.nemo.pf
+		t.SpaceID = d.nemo.id
 		if len(t.RecordIDs) == 0 && t.RootPage != 0 {
 			if err := d.loadTableHandles(t); err != nil {
 				return err
@@ -614,12 +621,13 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 			}
 			t := tableState[name]
 			t.mu.Lock()
+			pf := d.pagesOf(t)
 			layout := newTupleLayout(columnTypes(t.Cols))
 			var chain []Page
 			if t.RootPage != 0 {
 				ids := []uint64{}
 				for id := t.RootPage; validPageID(id); {
-					p, err := d.nemo.pf.readPage(id)
+					p, err := pf.readPage(id)
 					if err != nil {
 						t.mu.Unlock()
 						return err
@@ -628,7 +636,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					id = asTablePage(p).next()
 				}
 				for _, id := range ids {
-					p, err := d.nemo.pf.readPage(id)
+					p, err := pf.readPage(id)
 					if err != nil {
 						t.mu.Unlock()
 						return err
@@ -670,7 +678,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					t.mu.Unlock()
 					return err
 				}
-				if err := checkRecordSize(d.nemo.pf.pageSize, b); err != nil {
+				if err := checkRecordSize(pf.pageSize, b); err != nil {
 					t.mu.Unlock()
 					return err
 				}
@@ -691,7 +699,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					}
 				}
 				if !placed {
-					_, p, err := d.nemo.pf.allocatePage()
+					_, p, err := pf.allocatePage()
 					if err != nil {
 						t.mu.Unlock()
 						return err
@@ -717,7 +725,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 				trimAt--
 			}
 			if trimAt < len(chain) {
-				d.nemo.pf.releasePages(pageIDs(chain[trimAt:]))
+				pf.releasePages(pageIDs(chain[trimAt:]))
 				chain = chain[:trimAt]
 			}
 			for i, p := range chain {
@@ -728,11 +736,11 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					tp.setNext(invalidPageID)
 				}
 				h := p.header()
-				h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
+				h.PayloadSize = uint32(pf.pageSize - pageHeaderSize)
 				p.setHeader(h)
 			}
 			for _, p := range chain {
-				if err := d.nemo.pf.writePageDirty(p.header().PageID, p); err != nil {
+				if err := pf.writePageDirty(p.header().PageID, p); err != nil {
 					t.mu.Unlock()
 					return err
 				}

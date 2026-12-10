@@ -52,6 +52,16 @@ func (m *SpaceManager) Get(engine, name string) (SpaceRef, bool) {
 	return SpaceRef{}, false
 }
 
+// pagesOf returns the PagedFile that owns a table's pages. Tables loaded from
+// a NEMO space carry their own file; synthetic tables fall back to the
+// default space so callers without a space context keep working.
+func (d *DB) pagesOf(t *Table) *PagedFile {
+	if t != nil && t.pf != nil {
+		return t.pf
+	}
+	return d.nemo.pf
+}
+
 func (m *SpaceManager) Path(sp SpaceRef) string {
 	return filepath.Join(m.db.dir, sp.File)
 }

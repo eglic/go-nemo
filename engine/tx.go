@@ -95,6 +95,8 @@ func cloneViews(views map[string]*Table) map[string]*Table {
 			RowIDs:      append([]uint64(nil), v.RowIDs...),
 			dirty:       copyDirty(v.dirty),
 			mvcc:        v.mvcc,
+			pf:          v.pf,
+			SpaceID:     v.SpaceID,
 			RootPage:    v.RootPage,
 			AutoColIdx:  v.AutoColIdx,
 			AutoSeqName: v.AutoSeqName,
@@ -421,7 +423,13 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	if err := d.publishIndexRoots(); err != nil {
 		return 0, err
 	}
-	for _, root := range oldRoots {
+	for name, root := range oldRoots {
+		if idx := d.indexes[name]; idx != nil {
+			if t := d.tables[idx.Table]; t != nil {
+				d.pagesOf(t).btreeReleaseTree(root)
+				continue
+			}
+		}
 		d.nemo.pf.btreeReleaseTree(root)
 	}
 	atomic.StoreUint64(&d.publishTS, ts)

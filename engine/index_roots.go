@@ -20,7 +20,11 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 	// Build every new tree before freeing any old one. Freeing first would
 	// return old pages to the allocator, which could immediately reuse them
 	// for a later tree and corrupt the roots already installed.
-	var oldRoots []uint64
+	type oldRoot struct {
+		pf   *PagedFile
+		root uint64
+	}
+	var oldRoots []oldRoot
 	for _, name := range names {
 		idx := d.indexes[name]
 		t := d.tables[idx.Table]
@@ -57,17 +61,18 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 			inputs = append(inputs, btreeBuildInput{key: indexValueKey(values[ci]), rowID: id})
 		}
 		t.mu.RUnlock()
-		root, _, err := d.nemo.pf.btreeBuild(inputs)
+		pf := d.pagesOf(t)
+		root, _, err := pf.btreeBuild(inputs)
 		if err != nil {
 			return nil, err
 		}
 		roots[name] = root
 		if idx.RootPage != 0 {
-			oldRoots = append(oldRoots, idx.RootPage)
+			oldRoots = append(oldRoots, oldRoot{pf: pf, root: idx.RootPage})
 		}
 	}
-	for _, root := range oldRoots {
-		d.nemo.pf.btreeReleaseTree(root)
+	for _, r := range oldRoots {
+		r.pf.btreeReleaseTree(r.root)
 	}
 	return roots, nil
 }

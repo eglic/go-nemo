@@ -438,9 +438,9 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[i
 			var ids []uint64
 			var err error
 			if probe.op == "=" {
-				ids, err = d.nemo.pf.btreeLookup(idx.RootPage, indexValueKey(probe.lo))
+				ids, err = d.pagesOf(t).btreeLookup(idx.RootPage, indexValueKey(probe.lo))
 			} else {
-				ids, err = d.nemo.pf.btreeRange(idx.RootPage, probe)
+				ids, err = d.pagesOf(t).btreeRange(idx.RootPage, probe)
 			}
 			if err != nil {
 				continue

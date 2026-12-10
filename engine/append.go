@@ -41,9 +41,10 @@ func liveRecordCount(chain []Page) int {
 func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
+	pf := d.pagesOf(shared)
 
 	layout := newTupleLayout(columnTypes(shared.Cols))
-	chain, err := d.loadTableChainLocked(shared.RootPage)
+	chain, err := loadTableChainLocked(pf, shared.RootPage)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +73,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := checkRecordSize(d.nemo.pf.pageSize, b); err != nil {
+		if err := checkRecordSize(pf.pageSize, b); err != nil {
 			return nil, err
 		}
 		placed := false
@@ -91,7 +92,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 			continue
 		}
 
-		id, p, err := d.nemo.pf.allocatePage()
+		id, p, err := pf.allocatePage()
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +104,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if last != nil {
 			asTablePage(last).setNext(id)
 			h = last.header()
-			h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
+			h.PayloadSize = uint32(pf.pageSize - pageHeaderSize)
 			last.setHeader(h)
 			modified[last.header().PageID] = last
 			tp.setPrev(last.header().PageID)
@@ -122,9 +123,9 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 
 	for id, p := range modified {
 		h := p.header()
-		h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
+		h.PayloadSize = uint32(pf.pageSize - pageHeaderSize)
 		p.setHeader(h)
-		if err := d.nemo.pf.writePageDirty(id, p); err != nil {
+		if err := pf.writePageDirty(id, p); err != nil {
 			return nil, err
 		}
 	}
@@ -141,19 +142,21 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		RowIDs:      rowIDs,
 		RecordIDs:   recordIDs,
 		mvcc:        shared.mvcc,
+		pf:          shared.pf,
+		SpaceID:     shared.SpaceID,
 		RootPage:    root,
 		AutoColIdx:  shared.AutoColIdx,
 		AutoSeqName: shared.AutoSeqName,
 	}, nil
 }
 
-func (d *DB) loadTableChainLocked(root uint64) ([]Page, error) {
+func loadTableChainLocked(pf *PagedFile, root uint64) ([]Page, error) {
 	if root == 0 {
 		return nil, nil
 	}
 	var ids []uint64
 	for id := root; validPageID(id); {
-		p, err := d.nemo.pf.readPage(id)
+		p, err := pf.readPage(id)
 		if err != nil {
 			return nil, err
 		}
@@ -162,7 +165,7 @@ func (d *DB) loadTableChainLocked(root uint64) ([]Page, error) {
 	}
 	chain := make([]Page, 0, len(ids))
 	for _, id := range ids {
-		p, err := d.nemo.pf.readPage(id)
+		p, err := pf.readPage(id)
 		if err != nil {
 			return nil, err
 		}
@@ -212,6 +215,8 @@ func (d *DB) sparseInsertView(tx *Tx, shared *Table) *Table {
 		Name:        shared.Name,
 		Cols:        append([]Column(nil), shared.Cols...),
 		mvcc:        shared.mvcc,
+		pf:          shared.pf,
+		SpaceID:     shared.SpaceID,
 		RootPage:    shared.RootPage,
 		AutoColIdx:  shared.AutoColIdx,
 		AutoSeqName: shared.AutoSeqName,
@@ -267,6 +272,8 @@ func (d *DB) sparseMutableView(tx *Tx, shared *Table) *Table {
 		base:        shared,
 		snapshotTS:  tx.snapshotTS,
 		mvcc:        shared.mvcc,
+		pf:          shared.pf,
+		SpaceID:     shared.SpaceID,
 		RootPage:    shared.RootPage,
 		AutoColIdx:  shared.AutoColIdx,
 		AutoSeqName: shared.AutoSeqName,
@@ -301,8 +308,9 @@ func (d *DB) canFastMutateLocked(name string, ds []rowDelta) bool {
 func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	shared.mu.Lock()
 	defer shared.mu.Unlock()
+	pf := d.pagesOf(shared)
 	layout := newTupleLayout(columnTypes(shared.Cols))
-	chain, err := d.loadTableChainLocked(shared.RootPage)
+	chain, err := loadTableChainLocked(pf, shared.RootPage)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +345,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if err != nil {
 			return RecordID{}, err
 		}
-		if err := checkRecordSize(d.nemo.pf.pageSize, b); err != nil {
+		if err := checkRecordSize(pf.pageSize, b); err != nil {
 			return RecordID{}, err
 		}
 		for _, p := range chain {
@@ -347,7 +355,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 				return id, nil
 			}
 		}
-		id, p, err := d.nemo.pf.allocatePage()
+		id, p, err := pf.allocatePage()
 		if err != nil {
 			return RecordID{}, err
 		}
@@ -380,7 +388,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		}
 		if p == nil {
 			var err error
-			p, err = d.nemo.pf.readPage(id.Page)
+			p, err = pf.readPage(id.Page)
 			if err != nil {
 				return err
 			}
@@ -438,9 +446,9 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	}
 	for id, p := range modified {
 		h := p.header()
-		h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
+		h.PayloadSize = uint32(pf.pageSize - pageHeaderSize)
 		p.setHeader(h)
-		if err := d.nemo.pf.writePageDirty(id, p); err != nil {
+		if err := pf.writePageDirty(id, p); err != nil {
 			return nil, err
 		}
 	}
@@ -456,6 +464,8 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		RowIDs:      rowIDs,
 		RecordIDs:   recordIDs,
 		mvcc:        shared.mvcc,
+		pf:          shared.pf,
+		SpaceID:     shared.SpaceID,
 		RootPage:    root,
 		AutoColIdx:  shared.AutoColIdx,
 		AutoSeqName: shared.AutoSeqName,
@@ -483,10 +493,11 @@ func (d *DB) loadTableHandles(t *Table) error {
 	if t.RootPage == 0 {
 		return nil
 	}
+	pf := d.pagesOf(t)
 	var ids []RecordID
 	var rowIDs []uint64
 	for pageID := t.RootPage; validPageID(pageID); {
-		p, err := d.nemo.pf.readPage(pageID)
+		p, err := pf.readPage(pageID)
 		if err != nil {
 			return err
 		}

@@ -297,6 +297,8 @@ func lazySnapshotView(shared *Table, ts uint64) *Table {
 		base:        shared,
 		snapshotTS:  ts,
 		mvcc:        store,
+		pf:          shared.pf,
+		SpaceID:     shared.SpaceID,
 		RootPage:    shared.RootPage,
 		AutoColIdx:  shared.AutoColIdx,
 		AutoSeqName: shared.AutoSeqName,
@@ -423,6 +425,8 @@ func applyDeltasToTable(base *Table, deltas []rowDelta) *Table {
 		db:          base.db,
 		Flags:       append([]uint8(nil), base.Flags...),
 		RowIDs:      append([]uint64(nil), base.RowIDs...),
+		pf:          base.pf,
+		SpaceID:     base.SpaceID,
 		RecordIDs:   append([]RecordID(nil), base.RecordIDs...),
 	}
 	// A shared table keeps a sparse Rows slice; resolve each value through
