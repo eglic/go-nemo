@@ -390,3 +390,13 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 - state 负载当前 **v8**（列增加 `ElemType`）；NEMO 读取端要求版本精确匹配，旧库按重建处理。
 - JSON 引擎格式尚未冻结（未实现）。
 - 项目 0.x：不承诺磁盘格式兼容；升级以 `dump --ddl` + 重灌为路径。
+
+## 9. FIFO 引擎（fifo.nm）
+
+- 页大小默认 **1024B**（连接串 `FifoPageSize`，文件 header 记录）；与 NEMO/JSON 文件互相独立；
+- 页头/页校验/WAL 页图格式复用通用 paged file；WAL 前缀 `F`；
+- 行按 `seq`（u64 BE）作为 B+ 树键，值复用 DocRef（chunkRoot/version/len/crc）；
+- 行 payload 复用 chunk 页：PageType 7 原始 / 8 flate 压缩，按 1KB 页切块；
+- 目录链 magic `FSC1` v1：队列名、列定义、树根、NextSeq、Count，挂在 header.MetadataRootPage；
+- 崩溃恢复：`F*.wal` 未提交页图 undo、已提交页图 redo，恢复后清段；
+- 出队 `FIFO POP` 在一个提交内完成“取最小 seq → 读行 → 删键 → 释放 chunk → 目录更新”。

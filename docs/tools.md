@@ -29,9 +29,9 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 | `./data/mydb` | 显式目录路径 |
 | `file:./data/mydb` | 去掉前缀后按目录路径 |
 | `nss-nemo://./data/mydb` | 去掉前缀后按目录路径 |
-| `nss-nemo://./data/mydb?NemoPageSize=8192&JsonPageSize=1536` | 目录 + 创建时页大小选项 |
+| `nss-nemo://./data/mydb?NemoPageSize=8192&JsonPageSize=1536&FifoPageSize=1024` | 目录 + 创建时页大小选项 |
 
-页大小选项只在 `data.nm` / `json.nm` **首次创建**时生效，之后以文件 header 为准；
+页大小选项只在 `data.nm` / `json.nm` / `fifo.nm` **首次创建**时生效，之后以文件 header 为准；
 新建库时指定 `JsonPageSize` 会立即建出空的 `json.nm` 把页大小固定下来，后续会话无需再传。
 可选项大小写不敏感，范围 512..65536；未知选项直接报错。例子：
 
@@ -40,7 +40,7 @@ nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
 nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 ```
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`json.nm`（JSON 引擎）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`json.nm`（JSON 引擎）、`fifo.nm`（FIFO 引擎）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
 `.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔，表在首次查询时物化。
 
@@ -52,6 +52,7 @@ nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 | :-- | :-- | :-- |
 | NEMO 表 | `data.nm`；WAL 非空时再带 `wal/N*.wal` + `master.nm` | 目标只要 `data.nm` 就是完整 NEMO 库 |
 | JSON 集合 | `json.nm` + `wal/J*.wal` | 目标目录仍需一个可打开的 `data.nm`（可先建空库，再放入源 `json.nm`） |
+| FIFO 队列 | `fifo.nm` + `wal/F*.wal` | 同样需要一个可打开的 `data.nm` 外壳 |
 
 `master.nm`（32B，`NEMOMCP1`）只保存**最近 checkpoint 的 LSN**，不含业务数据：
 
@@ -242,10 +243,10 @@ SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABL
 | --- | --- | --- |
 | `-c` / `-f` / 交互 SQL | ✅ | 与普通 SQL 相同 |
 | `.tables` | ✅ | 列出 NEMO 表与 main schema 下的 JSON 集合（JSON 条目带 ` (json)` 后缀） |
-| `info` | ✅ | 输出 `json.nm` 大小与 `json_tables` 计数 |
+| `info` | ✅ | 输出 `json.nm`/`fifo.nm` 大小、`json_tables`、`fifo_queues` 计数 |
 | `dump --ddl` | ✅ | 输出 `CREATE JSON TABLE ... PROTOTYPE`（保留 VARCHAR(N) 等原始类型拼写）、`ALLOW EXTRA` 与 JSON 路径索引 |
 | `dump --data --table <JSON集合>` | ✅ | 生成 `INSERT INTO <表> ($) VALUES (...)`（不包 `BEGIN`，JSON 集合不支持显式事务） |
-| `archive` / `extract` | ✅ | 归档成员包含 `json.nm`，格式版本 3；v2 旧归档仍可解 |
+| `archive` / `extract` | ✅ | 归档成员包含 `json.nm`/`fifo.nm`，格式版本 4；v2/v3 旧归档仍可解 |
 | `vacuum` | ✅ | NEMO vacuum 后对 JSON 集合执行 Compact，并截断文件尾部空闲页 |
 | `dump --data --format csv` | ⚠ | 走 `Scan`，列为“原型字段 + `$`”，适合查看；不保证 CSV 能原样回灌 |
 | 备份 | ✅ | `archive` 已包含 JSON 数据；停机复制整个目录仍然最稳 |

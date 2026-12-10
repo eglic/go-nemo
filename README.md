@@ -17,7 +17,7 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 | --- | --- |
 | SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING |
 | 事务 | 快照隔离、savepoint；先写 WAL 再发布 |
-| 存储 | NEMO 表：自有 8KB 页格式 `data.nm`，单行须放进一个表页（约 8KB，超出报错）；JSON 引擎：`json.nm` + 文档 chunk 链 |
+| 存储 | NEMO 表：自有 8KB 页格式 `data.nm`，单行须放进一个表页（约 8KB，超出报错）；JSON 引擎：`json.nm` + 文档 chunk 链；FIFO 引擎：`fifo.nm`（默认 1KB 页）+ 队列 |
 | 完整性 | 主键、单列/复合 UNIQUE、复合 PRIMARY KEY、NOT NULL、外键、列级 CHECK |
 | 元数据 | 表/列 COMMENT、VARCHAR(N)、UPPER/LOWER 列修饰、全局 ENUM、`ARRAY(SUBTYPE,LEN)`；state v8 |
 | Schema | 多 schema、`metadata` 只读虚拟 schema、外部 SQLite 只读 schema |
@@ -96,6 +96,7 @@ _, err = db.Exec(`CREATE TABLE account (
 ```text
 data.nm
 json.nm          # 可选，JSON 引擎
+fifo.nm          # 可选，FIFO 引擎
 wal/             # N*.wal / J*.wal（按引擎前缀）
 master.nm
 lock

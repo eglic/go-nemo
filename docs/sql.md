@@ -83,7 +83,23 @@ SELECT __id, __version FROM c;
 | `@@length_strict` | 读写 | 长度检查开关：`on`（缺省，超长报 `value too long`）或 `off`（静默按声明长度截断） |
 | `@@nemo_page_size` | 只读 | `data.nm` 的页大小（字节） |
 | `@@json_page_size` | 只读 | `json.nm` 的页大小（字节）；未创建时返回创建默认值 |
+| `@@fifo_page_size` | 只读 | `fifo.nm` 的页大小（字节）；未创建时返回创建默认值 |
 | `@@password_salt` | 只读 | 16 位密码盐；Web/database/sql 返回 16 个星号，CLI 返回明文 |
+
+## FIFO 表
+
+```sql
+CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20));
+INSERT INTO jobs (id, name) VALUES (1, 'a');
+SELECT * FROM jobs;          -- 只读，不消费
+FIFO PEEK jobs LIMIT 10;
+FIFO POP jobs LIMIT 1;       -- 唯一出队路径
+FIFO STAT jobs;
+DROP FIFO TABLE jobs;
+```
+
+FIFO 是独立引擎（`fifo.nm` + `F*.wal`），不与 NEMO 交叉事务；不允许
+`UPDATE`/`DELETE`，也不允许显式事务。详见 `docs/fifo-engine.md`。
 
 ### 新函数
 
