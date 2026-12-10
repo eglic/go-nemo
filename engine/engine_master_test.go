@@ -122,3 +122,27 @@ func TestSchemaEngineDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMasterFormatMST1(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "master.ms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw[:4]) != "MST1" {
+		t.Fatalf("magic = %q", raw[:4])
+	}
+	// CRC corruption must be rejected.
+	bad := append([]byte(nil), raw...)
+	bad[len(bad)-1] ^= 0xff
+	if _, err := decodeMaster(bad); err == nil {
+		t.Fatal("corrupt master accepted")
+	}
+}

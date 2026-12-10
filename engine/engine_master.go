@@ -2,22 +2,27 @@
 
 package engine
 
-// master.ms is the database registry: tablespaces and logical schemas. The
-// first version persists a small JSON catalog; DDL writes it atomically. Table
-// definitions still live in the engine files until the full master engine
-// lands.
+// master.ms is the database registry: tablespaces, logical schemas, globals
+// and log archive links. Format v1 is a binary MST1 snapshot with CRC; DDL
+// writes it atomically. Table definitions still live in the engine files until
+// the full master engine lands.
 
 import (
-	"encoding/json"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
-const masterFormatVersion = 1
+const (
+	masterFormatVersion = 1
+	masterMagic         = "MST1"
+	masterHeaderLen     = 32
+)
 
 type MasterSpace struct {
 	Engine   string `json:"engine"`
@@ -100,21 +105,174 @@ func loadMaster(dir string, opts OpenOptions) (*masterCatalog, error) {
 		}
 		return nil, err
 	}
-	var m masterCatalog
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("master.ms: %w", err)
+	return decodeMaster(raw)
+}
+
+func encodeMaster(m *masterCatalog) ([]byte, error) {
+	if m == nil {
+		return nil, fmt.Errorf("master catalog is nil")
 	}
-	if m.Version != masterFormatVersion {
-		return nil, fmt.Errorf("master.ms: unsupported version %d", m.Version)
+	w := &binWriter{}
+	// globals
+	keys := make([]string, 0, len(m.Globals))
+	for k := range m.Globals {
+		keys = append(keys, k)
 	}
-	return &m, nil
+	sort.Strings(keys)
+	w.u32(uint32(len(keys)))
+	for _, k := range keys {
+		w.str(k)
+		w.str(m.Globals[k])
+	}
+	// spaces
+	w.u32(uint32(len(m.Spaces)))
+	for _, sp := range m.Spaces {
+		w.str(sp.Engine)
+		w.str(sp.Name)
+		w.str(sp.File)
+		w.u32(uint32(sp.PageSize))
+		if sp.Builtin {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
+		w.str(sp.State)
+	}
+	// schemas
+	w.u32(uint32(len(m.Schemas)))
+	for _, sc := range m.Schemas {
+		w.str(sc.Name)
+		engines := make([]string, 0, len(sc.Defaults))
+		for e := range sc.Defaults {
+			engines = append(engines, e)
+		}
+		sort.Strings(engines)
+		w.u32(uint32(len(engines)))
+		for _, e := range engines {
+			w.str(e)
+			w.str(sc.Defaults[e])
+		}
+	}
+	// log archives
+	w.u32(uint32(len(m.LogArchives)))
+	for _, a := range m.LogArchives {
+		w.str(a.Source)
+		w.str(a.Archive)
+		w.str(a.Space)
+		w.str(a.File)
+		w.i64(a.Cutoff)
+	}
+	payload := w.b
+	header := make([]byte, masterHeaderLen)
+	copy(header[0:4], masterMagic)
+	binary.LittleEndian.PutUint16(header[4:6], masterFormatVersion)
+	binary.LittleEndian.PutUint64(header[8:16], uint64(time.Now().UnixNano()))
+	binary.LittleEndian.PutUint32(header[16:20], uint32(len(payload)))
+	binary.LittleEndian.PutUint32(header[20:24], calculateChecksum(payload))
+	binary.LittleEndian.PutUint32(header[24:28], calculateChecksum(header[:24]))
+	return append(header, payload...), nil
+}
+
+func decodeMaster(raw []byte) (*masterCatalog, error) {
+	if len(raw) < masterHeaderLen || string(raw[:4]) != masterMagic {
+		return nil, fmt.Errorf("master.ms: invalid MST1 header")
+	}
+	if v := binary.LittleEndian.Uint16(raw[4:6]); v != masterFormatVersion {
+		return nil, fmt.Errorf("master.ms: unsupported version %d", v)
+	}
+	if binary.LittleEndian.Uint32(raw[24:28]) != calculateChecksum(raw[:24]) {
+		return nil, fmt.Errorf("master.ms: header checksum mismatch")
+	}
+	n := int(binary.LittleEndian.Uint32(raw[16:20]))
+	if n < 0 || masterHeaderLen+n > len(raw) {
+		return nil, fmt.Errorf("master.ms: truncated payload")
+	}
+	payload := raw[masterHeaderLen : masterHeaderLen+n]
+	if binary.LittleEndian.Uint32(raw[20:24]) != calculateChecksum(payload) {
+		return nil, fmt.Errorf("master.ms: payload checksum mismatch")
+	}
+	r := &binReader{b: payload}
+	m := &masterCatalog{Version: masterFormatVersion, Globals: map[string]string{}}
+	gc := int(r.u32())
+	for i := 0; i < gc; i++ {
+		k, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		v, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		m.Globals[k] = v
+	}
+	sc := int(r.u32())
+	for i := 0; i < sc; i++ {
+		var sp MasterSpace
+		var err error
+		if sp.Engine, err = r.str(); err != nil {
+			return nil, err
+		}
+		if sp.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if sp.File, err = r.str(); err != nil {
+			return nil, err
+		}
+		sp.PageSize = int(r.u32())
+		sp.Builtin = r.u8() != 0
+		if sp.State, err = r.str(); err != nil {
+			return nil, err
+		}
+		m.Spaces = append(m.Spaces, sp)
+	}
+	schemac := int(r.u32())
+	for i := 0; i < schemac; i++ {
+		name, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		sc := MasterSchema{Name: name, Defaults: map[string]string{}}
+		dc := int(r.u32())
+		for j := 0; j < dc; j++ {
+			e, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			s, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			sc.Defaults[e] = s
+		}
+		m.Schemas = append(m.Schemas, sc)
+	}
+	ac := int(r.u32())
+	for i := 0; i < ac; i++ {
+		var a MasterLogArchive
+		var err error
+		if a.Source, err = r.str(); err != nil {
+			return nil, err
+		}
+		if a.Archive, err = r.str(); err != nil {
+			return nil, err
+		}
+		if a.Space, err = r.str(); err != nil {
+			return nil, err
+		}
+		if a.File, err = r.str(); err != nil {
+			return nil, err
+		}
+		a.Cutoff = r.i64()
+		m.LogArchives = append(m.LogArchives, a)
+	}
+	if !r.empty() {
+		return nil, fmt.Errorf("master.ms: trailing payload")
+	}
+	return m, nil
 }
 
 func saveMaster(path string, m *masterCatalog) error {
-	if m == nil {
-		return fmt.Errorf("master catalog is nil")
-	}
-	raw, err := json.MarshalIndent(m, "", "  ")
+	raw, err := encodeMaster(m)
 	if err != nil {
 		return err
 	}
