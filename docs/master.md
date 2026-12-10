@@ -113,8 +113,8 @@ master 还登记：
 - `functions`：name/signature/definition（仅元数据，尚未接到执行器）。
 
 `CREATE TYPE ... AS ENUM`、`CREATE SEQUENCE`、`CREATE FUNCTION ... AS '...'` 会写入
-master；同名的重复登记会递增 version。`DROP SEQUENCE`/`DROP FUNCTION` 会删除记录。
-自定义函数目前只登记，不参与 SQL 调用。
+master；同名的重复登记会递增 version。`DROP SEQUENCE`/`DROP FUNCTION`/`DROP TYPE` 会删除记录
+（`DROP TYPE` 在被表列引用时拒绝）。自定义函数目前只登记，不参与 SQL 调用。
 
 ## 4. 表定义与版本
 
@@ -125,8 +125,9 @@ master；同名的重复登记会递增 version。`DROP SEQUENCE`/`DROP FUNCTION
 - `engine/space`：物理归属；
 - `definition`：JSON prototype 等引擎定义；
 - `columns`：名称、类型、长度、nullable；
-- `version`：首次为 1；同一对象再次登记时递增；
-- `state`：`active`。
+- `version`：首次为 1；DDL 变更（含 DROP INDEX、COMMENT）时递增；
+- `state`：建表先在 master 登记 `creating`，物理对象落地后翻成 `active`；启动时
+  `creating` 有对象则补 `active`、无对象则删除登记，`active` 缺本地对象拒绝打开。
 
 当前接入：
 
@@ -137,10 +138,10 @@ master；同名的重复登记会递增 version。`DROP SEQUENCE`/`DROP FUNCTION
 
 尚未接入：
 
-- DROP INDEX / COMMENT 的版本递增边界；
 - 表分区；
 - 跨引擎表移动；
-- 类型/序列/函数定义入库。
+- 函数定义的执行（只登记元数据）；
+- 序列当前值的迁移（仍在引擎 state 里）。
 
 ## 5. 约束与边界
 

@@ -27,6 +27,8 @@
     J00000001.wal   JSON WAL 段（前缀 J）
     F00000001.wal   FIFO WAL 段（前缀 F）
     K00000001.wal   KV WAL 段（前缀 K，未实现）
+    json-<id>/      自定义 JSON space 的独立 WAL 目录
+    fifo-<id>/      自定义 FIFO space 的独立 WAL 目录
   *.db              外部只读 SQLite（自动挂载为同名 schema）
 ```
 

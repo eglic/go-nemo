@@ -122,6 +122,10 @@ checkpoint/`Close` 不再重写表页，只写 state、索引、free bitmap 与 
   0.05–0.2 ms/行量级，点查含 TCP 往返约 0.2–1 ms，扫描/JSON 提取远慢于 DuckDB，
   8.0.13+ 支持 JSON 表达式索引。
 
+**多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
+默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
+磁盘口径看 `info` 的 `tablespace_bytes` 与每个 `space.<engine>.<name>: tables/bytes`。
+
 **结论**：改用 1.5KB 页后，100k 小文档的空间从 788MB 降到 154MB、写入从 52.8s 降到
 14.8s，读/扫描也同步改善；相对 SQLite/DuckDB 仍有约 35–100x 的空间、写放大，主要
 来自“每文档至少一个 chunk 页 + 页图 WAL”。读路径在嵌入式量级内（29µs 点读），

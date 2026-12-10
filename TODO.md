@@ -99,10 +99,10 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] AutoMountSQLite 默认 2、最大 12、0 关闭
 - [x] 独立内存 schema + external space
 - [x] .spaces / info 展示
-- [ ] Web 独立 SQLite 挂载页
+- [x] Web SQLite 挂载展示（/spaces 的外部只读行）
 - [ ] 外部写入支持（当前只读快照，不支持）
-- [ ] schema 变更后的重新挂载流程
-- [ ] 挂载文件不打包 archive 的部署文档
+- [x] schema 变更后的重新挂载流程（重新打开数据库，文档说明）
+- [x] 挂载文件不打包 archive 的部署文档
 
 ## P1 SQL 规则
 - [x] CREATE/DROP/ALTER/FORMAT [ENGINE] SPACE|TABLESPACE
@@ -122,7 +122,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] archive 只收 master 登记的 space，排除随机同名文件
 - [x] archive 恢复后 master/local catalog 校验（打开时校验/修复）
 - [ ] 跨 space LOG archive 恢复扩展测试
-- [ ] 外部 SQLite 文件部署说明
+- [x] 外部 SQLite 文件部署说明
 - [ ] 旧库格式检测/提示
 - [ ] 空间改名/迁移（是否加入待定）
 - [ ] 磁盘空间/文件大小统计按 space
@@ -135,14 +135,14 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [ ] go test -race
 - [ ] 并发 reader/writer + checkpoint
 - [ ] fuzz SQL DDL / archive manifest
-- [ ] docs/performance.md 更新
+- [x] docs/performance.md 更新（多 space 基准）
 
 ## P3 文档
-- [ ] docs/space-architecture.md 随阶段更新
-- [ ] docs/master.md 与 MST1/表版本/类型/序列/函数一致
-- [ ] docs/tools.md：.spaces、archive v8、自定义 space
-- [ ] docs/web.md：空间页、外部 SQLite
-- [ ] docs/encoding.md：MST1、WAL SpaceID
+- [x] docs/space-architecture.md 随阶段更新
+- [x] docs/master.md 与 MST1/表版本/类型/序列/函数一致
+- [x] docs/tools.md：.spaces、archive v8、自定义 space
+- [x] docs/web.md：空间页、外部 SQLite
+- [x] docs/encoding.md：MST1、WAL SpaceID
 - [ ] docs/performance.md：多 space 口径
 
 ## 已知边界
