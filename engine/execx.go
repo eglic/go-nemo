@@ -966,6 +966,15 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			d.mu.Unlock()
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "schema default space nemo.%s does not exist", space)
 		}
+		// The schema default may point at a custom space; bind the table to that
+		// space's file before the first persist, not just when IN SPACE is used.
+		target, err := d.Spaces().OpenNemoSpace(space)
+		if err != nil {
+			d.mu.Unlock()
+			return Result{}, err
+		}
+		t.pf = target.pf
+		t.SpaceID = target.id
 		objectID, err := d.RegisterMasterTableState(schema, name, "nemo", space, s.TableComment, "creating", s.Columns)
 		if err != nil {
 			d.mu.Unlock()

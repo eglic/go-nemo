@@ -866,6 +866,11 @@ func (d *DB) AlterSpacePage(engine, name string, page int) error {
 	if d.master.Spaces[i].Builtin {
 		return fmt.Errorf("cannot alter builtin space %s.%s", engine, name)
 	}
+	for _, t := range d.master.Tables {
+		if t.Engine == engine && t.Space == name {
+			return fmt.Errorf("space %s.%s is not empty: table %s.%s lives in it", engine, name, t.Schema, t.Name)
+		}
+	}
 	d.master.Spaces[i].PageSize = page
 	return d.masterSaveLocked()
 }
@@ -895,15 +900,28 @@ func (d *DB) FormatSpace(engine, name, as string, page int) error {
 	if d.master.Spaces[i].Builtin {
 		return fmt.Errorf("cannot format builtin space %s.%s", engine, name)
 	}
+	for _, t := range d.master.Tables {
+		if t.Engine == engine && t.Space == name {
+			return fmt.Errorf("space %s.%s is not empty: table %s.%s lives in it", engine, name, t.Schema, t.Name)
+		}
+	}
+	for _, sc := range d.master.Schemas {
+		if sc.Defaults[engine] == name {
+			return fmt.Errorf("space %s.%s is the default space of schema %q; detach it first", engine, name, sc.Name)
+		}
+	}
 	sp := &d.master.Spaces[i]
 	oldFile := sp.File
 	sp.Engine = as
 	sp.PageSize = page
 	sp.File = name + spaceExt(as)
-	if oldFile != "" && oldFile != sp.File {
+	if err := d.masterSaveLocked(); err != nil {
+		return err
+	}
+	if oldFile != "" {
 		_ = os.Remove(filepath.Join(d.dir, oldFile))
 	}
-	return d.masterSaveLocked()
+	return nil
 }
 
 func (d *DB) findSchemaLocked(name string) int {

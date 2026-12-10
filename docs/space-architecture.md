@@ -206,7 +206,8 @@ CREATE FIFO TABLE q (...) IN FIFO SPACE ts4;
 - schema 默认 space 必须存在且引擎匹配；
 - 一个 space 可以承载多个 schema；
 - 一张表不能跨 space；
-- `DROP/ALTER SPACE` 仍只允许空 space；
+- `DROP/ALTER PAGE/FORMAT SPACE` 只允许空 space；FORMAT 删旧文件后按新引擎/页大小重建；
+- 改 schema 默认 space 只影响之后新建的表，已有表保留原 space；
 - 跨引擎表移动明确不支持；
 - 表分区不在本设计范围。
 

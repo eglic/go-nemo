@@ -26,7 +26,14 @@ func (d *DB) spaceX(s *xspace) (Result, error) {
 	case "ALTER":
 		return Result{}, d.AlterSpacePage(s.Engine, s.Name, s.Page)
 	case "FORMAT":
-		return Result{}, d.FormatSpace(s.Engine, s.Name, s.As, s.Page)
+		if s.Engine == "nemo" {
+			d.closeNemoSpaceForDrop(s.Name)
+		}
+		d.closeSpaceEnginesForDrop(s.Engine, s.Name)
+		if err := d.FormatSpace(s.Engine, s.Name, s.As, s.Page); err != nil {
+			return Result{}, err
+		}
+		return Result{}, d.EnsureSpaceFile(s.As, s.Name)
 	}
 	return Result{}, fmt.Errorf("unsupported SPACE statement %q", s.Kind)
 }

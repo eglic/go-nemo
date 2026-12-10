@@ -109,12 +109,12 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] CREATE SCHEMA ... INTO ... SPACE
 - [x] ALTER SCHEMA ... ATTACH/DETACH ... SPACE
 - [x] CREATE [ENGINE] TABLE 默认 main space
-- [ ] IN [ENGINE] SPACE 的 CREATE TABLE
-- [ ] table.engine == space.engine 校验
-- [ ] schema 默认 space 缺失时的报错提示
-- [ ] DROP/ALTER/FORMAT 的全空定义统一
-- [ ] FORMAT SPACE 物理文件重建
-- [ ] ALTER SCHEMA 默认 space 变更对已有表的影响
+- [x] IN [ENGINE] SPACE 的 CREATE TABLE（NEMO/JSON/FIFO）
+- [x] table.engine == space.engine 校验
+- [x] schema 默认 space 缺失时的报错提示
+- [x] DROP/ALTER/FORMAT 的全空定义统一
+- [x] FORMAT SPACE 物理文件重建
+- [x] ALTER SCHEMA 默认 space 变更对已有表的影响（只影响新表，测试覆盖）
 
 ## P2 归档 / 迁移 / 运维
 - [x] archive v8 动态收集 .ms/.nm/.jb/.mq/.lg/.kv

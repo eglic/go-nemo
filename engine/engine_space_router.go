@@ -217,6 +217,11 @@ func (d *DB) openNemoSpace(sp MasterSpace) (*nemoSpace, error) {
 		return nil, err
 	}
 	ns := &nemoSpace{id: sp.ID, name: sp.Name, file: sp.File, pageSize: pf.pageSize, pf: pf}
+	if d.wal != nil {
+		ns.pf.setWALHook(func(id uint64, before, after Page) (uint64, error) {
+			return d.logPageWriteFor(ns, id, before, after)
+		})
+	}
 	d.nemoSpaces[sp.Name] = ns
 	return ns, nil
 }
