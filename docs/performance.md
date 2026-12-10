@@ -127,3 +127,39 @@ checkpoint/`Close` 不再重写表页，只写 state、索引、free bitmap 与 
 来自“每文档至少一个 chunk 页 + 页图 WAL”。读路径在嵌入式量级内（29µs 点读），
 路径索引查询 <1ms 可用。下一步优化优先级：减少页图 WAL、索引批量构建，其次才是
 扫描向量化。
+
+## 只读数据集：原生 NEMO 表 vs 外部 SQLite 挂载（2026-12-10）
+
+场景：region/mobile 这类只读参考数据，同一份 100,000 行数据集
+（`id INTEGER PRIMARY KEY, code VARCHAR(12), name VARCHAR(32)`，`code` 建索引），
+分别用 NEMO 表和同目录 `ext.db`（Open 时挂载为 `ext.region_a`）读取。
+测试入口（默认跳过）：
+
+```bash
+NEMO_EXT_BENCH=1 go test ./engine -run TestExternalVsNemoReads -v -timeout 30m
+```
+
+同机结果（Go `database/sql` 之上的 engine.Query，warm）：
+
+| 查询 | NEMO 表 | 外部 SQLite | 倍率 |
+| :-- | :-- | :-- | :-- |
+| 主键点查 `WHERE id=?`（100 次均值） | 118.5 ms | 20.7 µs | ~5700x |
+| 索引点查 `WHERE code=?`（100 次均值） | 107.4 ms | 5.1 µs | ~21000x |
+| 范围 `code BETWEEN ? AND ?`（1 万行，20 次均值） | 151.5 ms | 5.25 ms | ~29x |
+| `count(*)`（5 次均值） | 88.9 ms | 19.6 ms | ~4.5x |
+| `SELECT *` 全表（3 次均值） | 129.6 ms | 86.6 ms | ~1.5x |
+
+NEMO 导入 10 万行（批量 2000，含索引维护）约 19s。
+
+口径与限制：
+
+- 外部 SQLite 是只读挂载（`mode=ro&immutable=1`），简单单表 SELECT 会下推给 SQLite；
+  `count(*)`/聚合会回退为把整表物化进内存，首次查询有额外加载成本；
+- NEMO 点查/范围走当前 SQL 执行层，实测没有表现出索引应有的 O(log n) 加速
+  （仍接近 10 万行全表物化的量级），这是 NEMO 查询层后续要单独优化的点；
+- 两边都是本机、无网络往返；SQLite 的数字包含 Go 驱动扫描成本，但索引使用是真实的；
+- NEMO 可写、参与事务/MVCC；SQLite 外部表只读，两者定位不同。
+
+**结论**：region/mobile 这类只读、按主键/索引点查或范围读的数据，**挂 SQLite 明显更合适**；
+NEMO 应聚焦可写、事务性、需要路径/复合语义的表。这个结果也支持“按 schema 拆文件、
+只读数据集独立挂载”的方向。
