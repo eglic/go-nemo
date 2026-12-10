@@ -11,8 +11,10 @@ package engine
 // index-build, read and scan timings.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,7 +36,13 @@ func TestJSONScale100k(t *testing.T) {
 		defer os.RemoveAll(dir)
 	}
 
-	j, err := openJSONEngine(dir)
+	pageSize := jsonDefaultPageSize
+	if v := os.Getenv("NEMO_JSON_PAGE_SIZE"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &pageSize); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, err := openJSONEngineWithPageSize(dir, pageSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,4 +146,110 @@ func TestJSONScale100k(t *testing.T) {
 		scanDur, scanned, float64(scanDur.Microseconds())/float64(scanned),
 		queryDur, len(ids))
 	t.Logf("web page (JSONTablePage offset 50000 limit 100) = %v", pageDur)
+}
+
+// TestJSONEnvelopeGrowth models the envelope workflow: insert small documents,
+// then grow each one through successive batch updates. Gated like the 100k test:
+//
+//	NEMO_JSON_ENVELOPE=1 NEMO_JSON_ENVELOPE_DIR=D:/Temp/nemo-envelope \
+//	  go test ./engine -run TestJSONEnvelopeGrowth -v
+func TestJSONEnvelopeGrowth(t *testing.T) {
+	if os.Getenv("NEMO_JSON_ENVELOPE") != "1" {
+		t.Skip("set NEMO_JSON_ENVELOPE=1 to run the envelope-growth test")
+	}
+	dir := os.Getenv("NEMO_JSON_ENVELOPE_DIR")
+	if dir == "" {
+		dir = t.TempDir()
+	} else {
+		_ = os.RemoveAll(dir)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if os.Getenv("NEMO_JSON_ENVELOPE_KEEP") != "1" {
+		defer os.RemoveAll(dir)
+	}
+	pageSize := jsonDefaultPageSize
+	if v := os.Getenv("NEMO_JSON_PAGE_SIZE"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &pageSize); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, err := openJSONEngineWithPageSize(dir, pageSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CreateCollection("c", nil); err != nil {
+		t.Fatal(err)
+	}
+	const docs = 2000
+	const steps = 10
+	empty := make([][]byte, docs)
+	for i := range empty {
+		node := &jsonNode{tag: jsonTagObject}
+		setJSONField(node, "id", jsonIntNode(int64(i+1)))
+		empty[i], _ = encodeJSONDocument(node)
+	}
+	start := time.Now()
+	ids, err := j.InsertDocuments("c", empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insertDur := time.Since(start)
+	stat := func() int64 {
+		st, err := os.Stat(filepath.Join(dir, "json.nm"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Size()
+	}
+	sizeEmpty := stat()
+
+	stepStart := time.Now()
+	payloadLen := 200
+	for step := 0; step < steps; step++ {
+		updates := make([]jsonDocUpdate, docs)
+		for i := 0; i < docs; i++ {
+			node := &jsonNode{tag: jsonTagObject}
+			setJSONField(node, "id", jsonIntNode(int64(i+1)))
+			for k := 0; k <= step; k++ {
+				setJSONField(node, "f"+intToString(k), &jsonNode{tag: jsonTagString, s: strings.Repeat("x", payloadLen)})
+			}
+			updates[i] = jsonDocUpdate{ID: ids[i], Document: node}
+		}
+		if _, err := j.UpdateDocuments("c", updates); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updateDur := time.Since(stepStart)
+	sizeFull := stat()
+
+	if _, err := j.DeleteDocuments("c", ids, 0); err != nil {
+		t.Fatal(err)
+	}
+	sizeDeleted := stat()
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j, err = openJSONEngine(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if free := j.pf.freePageCount(); free == 0 {
+		t.Fatal("free bitmap empty after deleting grown documents")
+	}
+	if _, err := j.InsertDocuments("c", empty); err != nil {
+		t.Fatal(err)
+	}
+	sizeReuse := stat()
+	if sizeReuse > sizeDeleted+2*int64(pageSize) {
+		t.Fatalf("freed pages not reused: %d -> %d", sizeDeleted, sizeReuse)
+	}
+	t.Logf("envelope: %d docs, empty=%.1f MiB, full=%.1f MiB, deleted=%.1f MiB, reuse=%.1f MiB",
+		docs, float64(sizeEmpty)/(1<<20), float64(sizeFull)/(1<<20),
+		float64(sizeDeleted)/(1<<20), float64(sizeReuse)/(1<<20))
+	t.Logf("envelope: insert=%v (%.2f ms/doc), %d grow steps=%v (%.2f ms/update)",
+		insertDur, float64(insertDur.Milliseconds())/docs, steps, updateDur,
+		float64(updateDur.Milliseconds())/float64(docs*steps))
 }
