@@ -1,6 +1,6 @@
 # FIFO 引擎
 
-状态：MVP 已实现（存储 + SQL + 只读打开 + 归档 + dump）。FIFO 是独立表引擎，
+状态：MVP 已实现（存储 + SQL + ACK/租约/失败视图 + 只读打开 + 归档 + dump）。FIFO 是独立表引擎，
 不和 NEMO 共用文件，也不参与 NEMO 事务。
 
 ## 文件与页大小
@@ -15,8 +15,9 @@
 | 只读打开 | ✅ 只读页文件；F WAL 非空时拒绝并提示先可写恢复 |
 | 元数据 | 文件 header `MetadataRootPage` 指向 `FSC1` 目录链 |
 
-`FSC1` 目录（v2）保存每个队列的名称、列定义、B+ 树根、NextSeq、Count、Capacity、DelaySeconds；
-v1 旧目录按默认值（10000 条 / 3 秒）读取。
+`FSC1` 目录（v3）保存每个队列的名称、列定义、ready/inflight/failed 三棵树根、
+NextSeq/Count/Capacity/DelaySeconds/LeaseSeconds/Retry/FailAction、NextMsgID、NextClaimToken。
+v1/v2 旧目录按默认值读取（旧行格式没有 `__msg_id`，不保证能读）。
 
 ## 容量与延迟
 
@@ -24,8 +25,11 @@ v1 旧目录按默认值（10000 条 / 3 秒）读取。
 
 | 选项 | 默认 | 范围/行为 |
 | :-- | :-- | :-- |
-| `CAPACITY n` | 10000 条 | 1..1,000,000,000；队列满时 `INSERT` 报 `FIFO queue ... is full`（多行 INSERT 整条拒绝） |
-| `DELAY n` | 3 秒 | 0..3600；消息入队后 n 秒才可被 `FIFO PEEK/POP` 看到 |
+| `CAPACITY n` | 10000 条 | 1..1,000,000,000；ready+inflight 满时 `INSERT` 报 `FIFO queue ... is full`（多行 INSERT 整条拒绝） |
+| `DELAY n` | 3 秒 | 0..3600；消息入队后 n 秒才可被 `FIFO PEEK/POP/CLAIM` 看到 |
+| `LEASE n` | 30 秒 | 1..3600；`FIFO CLAIM` 的默认租约，可在 CLAIM 时 `TIMEOUT` 覆盖 |
+| `RETRY n` | 3 | 0..1,000,000；失败重入队次数上限，用尽后进失败视图 |
+| `FAIL_ACTION act` | REQUEUE | `REQUEUE` / `DROP` / `FAILED`；超时或默认为失败时使用 |
 
 - `DELAY` 是严格 FIFO：队头未到期时，`FIFO PEEK/POP` 返回空，不会跳过队头取后面的消息；
 - `SELECT * FROM q` 是管理视图，**能看到未到期消息**（不消费、不受 delay 限制）；
@@ -35,47 +39,85 @@ v1 旧目录按默认值（10000 条 / 3 秒）读取。
 
 ```sql
 CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20))
-  CAPACITY 10000 DELAY 3;      -- 都可省略，缺省 10000 条 / 3 秒
+  CAPACITY 10000 DELAY 3 LEASE 30 RETRY 3 FAIL_ACTION REQUEUE;
 INSERT INTO jobs (id, name) VALUES (1, 'a'), (2, 'b');
 
 SELECT * FROM jobs;              -- 只读查阅（管理/监控），不消费
 SELECT __seq, id FROM jobs;      -- 隐藏列显式可见
-FIFO PEEK jobs LIMIT 10;         -- 只读查看
-FIFO POP  jobs LIMIT 1;          -- 破坏性出队，返回被取出的行
-FIFO STAT jobs;                  -- name/count/next_seq/capacity/delay_seconds/delayed
+FIFO PEEK  jobs LIMIT 10;        -- 只读查看（到期消息）
+FIFO POP   jobs LIMIT 1;         -- at-most-once：取出即删除
+FIFO CLAIM jobs LIMIT 1;         -- at-least-once：进入 inflight，返回 token/lease
+FIFO ACK   jobs __msg_id = 1 TOKEN 1;
+FIFO FAIL  jobs __msg_id = 2 TOKEN 2 [DROP|FAILED|REQUEUE];
+FIFO FAILED jobs [LIMIT n];       -- 长期失败视图
+FIFO FAILED DROP jobs __msg_id = 3;
+FIFO RETRY jobs __msg_id = 3;     -- 失败消息放回队尾，retry 重置 0
+FIFO STAT  jobs;                  -- count/next_seq/capacity/delay/delayed/inflight/failed/lease/retry/fail_action
 DROP FIFO TABLE jobs;
 ```
 
 约束：
 
-- **FIFO POP 是唯一出队路径**，`SELECT` 只读、不消费；
+- `FIFO POP` 是 at-most-once 快捷路径（取出即删除）；可靠消费用 `FIFO CLAIM` + `ACK/FAIL`；
+- `FIFO ACK/FAIL` 必须带 `__msg_id` 和本次 `TOKEN`；token 过期/不匹配会被拒绝；
+- `SELECT` 只读、只显示 ready 消息；inflight/failed 分别通过 CLAIM 结果与 `FIFO FAILED` 查看；
 - `UPDATE`/`DELETE` 在 FIFO 表上被拒绝（防误操作）；
 - FIFO 表不允许显式事务（`BEGIN` 内操作报错），也**不与 NEMO 交叉事务**；
-- `INSERT ... RETURNING` 暂未支持（ACK 阶段补内部列后一起做）；
+- `INSERT ... RETURNING __msg_id, __seq` 已支持；
 - **不允许和其它表/引擎 JOIN**（包括多表 FROM、JOIN、CTE/子查询混用、`INSERT ... SELECT` 跨引擎）；FIFO 是独立文件、独立快照；
 - 列只支持简单标量类型（BOOLEAN/整数/浮点/NUMERIC/TEXT/CHAR/VARCHAR/BYTEA/日期时间），
   不接受主键/UNIQUE/AUTOINCREMENT 等表约束；
 - 队列名属于 main schema。
 
+## ACK、租约与失败视图
+
+隐藏列：
+
+```text
+__msg_id       消息稳定 ID（重试不变）
+__seq          ready 队列位置（重试换新值）
+__retry        已失败次数
+__claim_token  CLAIM 返回的租约凭证
+__lease_until  CLAIM 租约到期（UnixNano）
+```
+
+状态机：
+
+```text
+ready --CLAIM--> inflight --ACK--> 删除
+                    ├--FAIL(DROP)--> 删除
+                    ├--FAIL/超时(retry<RETRY)--> ready 队尾（retry++）
+                    └--FAIL/超时(retry>=RETRY 或 FAILED)--> failed
+failed --RETRY--> ready 队尾（retry=0）
+failed --FAILED DROP--> 删除
+```
+
+- 租约超时在 `FIFO CLAIM` 时惰性清扫；`FIFO STAT` 只读不触发清扫；
+- 多消费者：`CLAIM` 把消息移出 ready，inflight 不阻塞后续 ready（窗口消费）；`CLAIM LIMIT 1` 是单条严格顺序；
+- 失败视图不占 CAPACITY；失败消息保留原 payload，直到 `FIFO FAILED DROP` 或 `FIFO RETRY`。
+
 ## 存储与并发
 
-- 每行按 `seq`（单调递增）作为 B+ 树键，值是指向行 payload 的 DocRef；
+- ready 树键 `seq`，值 `[DocRef, retry, msgID]`；
+- inflight 树键 `msgID`，值 `[DocRef, token, leaseUntil, retry]`；
+- failed 树键 `msgID`，值 `[DocRef, retry, failedAt]`；
 - 行 payload 复用 chunk 页（PageType 7 原始 / 8 flate 压缩）与 state 值编码；
-- `FIFO POP` 在一个提交里选出最小 N 个 seq、读取行、删键、释放 chunk、更新目录；
-- 崩溃恢复：`F*.wal` 页图 undo/redo（未提交回滚、已提交重放），恢复后清段；
+- `FIFO POP` 单提交取 ready 并删除；`CLAIM` 单提交搬 ready→inflight；
+  崩溃恢复：`F*.wal` 页图 undo/redo（未提交回滚、已提交重放），恢复后清段；
 - 删除/出队释放的页进入空闲位图并可复用；FIFO 还没有 Compact/VACUUM 命令；
 - 并发消费者由引擎写锁串行化，不会重复取同一行。
 
 ## 已知限制（后续）
 
-- 无 ack/可见性超时/失败重试（pop 即删除，应用崩溃可能丢正在处理的消息）；
-- 无 FIFO 的 VACUUM/压缩；
-- 无队列容量/背压、无 delay/TTL。
+- 无 TTL（归 KV）；DELAY 与 LEASE 是两套计时器；
+- 无 FIFO 的在线/离线 VACUUM/压缩；
+- 无自动后台清扫，租约过期要等下一次 CLAIM；
+- 容量满直接报错，不做阻塞式背压。
 
 ## 归档与导出
 
 - `archive` 成员已加入 `fifo.nm`（格式版本 4）；只搬 FIFO 时复制 `fifo.nm` + `wal/F*.wal`，目标目录仍需一个可打开的 `data.nm`；
-- `dump --ddl` 输出 `CREATE FIFO TABLE ... CAPACITY n DELAY n`；
+- `dump --ddl` 输出 `CREATE FIFO TABLE ... CAPACITY n DELAY n LEASE n RETRY n FAIL_ACTION ...`；
 - `dump --data --table <队列>` 输出按 seq 顺序的 `INSERT INTO ... (列...) VALUES ...`，可 `-f` 回灌；
 - 只读 Web（`--readonly`）可以列队列并只读浏览表页。
 

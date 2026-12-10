@@ -78,3 +78,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-10 | 0.4 | 库级页大小：连接串 `NemoPageSize`/`JsonPageSize` 创建时生效；新增只读 `@@nemo_page_size`/`@@json_page_size` |
 | 2026-12-10 | 0.4 | 新增 FIFO 引擎（`fifo.nm` + `F*.wal`，默认 1KB 页，`FifoPageSize`、`@@fifo_page_size`）；归档格式 v4 |
 | 2026-12-10 | 0.4 | FIFO 表支持 `CAPACITY`（默认 10000）与 `DELAY`（默认 3s，0..3600），FSC1 升 v2 |
+| 2026-12-10 | 0.4 | FIFO 支持 `CLAIM/ACK/FAIL/FAILED/RETRY`、`LEASE/RETRY/FAIL_ACTION` 与 `INSERT RETURNING`，FSC1 升 v3 |

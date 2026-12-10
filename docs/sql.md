@@ -89,7 +89,8 @@ SELECT __id, __version FROM c;
 ## FIFO 表
 
 ```sql
-CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20)) CAPACITY 10000 DELAY 3;
+CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20))
+  CAPACITY 10000 DELAY 3 LEASE 30 RETRY 3 FAIL_ACTION REQUEUE;
 INSERT INTO jobs (id, name) VALUES (1, 'a');
 SELECT * FROM jobs;          -- 只读，不消费
 FIFO PEEK jobs LIMIT 10;
@@ -100,7 +101,8 @@ DROP FIFO TABLE jobs;
 
 FIFO 是独立引擎（`fifo.nm` + `F*.wal`），不与 NEMO 交叉事务；不允许
 `UPDATE`/`DELETE`、显式事务，也不允许和其它表/引擎 JOIN 或 `INSERT ... SELECT`
-跨引擎。详见 `docs/fifo-engine.md`。
+跨引擎。`FIFO CLAIM` 后必须用同一 token `ACK` 或 `FAIL`，租约到期在下次 CLAIM
+时回收。详见 `docs/fifo-engine.md`。
 
 ### 新函数
 
