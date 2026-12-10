@@ -1,0 +1,160 @@
+# nss-nemo TODO
+
+状态：0.4 开发线；不承诺旧库/旧格式迁移，删除重建优先。
+已完成：LOG 引擎第一版、master.ms（MST1 + M*.wal）、tablespace/schema DDL、
+SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Phase 1/2。
+不在范围：跨引擎表移动、表分区、KV 引擎（暂缓）、旧库迁移。
+
+## P0 多 space 架构
+
+设计见 [docs/space-architecture.md](docs/space-architecture.md)。
+
+### Phase 1 路由骨架（已完成）
+- [x] SpaceRef / TableRef / SpaceManager
+- [x] ResolveTable / ResolveQualifiedTable
+- [ ] LocalID 仍是 object_id 占位，需要 space 内真实物理 ID
+- [ ] read/write/DDL 全部切到 router
+
+### Phase 2 NEMO 单 space 拆分（已完成）
+- [x] DB.pf 移入 nemoSpace.pf
+- [ ] WAL / checkpoint / page cache 继续下沉
+
+### Phase 3 NEMO 多 space（进行中）
+- [x] WAL 页图带 SpaceID（仍只写默认 1）
+- [x] CREATE NEMO SPACE 创建空 PagedFile
+- [x] SpaceManager.OpenNemoSpace 打开空自定义 space
+- [x] DROP NEMO SPACE 关闭句柄后删文件
+- [ ] nemoSpace 持久化稳定 ID
+- [ ] nemoSpace 本地物理 catalog：表根、索引根、free bitmap
+- [ ] CREATE NEMO TABLE ... IN NEMO SPACE
+- [ ] TableRef -> NemoSpace 路由；去掉 d.nemo.pf 单文件假设
+- [ ] 页缓存 key 改为 (SpaceID, PageID)
+- [ ] WAL redo/undo 按 SpaceID 分发
+- [ ] checkpoint/recovery/VACUUM 遍历所有 NEMO space
+- [ ] 跨 space NEMO 事务（统一 commit，禁止分 space 提交）
+- [ ] 跨 space JOIN
+- [ ] 自定义 space 已有 catalog 时正确加载，而不是拒绝
+- [ ] space 删除前的全空检查
+
+### Phase 4 JSON / FIFO 多 space
+- [ ] 每 space 一个 jsonEngine / fifoEngine 实例
+- [ ] JSON/FIFO 自定义 space 物理文件物化
+- [ ] 每 space 独立 catalog/WAL/checkpoint
+- [ ] 一个 space 文件承载多个 schema
+- [ ] CREATE JSON/FIFO TABLE ... IN ... SPACE
+- [ ] 查询/insert/drop 按 TableRef 路由
+- [ ] DROP SPACE 前关闭引擎实例
+- [ ] 多 space 并存测试
+
+### Phase 5 一致性与工具
+- [ ] master table 与本地 catalog 的 object_id/local_id 校验
+- [ ] orphan 检测与 GC
+- [ ] 同名表/space 冲突规则统一
+- [ ] schema 默认 space 与实际表位置校验
+- [ ] NEMO schema 默认 space 强制校验
+- [ ] archive 按 master space 列表收集（当前是按扩展名扫描）
+- [ ] extract 后重建 SpaceManager
+- [ ] Web 空间页：关联表、文件大小、LOG archive 链
+- [ ] CLI .spaces：表数/字节数/默认标记
+- [ ] info：每个 space 的大小/表数
+
+## P1 LOG 引擎
+- [x] main.lg AOF + segment 标记
+- [x] 隐藏 __timestamp / __seq
+- [x] CREATE / INSERT / SELECT / TRUNCATE / DROP
+- [x] ROTATE 同文件 + 跨 space 复制 + 重试幂等
+- [x] archive 链 + master 记录
+- [x] LOG SCAN segment 裁剪
+- [x] 简单 SELECT 时间/分页 pushdown
+- [ ] 复杂 SELECT（JOIN/GROUP/非时间条件）仍物化
+- [ ] segment bitmap / 前缀索引
+- [ ] 50 万 / 100 万行压测
+- [ ] 大批量 ROTATE 分块（单帧 64MB 上限）
+- [ ] 部分复制后的自动修复工具
+- [ ] DROP LOG TABLE 跨文件清理完整回归
+- [ ] TRUNCATE LOG TABLE 是否保留归档的策略确认
+- [ ] master log archive 与本地 archive 表一致性校验
+- [ ] Web/CLI 的 LOG archive 展示与操作
+
+## P1 master.ms
+- [x] MST1 v1 二进制
+- [x] M*.wal 快照追加 + checkpoint
+- [x] globals/spaces/schemas/log_archives/tables
+- [x] types/sequences/functions 元数据
+- [x] 表 DDL 自动递增 version
+- [ ] 逐操作 WAL（当前是完整快照 WAL）
+- [ ] DROP INDEX / COMMENT 的 version 递增
+- [ ] DROP TYPE
+- [ ] 函数定义执行（当前只有元数据）
+- [ ] sequence 当前值存放位置冻结
+- [ ] master 与 space 文件的 DDL 原子性/崩溃测试
+- [ ] docs/master.md 随实现更新
+
+## P1 SQLite 挂载
+- [x] AutoMountSQLite 默认 2、最大 12、0 关闭
+- [x] 独立内存 schema + external space
+- [x] .spaces / info 展示
+- [ ] Web 独立 SQLite 挂载页
+- [ ] 外部写入支持（当前只读快照，不支持）
+- [ ] schema 变更后的重新挂载流程
+- [ ] 挂载文件不打包 archive 的部署文档
+
+## P1 SQL 规则
+- [x] CREATE/DROP/ALTER/FORMAT [ENGINE] SPACE|TABLESPACE
+- [x] CREATE SCHEMA ... INTO ... SPACE
+- [x] ALTER SCHEMA ... ATTACH/DETACH ... SPACE
+- [x] CREATE [ENGINE] TABLE 默认 main space
+- [ ] IN [ENGINE] SPACE 的 CREATE TABLE
+- [ ] table.engine == space.engine 校验
+- [ ] schema 默认 space 缺失时的报错提示
+- [ ] DROP/ALTER/FORMAT 的全空定义统一
+- [ ] FORMAT SPACE 物理文件重建
+- [ ] ALTER SCHEMA 默认 space 变更对已有表的影响
+
+## P2 归档 / 迁移 / 运维
+- [x] archive v8 动态收集 .ms/.nm/.jb/.mq/.lg/.kv
+- [x] 自定义 LOG space 文件归档测试
+- [ ] archive 只收 master 登记的 space，排除随机同名文件
+- [ ] archive 恢复后 master/local catalog 校验
+- [ ] 跨 space LOG archive 恢复扩展测试
+- [ ] 外部 SQLite 文件部署说明
+- [ ] 旧库格式检测/提示
+- [ ] 空间改名/迁移（是否加入待定）
+- [ ] 磁盘空间/文件大小统计按 space
+
+## P2 性能与测试
+- [ ] NEMO 50 万行、32 字段、4 索引压测
+- [ ] NEMO 多 space 事务回归
+- [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测
+- [ ] 崩溃注入：多 space commit、archive 中途、ROTATE 中途
+- [ ] go test -race
+- [ ] 并发 reader/writer + checkpoint
+- [ ] fuzz SQL DDL / archive manifest
+- [ ] docs/performance.md 更新
+
+## P3 文档
+- [ ] docs/space-architecture.md 随阶段更新
+- [ ] docs/master.md 与 MST1/表版本/类型/序列/函数一致
+- [ ] docs/tools.md：.spaces、archive v8、自定义 space
+- [ ] docs/web.md：空间页、外部 SQLite
+- [ ] docs/encoding.md：MST1、WAL SpaceID
+- [ ] docs/performance.md：多 space 口径
+
+## 已知边界
+- LocalID 仍是 object_id 占位。
+- NEMO 仍单 space；自定义 NEMO space 只能打开空文件。
+- JSON/FIFO 仍单实例，自定义 space 只登记 master。
+- 自定义 space 物理文件只对 NEMO/LOG 物化。
+- WAL 有 SpaceID，但 recovery 仍只处理默认 NEMO 文件。
+- LOG 复杂 SELECT 仍物化；简单 SELECT 才走 Scan。
+- master.ms 是完整快照 WAL，不是逐操作 WAL。
+- 函数 DDL 只有元数据，不能执行。
+- archive 按扩展名扫描，可能误收同目录引擎测试文件。
+- 跨文件 ROTATE 已做幂等，但崩溃窗口仍需故障注入。
+- 不同引擎不共用文件；跨引擎移动明确不支持。
+
+## 建议下一步
+1. Phase 3：自定义 NEMO space 表路由 + checkpoint/WAL/recovery。
+2. 同阶段补 CREATE NEMO TABLE ... IN SPACE。
+3. 然后 JSON/FIFO 多 space。
+4. 最后统一 archive/Web/CLI/冲突校验。
