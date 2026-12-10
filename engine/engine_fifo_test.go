@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -257,4 +258,71 @@ func TestFIFOAckStateMachine(t *testing.T) {
 	if err := f.Ack("q", again[0].MsgID, again[0].Token); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestFIFOFragmentation measures file size/free pages across enqueue/drain
+// cycles. Gated: NEMO_FIFO_FRAG=1 go test ./engine -run TestFIFOFragmentation -v
+func TestFIFOFragmentation(t *testing.T) {
+	if os.Getenv("NEMO_FIFO_FRAG") != "1" {
+		t.Skip("set NEMO_FIFO_FRAG=1 to run the FIFO fragmentation probe")
+	}
+	dir := t.TempDir()
+	f, err := openFIFOEngine(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cols := []fifoColumn{{Name: "id", Type: TypeBigInt}, {Name: "s", Type: TypeVarChar, Length: 40}}
+	if err := f.CreateQueueFull("q", cols, 100000, 0, 30, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "fifo.nm")
+	report := func(label string) {
+		t.Helper()
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total := f.pf.header.NextPageID
+		free := uint64(len(f.pf.freePages))
+		trailing := uint64(0)
+		for i := total - 1; i > 0 && f.pf.freeSet[i]; i-- {
+			trailing++
+		}
+		used := total - 1 - free
+		t.Logf("%-24s bytes=%8d pages=%6d used=%6d free=%6d trailing_free=%6d count=%d",
+			label, st.Size(), total, used, free, trailing, f.queues["q"].Count)
+	}
+	enqueue := func(n int) {
+		for i := 0; i < n; i++ {
+			if _, err := f.Enqueue("q", []Value{IntValue(int64(i + 1)), StringValue("row-" + intToString(i))}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	enqueue(20000)
+	report("enqueue 20k")
+	if _, err := f.Pop("q", 10000); err != nil {
+		t.Fatal(err)
+	}
+	report("pop 10k")
+	enqueue(10000)
+	report("enqueue 10k again")
+	if _, err := f.Pop("q", 100000); err != nil {
+		t.Fatal(err)
+	}
+	report("drain all")
+	size, err := f.pf.planTruncateFreeTail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pf.flushHeader(); err != nil {
+		t.Fatal(err)
+	}
+	if size > 0 {
+		if err := f.pf.file.Truncate(size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report("after tail truncate")
 }

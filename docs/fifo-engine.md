@@ -137,6 +137,50 @@ FIFO 与 NEMO/JSON 没有共享事务或快照，因此：
 
 这是语义约束，不是临时限制：FIFO 的队列位置与消费顺序无法与 NEMO 的 MVCC 快照对齐。
 
+## 离线 VACUUM（评估结果）
+
+用 `NEMO_FIFO_FRAG=1 go test ./engine -run TestFIFOFragmentation -v` 做的碎片基准
+（20,000 条小消息，1KB 页）：
+
+| 阶段 | 文件大小 | 总页 | 已用页 | 空闲页 | 尾部连续空闲 |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| 入队 20k | 22.85 MB | 22313 | 22312 | 0 | 0 |
+| 出队 10k | 22.85 MB | 22313 | 11159 | 11153 | 0 |
+| 再入队 10k | 22.85 MB | 22313 | 22312 | 0 | 0 |
+| 全部出队 | 22.85 MB | 22313 | **4** | 22308 | **7015** |
+| 仅尾部截断 | **15.67 MB** | 15298 | 4 | 15293 | 0 |
+
+结论：
+
+- **稳态**下 FIFO 很省：出队释放的页被后续入队复用，文件不增长；
+- **净排空**后大量空闲页分散在文件中间，尾部截断只能回收 22.85MB → 15.67MB（约 31%），
+  剩下约 15k 个空闲页仍在文件里；
+- 所以 FIFO 的 VACUUM 不能只做尾部截断，值得做**离线完整重建**。
+
+建议实现（只离线）：
+
+1. 独占锁打开库，确认 `fifo.nm` 存在；
+2. 创建 `fifo.nm.vacuum`（同页大小）：
+   - 按队列、按 seq 顺序重写 ready 行；
+   - 保留 inflight/failed 行及其 msgID/token/lease/retry；
+   - 重建三棵树与 FSC1 v3 目录；保留 NextMsgID/NextClaimToken；
+3. fsync 新文件；清空 `F*.wal`（此时应无未提交组）；
+4. 关闭旧文件，`rename` 替换，重新打开并重载目录；
+5. 失败保留旧 `fifo.nm`，临时文件下次清理。
+
+触发：CLI `nss-nemo vacuum <db>`（离线）中顺带处理 FIFO；在线 SQL `VACUUM FIFO` 拒绝。
+预期收益：排空场景可回到接近“存活行所需页数”（本例约 4 页）的大小。
+
+## 引擎隔离
+
+FIFO 与 NEMO/JSON 没有共享事务或快照，因此：
+
+- `SELECT * FROM fifo_q, nemo_t`、`JOIN`、CTE/子查询混用 → 报错；
+- `INSERT INTO nemo_t SELECT ... FROM fifo_q` 或反向 → 报错；
+- 显式 `BEGIN` 中读/写 FIFO → 报错（autocommit 单表读写可以）。
+
+这是语义约束，不是临时限制：FIFO 的队列位置与消费顺序无法与 NEMO 的 MVCC 快照对齐。
+
 ## 离线 VACUUM（规划）
 
 FIFO 是当前碎片最少的引擎：
