@@ -75,3 +75,4 @@ JSON sidecar 已并入 `data.nm`，不再生成 `constraints.json`、`index_root
 | 2026-12-09 | 0.4 | ALTER JSON TABLE 支持 ADD/MODIFY/DROP，带存量文档迁移与不兼容回退 |
 | 2026-12-10 | 0.4 | JSON 引擎只读打开：只读页文件 + 读取目录/文档；WAL 待恢复时拒绝只读 |
 | 2026-12-10 | 0.4 | JSON 路径索引支持 UNIQUE（JSC1 v3）；字符串等值/范围下推；整文档 flate 压缩块（PageType=8） |
+| 2026-12-10 | 0.4 | 库级页大小：连接串 `NemoPageSize`/`JsonPageSize` 创建时生效；新增只读 `@@nemo_page_size`/`@@json_page_size` |

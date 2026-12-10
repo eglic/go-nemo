@@ -272,9 +272,10 @@ Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/col
 
 ## 7. JSON 引擎编码（v1 已实现；v2 为设计）
 
-> 页大小按文件记录在 header 的 `PageSize` 字段：`data.nm` 固定 8192B；
-> `json.nm` 新建时用 **1536B**（空信封不预留 8KB），旧的 8192B/2048B `json.nm` 仍可直接打开。
-> 读取端接受 512..65536 的页大小，分块容量按各自页大小计算。
+> 页大小按文件记录在 header 的 `PageSize` 字段：`data.nm` 默认 8192B、`json.nm` 默认 1536B；
+> 新建库可用连接字符串 `?NemoPageSize=8192&JsonPageSize=1536` 指定（仅创建时生效），
+> 旧的 8192B/2048B `json.nm` 仍可直接打开。读取端接受 512..65536 的页大小，
+> 分块/记录容量按各自页大小计算。
 
 ### 7.1 文档节点 tag
 

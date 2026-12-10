@@ -81,6 +81,8 @@ SELECT __id, __version FROM c;
 | `@@point_precision` | 读写 | POINT 显示精度 |
 | `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
 | `@@length_strict` | 读写 | 长度检查开关：`on`（缺省，超长报 `value too long`）或 `off`（静默按声明长度截断） |
+| `@@nemo_page_size` | 只读 | `data.nm` 的页大小（字节） |
+| `@@json_page_size` | 只读 | `json.nm` 的页大小（字节）；未创建时返回创建默认值 |
 | `@@password_salt` | 只读 | 16 位密码盐；Web/database/sql 返回 16 个星号，CLI 返回明文 |
 
 ### 新函数

@@ -29,10 +29,37 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 | `./data/mydb` | 显式目录路径 |
 | `file:./data/mydb` | 去掉前缀后按目录路径 |
 | `nss-nemo://./data/mydb` | 去掉前缀后按目录路径 |
+| `nss-nemo://./data/mydb?NemoPageSize=8192&JsonPageSize=1536` | 目录 + 创建时页大小选项 |
+
+页大小选项只在 `data.nm` / `json.nm` **首次创建**时生效，之后以文件 header 为准；
+新建库时指定 `JsonPageSize` 会立即建出空的 `json.nm` 把页大小固定下来，后续会话无需再传。
+可选项大小写不敏感，范围 512..65536；未知选项直接报错。例子：
+
+```bash
+nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
+nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
+```
 
 裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `data.nm`、`json.nm`（JSON 引擎）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
 `.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔，表在首次查询时物化。
+
+### 按引擎迁移
+
+两个引擎的文件互相独立，可以在停机后按引擎搬移：
+
+| 想迁移 | 复制内容 | 目标目录要求 |
+| :-- | :-- | :-- |
+| NEMO 表 | `data.nm` + `wal/N*.wal` | 目标只要 `data.nm` 就是完整 NEMO 库 |
+| JSON 集合 | `json.nm` + `wal/J*.wal` | 目标目录仍需一个可打开的 `data.nm`（可先建空库，再放入源 `json.nm`） |
+
+注意：
+
+- 必须在源库完全关闭后复制；运行中复制会得到撕裂页/WAL。干净关闭后 WAL 为空，只需复制 `.nm`；
+- 复制 `wal/` 时必须带匹配前缀的段（NEMO `N*`、JSON `J*`），其它引擎的段不要混入；
+- 页大小随各自文件 header 走，目标库另一个引擎的页大小可以不同；
+- 两个引擎没有跨引擎事务；只搬一个引擎时，另一引擎的数据/目录不存在是预期行为（如只搬 JSON 时 NEMO 表为空）；
+- 整库迁移优先用 `archive`/`extract`（manifest 会校验两个文件），手工按引擎复制属于开发期操作。
 
 ## 快速开始
 
