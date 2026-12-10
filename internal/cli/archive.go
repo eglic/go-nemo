@@ -24,13 +24,13 @@ import (
 
 const (
 	archiveFormat        = "nss-nemo-archive"
-	archiveFormatVersion = 6
+	archiveFormatVersion = 7
 	archiveManifestName  = "manifest.json"
 )
 
 // Archive members: NEMO metadata/rows live in data.nm, JSON engine data in
 // json.nm; wal/, master.nm and lock are recreated on extract.
-var archiveMembers = []string{"data.nm", "json.nm", "fifo.nm", "kv.nm", "main.lg"}
+var archiveMembers = []string{"master.ms", "data.nm", "json.nm", "fifo.nm", "kv.nm", "main.lg"}
 
 type archiveFile struct {
 	Name   string `json:"name"`

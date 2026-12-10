@@ -251,6 +251,13 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 			}
 		}
 		return nil
+	case ".spaces":
+		spaces := s.db.MasterSpaces()
+		fmt.Fprintln(stdout, "engine\tname\tpage\tfile\tstate")
+		for _, sp := range spaces {
+			fmt.Fprintf(stdout, "%s\t%s\t%d\t%s\t%s\n", sp.Engine, sp.Name, sp.PageSize, sp.File, sp.State)
+		}
+		return nil
 	case ".enums":
 		if catErr != nil {
 			return catErr
@@ -518,6 +525,7 @@ func shellHelp(w io.Writer) {
   .schemas            list schemas
   .use [schema]       switch current schema (no arg: main)
   .tables [prefix]    list tables in current schema
+  .spaces             list tablespaces (engine/name/page/file)
   .enums [prefix]     list enum types
   .sequences [prefix] list sequences
   .views [prefix]     list views in current schema

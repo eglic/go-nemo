@@ -151,6 +151,8 @@ type DB struct {
 	kvEng              *kvEngine
 	logMu              sync.Mutex
 	logEng             *logEngine
+	masterMu           sync.Mutex
+	master             *masterCatalog
 	// jsonPlannerHook is a test-only observation hook for index planning.
 	jsonPlannerHook func(coll string, candidates int)
 	errLog          *errorLogger
@@ -292,6 +294,11 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	d.pointPrecision.Store(6)
 	d.decimalPrecision.Store(8)
 	d.lengthStrict.Store(true)
+	mcat, merr := loadMaster(dir, opts)
+	if merr != nil {
+		return fail(merr)
+	}
+	d.master = mcat
 	cleanup := func(err error) (*DB, error) {
 		d.closeExternal()
 		if d.errLog != nil {

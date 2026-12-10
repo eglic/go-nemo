@@ -61,6 +61,10 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if st, err := os.Stat(filepath.Join(dir, "main.lg")); err == nil {
 		logSize = st.Size()
 	}
+	masterSize := int64(0)
+	if st, err := os.Stat(filepath.Join(dir, "master.ms")); err == nil {
+		masterSize = st.Size()
+	}
 	walSegments := 0
 	if entries, err := os.ReadDir(filepath.Join(dir, "wal")); err == nil {
 		for _, e := range entries {
@@ -77,6 +81,7 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "fifo.nm:         %d bytes\n", fifoSize)
 	fmt.Fprintf(stdout, "kv.nm:           %d bytes\n", kvSize)
 	fmt.Fprintf(stdout, "main.lg:         %d bytes\n", logSize)
+	fmt.Fprintf(stdout, "master.ms:       %d bytes\n", masterSize)
 	fmt.Fprintf(stdout, "wal:             %d segment(s)\n", walSegments)
 	externalTables := 0
 	for _, table := range cat.Tables {
@@ -100,6 +105,7 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if st, err := db.KVStats(); err == nil {
 		fmt.Fprintf(stdout, "kv_keys:         %d\n", st.Keys)
 	}
+	fmt.Fprintf(stdout, "tablespaces:     %d\n", len(db.MasterSpaces()))
 	fmt.Fprintf(stdout, "external_tables: %d\n", externalTables)
 	fmt.Fprintf(stdout, "views:           %d\n", len(cat.Views))
 	fmt.Fprintf(stdout, "indexes:         %d\n", len(cat.Indexes))
