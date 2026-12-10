@@ -31,6 +31,8 @@ const (
 	logOpDrop     = uint8(4)
 	logOpRotate   = uint8(5)
 	logOpPrune    = uint8(6)
+	logOpSegStart = uint8(7)
+	logOpSegEnd   = uint8(8)
 )
 
 type logRow struct {

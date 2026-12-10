@@ -41,6 +41,7 @@ func (d *DB) buildLogSelectPlan(s *xselect, args []any) *logSelectPlan {
 	}
 	from, to := int64(0), int64(0)
 	if s.Where != nil {
+		normalizeLogTimeExpr(s.Where, args)
 		var ok bool
 		from, to, ok = logTimeBounds(s.Where, args)
 		if !ok {
@@ -201,4 +202,47 @@ func timeParseDate(s string) (int64, error) {
 		return 0, err
 	}
 	return t.UnixNano(), nil
+}
+
+// normalizeLogTimeExpr rewrites date strings compared with __timestamp into
+// integer nanoseconds so the normal evaluator sees the same value as Scan.
+func normalizeLogTimeExpr(e xexpr, args []any) {
+	switch x := e.(type) {
+	case *binaryExpr:
+		if strings.EqualFold(x.Op, "AND") || strings.EqualFold(x.Op, "OR") {
+			normalizeLogTimeExpr(x.L, args)
+			normalizeLogTimeExpr(x.R, args)
+			return
+		}
+		if _, _, _, ok := logCompareParts(x); !ok {
+			return
+		}
+		normalizeLogTimeOperand(x.L, args)
+		normalizeLogTimeOperand(x.R, args)
+	case *betweenExpr:
+		if c, ok := x.E.(*colExpr); ok && strings.EqualFold(c.Name, "__timestamp") {
+			normalizeLogTimeOperand(x.Lo, args)
+			normalizeLogTimeOperand(x.Hi, args)
+		}
+	}
+}
+
+func normalizeLogTimeOperand(e xexpr, args []any) {
+	switch x := e.(type) {
+	case *litExpr:
+		if x.V.Kind == TypeText || x.V.Kind == TypeVarChar || x.V.Kind == TypeChar {
+			if t, err := parseLogDate(x.V.S); err == nil {
+				x.V = IntValue(t)
+			}
+		}
+	case *paramExpr:
+		if x.I >= 0 && x.I < len(args) {
+			v := importValue(args[x.I])
+			if v.Kind == TypeText || v.Kind == TypeVarChar || v.Kind == TypeChar {
+				if t, err := parseLogDate(v.S); err == nil {
+					args[x.I] = t
+				}
+			}
+		}
+	}
 }
