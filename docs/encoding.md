@@ -418,3 +418,5 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 - `wal/M00000001.wal` 追加完整 MST1 快照（`MWAL1` + len/CRC），
   checkpoint 到 `master.ms` 后删除；
 - 详见 `docs/master.md`。
+
+> 多 space/多引擎路由的架构见 [space-architecture.md](space-architecture.md)。
