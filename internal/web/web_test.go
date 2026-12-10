@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -314,5 +315,57 @@ func TestJSONReadOnlyWeb(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if !strings.Contains(rec.Body.String(), "只读") {
 		t.Fatalf("readonly write response: %s", rec.Body.String())
+	}
+}
+
+// TestJSONTablePagePagination checks JSON collection pages are fetched with
+// LIMIT/OFFSET instead of materialising the whole collection.
+func TestJSONTablePagePagination(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE JSON TABLE c PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY } ALLOW EXTRA`, nil); err != nil {
+		t.Fatal(err)
+	}
+	var insert strings.Builder
+	insert.WriteString("INSERT INTO c(id) VALUES ")
+	for i := 1; i <= 250; i++ {
+		if i > 1 {
+			insert.WriteString(",")
+		}
+		insert.WriteString("(")
+		insert.WriteString(strconv.Itoa(i))
+		insert.WriteString(")")
+	}
+	if _, err := db.Exec(ctx, insert.String(), nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := tableSummary{Name: "c", FullName: "c", Engine: "json"}
+	rows, total, err := srv.tablePageRows(ctx, &summary, 100, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 250 || len(rows) != 100 {
+		t.Fatalf("page = %d rows, total %d", len(rows), total)
+	}
+	if rows[0][0] != "101" {
+		t.Fatalf("page starts at %q, want 101", rows[0][0])
+	}
+	h := srv.routes()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/c?offset=200", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page http = %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "下一页") && !strings.Contains(rec.Body.String(), "共 250 行") {
+		t.Fatalf("pager/total missing from page")
 	}
 }

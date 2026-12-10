@@ -7,6 +7,7 @@ package engine
 // JSON collection as a table ($ document + prototype fields).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -285,6 +286,47 @@ func (d *DB) jsonVirtualTableIDs(eng *jsonEngine, c *jsonCollection, ids map[uin
 		docs = append(docs, jsonDocRow{id: id, version: ref.version, doc: node})
 	}
 	return d.jsonTableFromDocs(c, docs)
+}
+
+// jsonVirtualTablePage builds a table for one page of documents. The document
+// tree is walked for ids/count only; chunk pages are read for the page rows.
+func (d *DB) jsonVirtualTablePage(eng *jsonEngine, c *jsonCollection, offset, limit int) (*Table, int, error) {
+	eng.readMu.RLock()
+	defer eng.readMu.RUnlock()
+	eng.beginRead()
+	defer eng.endRead()
+	total := 0
+	ids := make([]uint64, 0, limit)
+	if err := eng.forEachRef(c, func(id uint64, _ jsonDocRef) error {
+		if total >= offset && len(ids) < limit {
+			ids = append(ids, id)
+		}
+		total++
+		return nil
+	}); err != nil {
+		return nil, 0, err
+	}
+	docs := make([]jsonDocRow, 0, len(ids))
+	for _, id := range ids {
+		ref, err := eng.lookupRef(c, id)
+		if err != nil {
+			return nil, 0, err
+		}
+		payload, err := eng.pf.readJSONDoc(id, ref)
+		if err != nil {
+			return nil, 0, err
+		}
+		node, err := decodeJSONDocument(payload)
+		if err != nil {
+			return nil, 0, err
+		}
+		docs = append(docs, jsonDocRow{id: id, version: ref.version, doc: node})
+	}
+	t, err := d.jsonTableFromDocs(c, docs)
+	if err != nil {
+		return nil, 0, err
+	}
+	return t, total, nil
 }
 
 func (d *DB) jsonTableFromDocs(c *jsonCollection, docs []jsonDocRow) (*Table, error) {
@@ -599,4 +641,48 @@ func jsonPathValue(doc string, path []string) (Value, error) {
 // marshalJSONPrototype serialises a prototype for the collection catalog.
 func marshalJSONPrototype(def *JSONTableDef) ([]byte, error) {
 	return json.Marshal(def)
+}
+
+// JSONTablePage returns one page of a JSON collection's virtual table plus the
+// total document count. Hidden columns are excluded.
+func (d *DB) JSONTablePage(ctx context.Context, name string, offset, limit int) (*Scanner, int, error) {
+	eng, c, ok, err := d.jsonCollectionForRead(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !ok {
+		return nil, 0, wrapError(ErrorNotFound, ErrNotFound, "JSON collection %q does not exist", name)
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	t, total, err := d.jsonVirtualTablePage(eng, c, offset, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	cols := make([]Column, 0, len(t.Cols))
+	visible := make([]int, 0, len(t.Cols))
+	for i := range t.Cols {
+		if t.Cols[i].Hidden {
+			continue
+		}
+		visible = append(visible, i)
+		cols = append(cols, t.Cols[i])
+	}
+	rows := make([]Row, 0, len(t.Rows))
+	for _, row := range t.Rows {
+		out := make(Row, 0, len(visible))
+		for _, idx := range visible {
+			if idx < len(row) {
+				out = append(out, cloneValue(row[idx]))
+			} else {
+				out = append(out, NullValue())
+			}
+		}
+		rows = append(rows, out)
+	}
+	return &Scanner{ctx: ctx, cols: cols, rows: rows}, total, nil
 }

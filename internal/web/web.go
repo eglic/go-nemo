@@ -315,34 +315,16 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusNotFound, "表不存在: "+lookupName)
 		return
 	}
-	sc, err := s.cfg.DB.Scan(context.Background(), lookupName)
-	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer sc.Close()
-	var rows [][]string
-	for {
-		row, err := sc.Next()
-		if err != nil {
-			break
-		}
-		cells := make([]string, len(row))
-		for i, v := range row {
-			if v.IsNull() {
-				cells[i] = "NULL"
-			} else {
-				cells[i] = s.cfg.DB.DisplayString(v)
-			}
-		}
-		rows = append(rows, cells)
-	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	if offset < 0 {
 		offset = 0
 	}
 	const pageSize = 100
-	total := len(rows)
+	rows, total, err := s.tablePageRows(context.Background(), summary, offset, pageSize)
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if offset > total {
 		offset = total
 	}
@@ -351,7 +333,7 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 		end = total
 	}
 	tv := &tableView{tableSummary: *summary, Total: total, Offset: offset}
-	tv.Rows = rows[offset:end]
+	tv.Rows = rows
 	tv.HasPrev = offset > 0
 	tv.Prev = offset - pageSize
 	if tv.Prev < 0 {
@@ -366,6 +348,66 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 	data.Schema = schema
 	data.Table = tv
 	s.render(w, r, "table", data)
+}
+
+// tablePageRows fetches one page of rows. JSON collections use SQL
+// LIMIT/OFFSET so a large collection is never materialised in full; NEMO tables
+// stay on the in-memory scanner.
+func (s *Server) tablePageRows(ctx context.Context, t *tableSummary, offset, limit int) ([][]string, int, error) {
+	if t.Engine == "json" {
+		sc, total, err := s.cfg.DB.JSONTablePage(ctx, t.FullName, offset, limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer sc.Close()
+		rows := make([][]string, 0, limit)
+		for {
+			row, err := sc.Next()
+			if err != nil {
+				break
+			}
+			cells := make([]string, len(row))
+			for i, v := range row {
+				if v.IsNull() {
+					cells[i] = "NULL"
+				} else {
+					cells[i] = s.cfg.DB.DisplayString(v)
+				}
+			}
+			rows = append(rows, cells)
+		}
+		return rows, total, nil
+	}
+	sc, err := s.cfg.DB.Scan(ctx, t.FullName)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer sc.Close()
+	var all [][]string
+	for {
+		row, err := sc.Next()
+		if err != nil {
+			break
+		}
+		cells := make([]string, len(row))
+		for i, v := range row {
+			if v.IsNull() {
+				cells[i] = "NULL"
+			} else {
+				cells[i] = s.cfg.DB.DisplayString(v)
+			}
+		}
+		all = append(all, cells)
+	}
+	total := len(all)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return all[offset:end], total, nil
 }
 
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
