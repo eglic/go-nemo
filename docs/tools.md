@@ -151,7 +151,7 @@ manifest 记录格式版本、引擎版本、content version、database id、页
 
 ### vacuum
 
-`vacuum <db>` 以独占锁打开数据库，执行全表重写和尾页回收，然后写 checkpoint；JSON 集合同时执行 Compact（重建树并截断尾部空闲页）。它用于删除或 TRUNCATE 后回收空间（含 JSON 表的物理收缩）。普通 `checkpoint` 不做压缩。
+`vacuum <db>` 以独占锁打开数据库，调用 `DB.Vacuum`：NEMO 全表重写 + 尾页回收；JSON/FIFO 默认完整重建（`--full=false` 只做快速回收）。`--engine nemo|json|fifo` 可只整理一个引擎；FIFO 只支持离线。普通 `checkpoint` 不做压缩。
 
 ### 错误日志与系统变量
 
@@ -260,7 +260,7 @@ SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABL
 | `dump --ddl` | ✅ | 输出 `CREATE JSON TABLE ... PROTOTYPE`（保留 VARCHAR(N) 等原始类型拼写）、`ALLOW EXTRA` 与 JSON 路径索引 |
 | `dump --data --table <JSON集合>` | ✅ | 生成 `INSERT INTO <表> ($) VALUES (...)`（不包 `BEGIN`，JSON 集合不支持显式事务） |
 | `archive` / `extract` | ✅ | 归档成员包含 `json.nm`/`fifo.nm`/`kv.nm`，格式版本 5；v2-v4 旧归档仍可解 |
-| `vacuum` | ✅ | NEMO vacuum 后对 JSON 集合执行 Compact，并截断文件尾部空闲页（FIFO 暂不压缩） |
+| `vacuum` | ✅ | 统一 DB.Vacuum：`--engine nemo/json/fifo`、`--full`（默认 true）；FIFO 仅离线 |
 | `dump --data --format csv` | ⚠ | 走 `Scan`，列为“原型字段 + `$`”，适合查看；不保证 CSV 能原样回灌 |
 | 备份 | ✅ | `archive` 已包含 JSON 数据；停机复制整个目录仍然最稳 |
 

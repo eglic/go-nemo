@@ -137,7 +137,7 @@ FIFO 与 NEMO/JSON 没有共享事务或快照，因此：
 
 这是语义约束，不是临时限制：FIFO 的队列位置与消费顺序无法与 NEMO 的 MVCC 快照对齐。
 
-## 离线 VACUUM（评估结果）
+## 离线 VACUUM（已实现）
 
 用 `NEMO_FIFO_FRAG=1 go test ./engine -run TestFIFOFragmentation -v` 做的碎片基准
 （20,000 条小消息，1KB 页）：
@@ -157,7 +157,7 @@ FIFO 与 NEMO/JSON 没有共享事务或快照，因此：
   剩下约 15k 个空闲页仍在文件里；
 - 所以 FIFO 的 VACUUM 不能只做尾部截断，值得做**离线完整重建**。
 
-建议实现（只离线）：
+实现（只离线）：
 
 1. 独占锁打开库，确认 `fifo.nm` 存在；
 2. 创建 `fifo.nm.vacuum`（同页大小）：
@@ -168,8 +168,9 @@ FIFO 与 NEMO/JSON 没有共享事务或快照，因此：
 4. 关闭旧文件，`rename` 替换，重新打开并重载目录；
 5. 失败保留旧 `fifo.nm`，临时文件下次清理。
 
-触发：CLI `nss-nemo vacuum <db>`（离线）中顺带处理 FIFO；在线 SQL `VACUUM FIFO` 拒绝。
-预期收益：排空场景可回到接近“存活行所需页数”（本例约 4 页）的大小。
+触发：`nss-nemo vacuum <db> --engine fifo [--full=false]`；默认离线 `vacuum <db>` 也会处理 FIFO。
+在线 SQL `VACUUM FIFO` 明确拒绝。完整重建会保留 ready/inflight/failed 状态、token/lease/
+retry 和 NextMsgID/NextClaimToken；实测排空场景可回到接近存活行所需页数。
 
 ## 引擎隔离
 

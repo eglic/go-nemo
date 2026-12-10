@@ -1,7 +1,6 @@
 # VACUUM 设计记录
 
-状态：设计已定，部分实现（JSON 树重建 + 尾部空闲页截断）。本文记录后续要做的
-统一入口、在线/离线两种形态、按引擎阀门与 schema 拆文件的关系。
+状态：已实现（NEMO/JSON/FIFO 统一入口、在线/离线入口、按引擎阀门、JSON/FIFO 完整重建）。
 
 ## 两种入口，同一能力
 
@@ -17,9 +16,9 @@
 
 在线也可以做 `Full`，只是持锁时间更长；这不是能力限制。
 
-## 建议的能力包
+## 能力包
 
-`engine/vacuum` 只定义契约，不 import engine：
+`engine/vacuum` 只定义契约，不 import engine（代码在 `engine/vacuum/vacuum.go`）：
 
 ```go
 type Engine string
@@ -50,7 +49,7 @@ type Target interface {
 `engine` 提供 NEMO/JSON 适配器，`DB.Vacuum` 负责选择目标、加锁与汇总；SQL 与 CLI
 只做语法/参数解析。
 
-## SQL 形态（建议）
+## SQL 形态
 
 ```sql
 VACUUM;                -- 全部引擎，快速回收
@@ -74,7 +73,18 @@ nss-nemo vacuum <db> --engine json --full
 - VACUUM 不参与显式事务，事务内调用应拒绝；
 - 只读库拒绝。
 
-## JSON 完整重建（待实现）
+## 已实现的能力
+
+| 引擎 | 在线 SQL | 离线 CLI | 快速（Full=false） | 完整（Full=true） |
+| :-- | :-- | :-- | :-- | :-- |
+| NEMO | ✅ | ✅ | 全表重写 | 同左 |
+| JSON | ✅ | ✅ | Compact + 截尾 | 临时文件重建 + rename |
+| FIFO | ❌（报错） | ✅ | 尾部截断 | 临时文件重建 + rename |
+
+`DB.Vacuum` 默认引擎：在线 = NEMO + JSON；离线 = NEMO + JSON + FIFO。
+选一个引擎时其它引擎不加锁、不触碰；只读库拒绝，显式事务内拒绝。
+
+## JSON 完整重建
 
 1. 取 JSON 引擎写锁，确认无读者；
 2. 用原页大小创建 `json.nm.vacuum`，复制 DatabaseID/创建时间/Flags/ContentVersion，
@@ -84,14 +94,15 @@ nss-nemo vacuum <db> --engine json --full
 5. 重新打开、重载目录与空闲位图。
 
 崩溃安全：旧文件在 rename 前不动；rename 原子；保留 `.vacuum` 临时文件不致命。
-WAL 必须在 rename 前清空，否则旧页图会重放到新文件。
+WAL 必须在 rename 前清空，否则旧页图会重放到新文件。实现还会保留
+DatabaseID/创建时间/ContentVersion/CommitTS/PublishTS/CheckpointLSN，只重写目录与树根。
 
 ## 当前实现边界
 
-- JSON `Compact`：重建树、归还空闲页、截断尾部连续空闲页；`Close` 在删除数 ≥64 时触发；
-- 中间空洞未整理（存活 chunk 页不搬家）；
-- NEMO `VACUUM` 仍是全表重写 + 尾页回收；
-- SQL `VACUUM` 目前只走 NEMO。
+- JSON 快速模式仍是树重建 + 尾页截断；`FULL` 才搬移存活文档；
+- FIFO 快速模式只截尾；`FULL` 重建 ready/inflight/failed 三棵树并保留 token/lease/retry；
+- NEMO `VACUUM` 是全表重写 + 尾页回收；
+- KV 暂未定义 VACUUM（KV 设计待定）。
 
 ## 与 schema 拆文件的关系
 
