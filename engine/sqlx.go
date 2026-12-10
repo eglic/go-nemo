@@ -793,7 +793,14 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		}
 		st = s
 	case p.acceptKw("VACUUM"):
-		st = &xcontrol{Kind: "VACUUM"}
+		v := &xcontrol{Kind: "VACUUM"}
+		if p.acceptKw("FULL") {
+			v.Value = "full"
+		}
+		if p.cur().kind == tokIdent {
+			v.Name = strings.ToLower(p.next().text)
+		}
+		st = v
 	case p.acceptKw("CHECKPOINT"):
 		st = &xcontrol{Kind: "CHECKPOINT"}
 	case p.acceptKw("SET"):

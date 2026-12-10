@@ -8,6 +8,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"git.ziima.cn/eglic/nss-nemo/engine/vacuum"
 	"math"
 	"sort"
 	"strconv"
@@ -370,10 +371,19 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 	case "CHECKPOINT":
 		return Result{}, d.Checkpoint()
 	case "VACUUM":
-		// persistPages repacks every table from the front and releases trailing
-		// empty pages into the free chain. Checkpoint also truncates the WAL,
-		// matching the legacy "compact on checkpoint or VACUUM" behaviour.
-		return Result{}, d.checkpointLocked(true)
+		if tx != nil && !tx.implicit {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "VACUUM is not allowed inside an explicit transaction")
+		}
+		opts := vacuum.Options{Online: true, Full: s.Value == "full"}
+		if s.Name != "" {
+			eng, err := vacuum.ParseEngine(s.Name)
+			if err != nil {
+				return Result{}, err
+			}
+			opts.Engines = []vacuum.Engine{eng}
+		}
+		_, err := d.Vacuum(context.Background(), opts)
+		return Result{}, err
 	default:
 		return Result{}, nil
 	}

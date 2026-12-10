@@ -7,11 +7,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
+	"time"
+
+	"git.ziima.cn/eglic/nss-nemo/engine/vacuum"
 )
 
 func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("vacuum", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	engineName := fs.String("engine", "all", "engine to vacuum: all|nemo|json|fifo")
+	full := fs.Bool("full", true, "rebuild and compact interior holes (false = quick tail reclaim)")
 	if err := parseFlags(fs, args); err != nil {
 		return exitUsage
 	}
@@ -20,20 +26,29 @@ func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintln(stderr, "vacuum: database argument is required")
 		return exitUsage
 	}
+	opts := vacuum.Options{Full: *full, Online: false}
+	name := strings.ToLower(strings.TrimSpace(*engineName))
+	if name != "" && name != "all" {
+		eng, err := vacuum.ParseEngine(name)
+		if err != nil {
+			printError(stderr, err)
+			return exitUsage
+		}
+		opts.Engines = []vacuum.Engine{eng}
+	}
 	db, err := openDBLocked(dbArg)
 	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
 	defer db.Close()
-	if _, err := db.Exec(ctx, "VACUUM", nil); err != nil {
+	stats, err := db.Vacuum(ctx, opts)
+	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := db.CompactJSON(); err != nil {
-		printError(stderr, err)
-		return exitError
+	for _, s := range stats {
+		fmt.Fprintf(stdout, "%-5s %d -> %d bytes (%s)\n", s.Engine, s.BeforeSize, s.AfterSize, s.Duration.Round(time.Millisecond))
 	}
-	fmt.Fprintln(stdout, "vacuum complete")
 	return exitOK
 }
