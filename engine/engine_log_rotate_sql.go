@@ -8,6 +8,15 @@ import (
 	"time"
 )
 
+func (d *DB) findLogArchive(source, archive string) (MasterLogArchive, bool) {
+	for _, a := range d.LogArchives(source) {
+		if a.Archive == archive {
+			return a, true
+		}
+	}
+	return MasterLogArchive{}, false
+}
+
 func (d *DB) rotateX(s *xrotate) (Result, error) {
 	eng := d.logEngineIfExists()
 	if eng == nil {
@@ -44,9 +53,30 @@ func (d *DB) rotateX(s *xrotate) (Result, error) {
 	archive := s.Name + "_" + day.Format("20060102")
 	mainFile := logEnginePath(d.dir)
 	targetFile := filepath.Join(d.dir, target.File)
+	existing, hasExisting := d.findLogArchive(s.Name, archive)
+	if hasExisting {
+		if existing.Space != space || existing.File != target.File {
+			return Result{}, fmt.Errorf("archive %q is already registered in another space", archive)
+		}
+	}
 	var moved int64
 	if targetFile == mainFile {
-		_, moved, err = eng.Rotate(s.Name, cutoff)
+		if hasExisting {
+			moved, err = eng.RemoveBefore(s.Name, cutoff)
+			return Result{RowsAffected: moved}, err
+		}
+		if _, ok := eng.Table(archive); ok {
+			// The rotate frame committed before master registration.
+			if !hasExisting {
+				if err := d.RegisterLogArchive(MasterLogArchive{Source: s.Name, Archive: archive, Space: space, File: target.File, Cutoff: cutoff}); err != nil {
+					return Result{}, err
+				}
+			}
+			return Result{}, nil
+		}
+		if _, moved, err = eng.Rotate(s.Name, cutoff); err != nil {
+			return Result{}, err
+		}
 	} else {
 		cols, ok := eng.Table(s.Name)
 		if !ok {
@@ -59,27 +89,42 @@ func (d *DB) rotateX(s *xrotate) (Result, error) {
 				oldRows = append(oldRows, r)
 			}
 		}
-		if len(oldRows) == 0 {
-			return Result{}, fmt.Errorf("nothing to rotate before cutoff")
-		}
 		ae, err := d.logEngineAt(targetFile)
 		if err != nil {
 			return Result{}, err
 		}
-		if _, ok := ae.Table(archive); ok {
-			return Result{}, fmt.Errorf("LOG archive %q already exists in space %s", archive, space)
+		archiveRows, archiveExists := ae.Rows(archive)
+		if hasExisting {
+			// A previous attempt registered the archive. Finish the source prune.
+			moved, err = eng.RemoveBefore(s.Name, cutoff)
+			return Result{RowsAffected: moved}, err
 		}
-		if err := ae.CreateTable(archive, cols, 64*1024); err != nil {
-			return Result{}, err
-		}
-		for _, r := range oldRows {
-			if _, _, err := ae.Append(archive, r.Vals); err != nil {
+		if archiveExists {
+			if len(archiveRows) != len(oldRows) {
+				return Result{}, fmt.Errorf("LOG archive %q is partially populated (%d/%d rows); manual repair required", archive, len(archiveRows), len(oldRows))
+			}
+			// The copy completed before a crash; register and prune.
+		} else {
+			if len(oldRows) == 0 {
+				return Result{}, fmt.Errorf("nothing to rotate before cutoff")
+			}
+			if err := ae.CreateTable(archive, cols, 64*1024); err != nil {
 				return Result{}, err
 			}
+			for _, r := range oldRows {
+				if _, _, err := ae.Append(archive, r.Vals); err != nil {
+					return Result{}, err
+				}
+			}
 		}
-		if moved, err = eng.RemoveBefore(s.Name, cutoff); err != nil {
+		if err := d.RegisterLogArchive(MasterLogArchive{Source: s.Name, Archive: archive, Space: space, File: target.File, Cutoff: cutoff}); err != nil {
 			return Result{}, err
 		}
+		moved, err = eng.RemoveBefore(s.Name, cutoff)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{RowsAffected: moved}, nil
 	}
 	if err != nil {
 		return Result{}, err

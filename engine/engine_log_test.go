@@ -225,6 +225,9 @@ func TestLogRotateCrossSpace(t *testing.T) {
 	if _, err := db.Exec(ctx, "ROTATE LOG TABLE xs BEFORE '"+day.Format("2006-01-02")+"' IN LOG SPACE archive", nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, "ROTATE LOG TABLE xs BEFORE '"+day.Format("2006-01-02")+"' IN LOG SPACE archive", nil); err != nil {
+		t.Fatalf("idempotent rotate: %v", err)
+	}
 	archives := db.LogArchives("xs")
 	if len(archives) != 1 || archives[0].Space != "archive" || archives[0].File != "archive.lg" {
 		t.Fatalf("archives = %+v", archives)
