@@ -595,6 +595,27 @@ func tableColumnTypeError(t Type) error {
 }
 
 func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
+	res, err := d.ddlXInner(s, args)
+	if err != nil {
+		return res, err
+	}
+	if err := d.bumpDDLVersion(s); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func (d *DB) bumpDDLVersion(s *xddl) error {
+	switch s.Kind {
+	case "ALTER_TABLE", "TRUNCATE_TABLE", "ALTER_JSON_TABLE", "TRUNCATE_LOG_TABLE":
+		return d.bumpTableVersion(s.Name)
+	case "CREATE_INDEX":
+		return d.bumpTableVersion(s.Extra)
+	}
+	return nil
+}
+
+func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 	switch s.Kind {
 	case "CREATE_SCHEMA", "DROP_SCHEMA":
 		if d.externalSchema(s.Name) {
@@ -606,6 +627,14 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 	}
 	switch s.Kind {
+	case "CREATE_FUNCTION":
+		_, err := d.RegisterMasterFunction(s.Name, s.FunctionSig, s.FunctionBody)
+		return Result{}, err
+	case "DROP_FUNCTION":
+		if err := d.RemoveMasterFunction(s.Name); err != nil && !s.IfExists {
+			return Result{}, err
+		}
+		return Result{}, nil
 	case "CREATE_LOG_TABLE":
 		return d.createLogTableSQL(s)
 	case "DROP_LOG_TABLE":
@@ -734,7 +763,11 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		d.enums[s.Name] = &EnumDef{Name: s.Name, Values: append([]string(nil), s.EnumValues...)}
 		d.mu.Unlock()
-		return Result{}, d.Flush()
+		if err := d.Flush(); err != nil {
+			return Result{}, err
+		}
+		_, err := d.RegisterMasterType(s.Name, strings.Join(s.EnumValues, ","))
+		return Result{}, err
 	case "CREATE_SCHEMA":
 		d.mu.Lock()
 		_, exists := d.schemas[s.Name]
@@ -1119,7 +1152,11 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 			d.sequences[s.Seq.Name] = s.Seq
 		}
 		d.mu.Unlock()
-		return Result{}, d.Flush()
+		if err := d.Flush(); err != nil {
+			return Result{}, err
+		}
+		_, err := d.RegisterMasterSequence(s.Seq)
+		return Result{}, err
 	case "DROP_SEQUENCE":
 		d.mu.Lock()
 		_, ok := d.sequences[s.Name]
@@ -1127,6 +1164,9 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		d.mu.Unlock()
 		if !ok && !s.IfExists {
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "sequence %q does not exist", s.Name)
+		}
+		if ok {
+			_ = d.RemoveMasterSequence(s.Name)
 		}
 		return Result{}, d.Flush()
 	case "CREATE_INDEX":

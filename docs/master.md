@@ -83,7 +83,19 @@ record: len u32 | payload CRC32C u32 | MST1 bytes
 这不是逐条操作的 redo/undo log，而是“完整快照追加 + checkpoint”。
 DDL 频率低，当前以简单和可恢复为优先。
 
-## 3. 表定义与版本
+## 3. 类型、序列、函数
+
+master 还登记：
+
+- `types`：枚举定义；
+- `sequences`：StartWith/Increment/Min/Max/Cycle（当前值仍在引擎本地）；
+- `functions`：name/signature/definition（仅元数据，尚未接到执行器）。
+
+`CREATE TYPE ... AS ENUM`、`CREATE SEQUENCE`、`CREATE FUNCTION ... AS '...'` 会写入
+master；同名的重复登记会递增 version。`DROP SEQUENCE`/`DROP FUNCTION` 会删除记录。
+自定义函数目前只登记，不参与 SQL 调用。
+
+## 4. 表定义与版本
 
 `MasterTable` 在 DDL 时登记：
 
@@ -104,8 +116,9 @@ DDL 频率低，当前以简单和可恢复为优先。
 
 尚未接入：
 
-- ALTER 后版本递增；
-- TRUNCATE 是否递增；
+- DROP INDEX / COMMENT 的版本递增边界；
+- 表分区；
+- 跨引擎表移动；
 - 类型/序列/函数定义入库；
 - 表分区。
 

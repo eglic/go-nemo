@@ -230,6 +230,8 @@ type xddl struct {
 	SchemaSpace     string
 	SchemaEngine    string
 	SchemaAttach    bool
+	FunctionSig     string
+	FunctionBody    string
 }
 
 type xalterAction struct {
@@ -1511,6 +1513,28 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	if st, ok, err := p.parseCreateSpace("nemo"); ok {
 		return st, err
 	}
+	if p.acceptKw("FUNCTION") {
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("AS"); err != nil {
+			return nil, err
+		}
+		t := p.next()
+		if t.kind != tokString {
+			return nil, fmt.Errorf("CREATE FUNCTION AS expects a string")
+		}
+		s := &xddl{Kind: "CREATE_FUNCTION", Name: strings.ToLower(name), FunctionBody: t.text}
+		if p.acceptKw("SIGNATURE") {
+			t := p.next()
+			if t.kind != tokString {
+				return nil, fmt.Errorf("SIGNATURE expects a string")
+			}
+			s.FunctionSig = t.text
+		}
+		return s, nil
+	}
 	if p.acceptKw("FIFO") {
 		if st, ok, err := p.parseCreateSpace("fifo"); ok {
 			return st, err
@@ -2393,6 +2417,19 @@ func (p *xparser) parseDrop() (xstmt, error) {
 			return nil, err
 		}
 		return p.parseDropTail("DROP_LOG_TABLE")
+	}
+	if p.acceptKw("FUNCTION") {
+		s := &xddl{Kind: "DROP_FUNCTION"}
+		if p.acceptKw("IF") {
+			p.acceptKw("EXISTS")
+			s.IfExists = true
+		}
+		name, err := p.qualifiedTableName()
+		if err != nil {
+			return nil, err
+		}
+		s.Name = strings.ToLower(name)
+		return s, nil
 	}
 	if p.acceptKw("SCHEMA") {
 		s := &xddl{Kind: "DROP_SCHEMA"}

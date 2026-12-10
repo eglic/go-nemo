@@ -234,3 +234,53 @@ func TestMasterTableRegistry(t *testing.T) {
 		}
 	}
 }
+
+func TestMasterDDLVersionsAndTypes(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TYPE mood AS ENUM ('a','b')", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE SEQUENCE seq1 START 10", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(db.MasterTypes()) != 1 || len(db.MasterSequences()) != 1 {
+		t.Fatalf("types/seq = %+v / %+v", db.MasterTypes(), db.MasterSequences())
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE vt (id INT, m mood)", nil); err != nil {
+		t.Fatal(err)
+	}
+	version := func() uint64 {
+		for _, mt := range db.MasterTables() {
+			if mt.Name == "vt" {
+				return mt.Version
+			}
+		}
+		return 0
+	}
+	if version() != 1 {
+		t.Fatalf("initial version = %d", version())
+	}
+	if _, err := db.Exec(ctx, "ALTER TABLE vt ADD COLUMN x INT", nil); err != nil {
+		t.Fatal(err)
+	}
+	if version() != 2 {
+		t.Fatalf("alter version = %d", version())
+	}
+	if _, err := db.Exec(ctx, "CREATE INDEX ix_vt ON vt(x)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if version() != 3 {
+		t.Fatalf("index version = %d", version())
+	}
+	if _, err := db.Exec(ctx, "TRUNCATE TABLE vt", nil); err != nil {
+		t.Fatal(err)
+	}
+	if version() != 4 {
+		t.Fatalf("truncate version = %d", version())
+	}
+}

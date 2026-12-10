@@ -57,6 +57,32 @@ type MasterTable struct {
 	Columns    []MasterColumn
 }
 
+type MasterType struct {
+	ObjectID   uint64
+	Name       string
+	Definition string
+	Version    uint64
+}
+
+type MasterSequence struct {
+	ObjectID  uint64
+	Name      string
+	StartWith int64
+	Increment int64
+	MinVal    int64
+	MaxVal    int64
+	Cycle     bool
+	Version   uint64
+}
+
+type MasterFunction struct {
+	ObjectID   uint64
+	Name       string
+	Signature  string
+	Definition string
+	Version    uint64
+}
+
 type MasterLogArchive struct {
 	Source  string `json:"source"`
 	Archive string `json:"archive"`
@@ -72,6 +98,9 @@ type masterCatalog struct {
 	LogArchives  []MasterLogArchive `json:"log_archives,omitempty"`
 	Globals      map[string]string  `json:"globals,omitempty"`
 	Tables       []MasterTable      `json:"tables,omitempty"`
+	Types        []MasterType       `json:"types,omitempty"`
+	Sequences    []MasterSequence   `json:"sequences,omitempty"`
+	Functions    []MasterFunction   `json:"functions,omitempty"`
 	NextObjectID uint64             `json:"next_object_id,omitempty"`
 }
 
@@ -848,4 +877,139 @@ func (d *DB) masterTableParts(table, engine string) (schema, name, space string)
 		space = "main"
 	}
 	return
+}
+
+func (d *DB) nextObjectIDLocked() uint64 {
+	if d.master.NextObjectID == 0 {
+		d.master.NextObjectID = 1
+	}
+	id := d.master.NextObjectID
+	d.master.NextObjectID++
+	return id
+}
+
+func (d *DB) RegisterMasterType(name, definition string) (uint64, error) {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return 0, fmt.Errorf("master catalog is not loaded")
+	}
+	for i := range d.master.Types {
+		if d.master.Types[i].Name == name {
+			d.master.Types[i].Definition = definition
+			d.master.Types[i].Version++
+			return d.master.Types[i].ObjectID, d.masterSaveLocked()
+		}
+	}
+	id := d.nextObjectIDLocked()
+	d.master.Types = append(d.master.Types, MasterType{ObjectID: id, Name: name, Definition: definition, Version: 1})
+	return id, d.masterSaveLocked()
+}
+
+func (d *DB) RemoveMasterType(name string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	out := d.master.Types[:0]
+	for _, x := range d.master.Types {
+		if x.Name != name {
+			out = append(out, x)
+		}
+	}
+	d.master.Types = out
+	return d.masterSaveLocked()
+}
+
+func (d *DB) RegisterMasterSequence(seq *Sequence) (uint64, error) {
+	if seq == nil {
+		return 0, fmt.Errorf("sequence is nil")
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	for i := range d.master.Sequences {
+		x := &d.master.Sequences[i]
+		if x.Name == seq.Name {
+			x.StartWith, x.Increment, x.MinVal, x.MaxVal, x.Cycle = seq.StartWith, seq.IncrementBy, seq.MinVal, seq.MaxVal, seq.IsCycle
+			x.Version++
+			return x.ObjectID, d.masterSaveLocked()
+		}
+	}
+	id := d.nextObjectIDLocked()
+	d.master.Sequences = append(d.master.Sequences, MasterSequence{ObjectID: id, Name: seq.Name, StartWith: seq.StartWith, Increment: seq.IncrementBy, MinVal: seq.MinVal, MaxVal: seq.MaxVal, Cycle: seq.IsCycle, Version: 1})
+	return id, d.masterSaveLocked()
+}
+
+func (d *DB) RemoveMasterSequence(name string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	out := d.master.Sequences[:0]
+	for _, x := range d.master.Sequences {
+		if x.Name != name {
+			out = append(out, x)
+		}
+	}
+	d.master.Sequences = out
+	return d.masterSaveLocked()
+}
+
+func (d *DB) RegisterMasterFunction(name, signature, definition string) (uint64, error) {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	for i := range d.master.Functions {
+		x := &d.master.Functions[i]
+		if x.Name == name {
+			x.Signature, x.Definition = signature, definition
+			x.Version++
+			return x.ObjectID, d.masterSaveLocked()
+		}
+	}
+	id := d.nextObjectIDLocked()
+	d.master.Functions = append(d.master.Functions, MasterFunction{ObjectID: id, Name: name, Signature: signature, Definition: definition, Version: 1})
+	return id, d.masterSaveLocked()
+}
+
+func (d *DB) RemoveMasterFunction(name string) error {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	out := d.master.Functions[:0]
+	for _, x := range d.master.Functions {
+		if x.Name != name {
+			out = append(out, x)
+		}
+	}
+	d.master.Functions = out
+	return d.masterSaveLocked()
+}
+
+func (d *DB) MasterTypes() []MasterType {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return nil
+	}
+	return append([]MasterType(nil), d.master.Types...)
+}
+func (d *DB) MasterSequences() []MasterSequence {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return nil
+	}
+	return append([]MasterSequence(nil), d.master.Sequences...)
+}
+func (d *DB) MasterFunctions() []MasterFunction {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return nil
+	}
+	return append([]MasterFunction(nil), d.master.Functions...)
+}
+
+// bumpTableVersion increments a table version by qualified/unqualified name.
+func (d *DB) bumpTableVersion(table string) error {
+	schema, name := "main", table
+	if i := strings.IndexByte(table, '.'); i > 0 {
+		schema, name = table[:i], table[i+1:]
+	}
+	return d.BumpMasterTableVersion(schema, name)
 }
