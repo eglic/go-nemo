@@ -1,7 +1,7 @@
 # FIFO 引擎
 
-状态：MVP 已实现（存储 + SQL + 归档）。FIFO 是独立表引擎，不和 NEMO 共用文件，
-也不参与 NEMO 事务。
+状态：MVP 已实现（存储 + SQL + 只读打开 + 归档 + dump）。FIFO 是独立表引擎，
+不和 NEMO 共用文件，也不参与 NEMO 事务。
 
 ## 文件与页大小
 
@@ -12,6 +12,7 @@
 | 页大小配置 | 连接串 `?FifoPageSize=2048` / `OpenOptions.FifoPageSize`，仅首次创建生效 |
 | 只读变量 | `@@fifo_page_size` |
 | WAL | `wal/F*.wal`（页图 + begin/commit，恢复后清段） |
+| 只读打开 | ✅ 只读页文件；F WAL 非空时拒绝并提示先可写恢复 |
 | 元数据 | 文件 header `MetadataRootPage` 指向 `FSC1` 目录链 |
 
 `FSC1` 目录保存每个队列的名称、列定义、B+ 树根、NextSeq、Count。
@@ -51,12 +52,19 @@ DROP FIFO TABLE jobs;
 ## 已知限制（后续）
 
 - 无 ack/可见性超时/失败重试（pop 即删除，应用崩溃可能丢正在处理的消息）；
-- 只读打开（`--readonly`）暂不支持 FIFO；
-- 无 FIFO 的 VACUUM/压缩、dump、Web 表页展示；
+- 无 FIFO 的 VACUUM/压缩；
 - 无跨引擎 JOIN 的一致性保证（FIFO 读取不与 NEMO 快照同步）；
 - 无队列容量/背压、无 delay/TTL。
 
-## 归档
+## 归档与导出
 
-`archive` 成员已加入 `fifo.nm`（格式版本 4）。只搬 FIFO 时复制 `fifo.nm` + `wal/F*.wal`，
-目标目录仍需一个可打开的 `data.nm`。
+- `archive` 成员已加入 `fifo.nm`（格式版本 4）；只搬 FIFO 时复制 `fifo.nm` + `wal/F*.wal`，目标目录仍需一个可打开的 `data.nm`；
+- `dump --ddl` 输出 `CREATE FIFO TABLE ...`；
+- `dump --data --table <队列>` 输出按 seq 顺序的 `INSERT INTO ... (列...) VALUES ...`，可 `-f` 回灌；
+- 只读 Web（`--readonly`）可以列队列并只读浏览表页。
+
+## 只读模式
+
+`OpenOptions{ReadOnly:true}` 下以只读页文件打开 `fifo.nm`，不建 WAL、不写页；
+若 `F*.wal` 仍有未完成提交，会拒绝并提示先用可写模式打开一次完成恢复。
+`FIFO POP`/INSERT 在只读句柄上返回错误。

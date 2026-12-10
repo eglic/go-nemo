@@ -235,6 +235,19 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 | 2026-12-07 | 0.4 | 合并 master 0.4 线；CLI/Web 合并主线、Python 绑定移除 |
 | 2026-12-08 | 0.4 | state v7、CHECKPOINT、SQLite 下推、ENUM、JSON TABLE |
 
+## FIFO 队列在 CLI 下的现状
+
+| 命令 | 现状 | 说明 |
+| --- | --- | --- |
+| 连接串 `FifoPageSize=` / `@@fifo_page_size` | ✅ | 新建 `fifo.nm` 时生效 |
+| `.tables` | ✅ | 队列带 ` (fifo)` 后缀 |
+| `info` | ✅ | 输出 `fifo.nm` 大小与 `fifo_queues` |
+| `dump --ddl` | ✅ | `CREATE FIFO TABLE ...` |
+| `dump --data --table` | ✅ | 按 seq 输出 INSERT，可回灌 |
+| `archive` / `extract` | ✅ | 成员含 `fifo.nm`，格式 v4 |
+| `vacuum` | ⚠ | 暂不对 FIFO 做 Compact/截尾 |
+| 只读打开 | ✅ | `--readonly` 可浏览，POP/INSERT 被拒 |
+
 ## JSON 表（JSON 引擎）在 CLI 下的现状
 
 SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABLE`、`INSERT ... $`、`SELECT $`、`UPDATE/DELETE`、`JSON_TABLE`、`CREATE INDEX ... ($.path)`、`WHERE __version = n` 的 CAS。JSONB 结果按 JSON 文本输出。
