@@ -99,7 +99,8 @@ DROP FIFO TABLE jobs;
 ```
 
 FIFO 是独立引擎（`fifo.nm` + `F*.wal`），不与 NEMO 交叉事务；不允许
-`UPDATE`/`DELETE`，也不允许显式事务。详见 `docs/fifo-engine.md`。
+`UPDATE`/`DELETE`、显式事务，也不允许和其它表/引擎 JOIN 或 `INSERT ... SELECT`
+跨引擎。详见 `docs/fifo-engine.md`。
 
 ### 新函数
 

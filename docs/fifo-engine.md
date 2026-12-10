@@ -36,6 +36,7 @@ DROP FIFO TABLE jobs;
 - **FIFO POP 是唯一出队路径**，`SELECT` 只读、不消费；
 - `UPDATE`/`DELETE` 在 FIFO 表上被拒绝（防误操作）；
 - FIFO 表不允许显式事务（`BEGIN` 内操作报错），也**不与 NEMO 交叉事务**；
+- **不允许和其它表/引擎 JOIN**（包括多表 FROM、JOIN、CTE/子查询混用、`INSERT ... SELECT` 跨引擎）；FIFO 是独立文件、独立快照；
 - 列只支持简单标量类型（BOOLEAN/整数/浮点/NUMERIC/TEXT/CHAR/VARCHAR/BYTEA/日期时间），
   不接受主键/UNIQUE/AUTOINCREMENT 等表约束；
 - 队列名属于 main schema。
@@ -53,7 +54,6 @@ DROP FIFO TABLE jobs;
 
 - 无 ack/可见性超时/失败重试（pop 即删除，应用崩溃可能丢正在处理的消息）；
 - 无 FIFO 的 VACUUM/压缩；
-- 无跨引擎 JOIN 的一致性保证（FIFO 读取不与 NEMO 快照同步）；
 - 无队列容量/背压、无 delay/TTL。
 
 ## 归档与导出
@@ -68,3 +68,35 @@ DROP FIFO TABLE jobs;
 `OpenOptions{ReadOnly:true}` 下以只读页文件打开 `fifo.nm`，不建 WAL、不写页；
 若 `F*.wal` 仍有未完成提交，会拒绝并提示先用可写模式打开一次完成恢复。
 `FIFO POP`/INSERT 在只读句柄上返回错误。
+
+## 引擎隔离
+
+FIFO 与 NEMO/JSON 没有共享事务或快照，因此：
+
+- `SELECT * FROM fifo_q, nemo_t`、`JOIN`、CTE/子查询混用 → 报错；
+- `INSERT INTO nemo_t SELECT ... FROM fifo_q` 或反向 → 报错；
+- 显式 `BEGIN` 中读/写 FIFO → 报错（autocommit 单表读写可以）。
+
+这是语义约束，不是临时限制：FIFO 的队列位置与消费顺序无法与 NEMO 的 MVCC 快照对齐。
+
+## 离线 VACUUM（规划）
+
+FIFO 是当前碎片最少的引擎：
+
+- 只有“队尾追加 / 队头出队”，没有 UPDATE、没有随机写；
+- 行按 seq 顺序存；出队释放整行 chunk；B+ 树只在右端插入、左端删除；
+- 行本身仍至少占一个 1KB 页，小消息有页内尾部浪费；出队后页进空闲位图，新入队优先复用；
+- 队列长期净消费后，文件尾部会残留连续空闲页；反复入队/出队可能留下中间空洞。
+
+因此 FIFO 的 VACUUM 收益主要是“尾部空闲页截断 + 树重建”，不是像 JSON 那样大量搬运存活文档。
+约束：**只支持离线 VACUUM**，在线 SQL `VACUUM FIFO` 明确拒绝。
+
+建议实现（离线 `nss-nemo vacuum <db> --engine fifo`）：
+
+1. 独占锁打开库，确认 fifo.nm 存在；
+2. 创建 `fifo.nm.vacuum`（同页大小），按队列、按 seq 顺序重写所有存活行；
+3. 重建 B+ 树与 FSC1 目录，fsync；
+4. 关闭旧文件，`rename` 替换；重开引擎/重载目录；
+5. 失败时保留旧 fifo.nm，临时文件下次清理。
+
+是否需要先做基准（出队/入队 100 万次后的文件大小 vs 存活行大小）再决定是否实现，可按实际队列形态定。

@@ -245,7 +245,7 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 | `dump --ddl` | ✅ | `CREATE FIFO TABLE ...` |
 | `dump --data --table` | ✅ | 按 seq 输出 INSERT，可回灌 |
 | `archive` / `extract` | ✅ | 成员含 `fifo.nm`，格式 v4 |
-| `vacuum` | ⚠ | 暂不对 FIFO 做 Compact/截尾 |
+| `vacuum` | ⚠ | 仅离线规划中：`vacuum --engine fifo`；在线 SQL `VACUUM FIFO` 拒绝 |
 | 只读打开 | ✅ | `--readonly` 可浏览，POP/INSERT 被拒 |
 
 ## JSON 表（JSON 引擎）在 CLI 下的现状
