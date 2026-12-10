@@ -37,11 +37,22 @@ type logRow struct {
 	Vals      []Value
 }
 
+type logSegment struct {
+	StartIndex int
+	Count      int
+	MinSeq     int64
+	MaxSeq     int64
+	MinTS      int64
+	MaxTS      int64
+}
+
 type logTable struct {
-	Name    string
-	Columns []Column
-	Rows    []logRow
-	NextSeq uint64
+	Name        string
+	Columns     []Column
+	Rows        []logRow
+	NextSeq     uint64
+	SegmentRows int
+	Segments    []logSegment
 }
 
 type logEngine struct {
@@ -288,6 +299,7 @@ func encodeLogCreate(t *logTable) []byte {
 			w.u8(0)
 		}
 	}
+	w.u32(uint32(t.SegmentRows))
 	return w.b
 }
 
@@ -306,6 +318,9 @@ func decodeLogCreate(p []byte) (*logTable, error) {
 		}
 		c.Table = t.Name
 		t.Columns = append(t.Columns, c)
+	}
+	if seg := int(r.u32()); seg > 0 {
+		t.SegmentRows = seg
 	}
 	return t, r.err
 }
@@ -400,6 +415,7 @@ func (e *logEngine) applyFrameLocked(op uint8, p []byte) error {
 		if t := e.tables[name]; t != nil {
 			t.Rows = nil
 			t.NextSeq = 1
+			t.Segments = nil
 		}
 	case logOpDrop:
 		r := &logReader{b: p}
@@ -423,7 +439,7 @@ func (e *logEngine) appendFrameLocked(op uint8, payload []byte) error {
 	return e.file.Sync()
 }
 
-func (e *logEngine) CreateTable(name string, cols []Column) error {
+func (e *logEngine) CreateTable(name string, cols []Column, segmentRows int) error {
 	if name == "" || len(name) > logMaxName {
 		return fmt.Errorf("invalid LOG table name")
 	}
@@ -438,7 +454,10 @@ func (e *logEngine) CreateTable(name string, cols []Column) error {
 	if _, ok := e.tables[name]; ok {
 		return fmt.Errorf("LOG table %q already exists", name)
 	}
-	t := &logTable{Name: name, NextSeq: 1, Columns: append([]Column(nil), cols...)}
+	if segmentRows <= 0 {
+		segmentRows = 64 * 1024
+	}
+	t := &logTable{Name: name, NextSeq: 1, Columns: append([]Column(nil), cols...), SegmentRows: segmentRows}
 	for i := range t.Columns {
 		t.Columns[i].Table = name
 	}
@@ -470,9 +489,36 @@ func (e *logEngine) Append(name string, vals []Value) (int64, int64, error) {
 	if err := e.appendFrameLocked(logOpAppend, payload); err != nil {
 		return 0, 0, err
 	}
-	t.Rows = append(t.Rows, row)
-	t.NextSeq++
+	e.addRowLocked(t, row)
 	return row.Seq, row.Timestamp, nil
+}
+
+func (e *logEngine) addRowLocked(t *logTable, row logRow) {
+	t.Rows = append(t.Rows, row)
+	if uint64(row.Seq) >= t.NextSeq {
+		t.NextSeq = uint64(row.Seq) + 1
+	}
+	size := t.SegmentRows
+	if size <= 0 {
+		size = 64 * 1024
+	}
+	if len(t.Segments) == 0 || t.Segments[len(t.Segments)-1].Count >= size {
+		t.Segments = append(t.Segments, logSegment{StartIndex: len(t.Rows) - 1, MinSeq: row.Seq, MaxSeq: row.Seq, MinTS: row.Timestamp, MaxTS: row.Timestamp})
+	}
+	seg := &t.Segments[len(t.Segments)-1]
+	seg.Count++
+	if row.Seq < seg.MinSeq {
+		seg.MinSeq = row.Seq
+	}
+	if row.Seq > seg.MaxSeq {
+		seg.MaxSeq = row.Seq
+	}
+	if row.Timestamp < seg.MinTS {
+		seg.MinTS = row.Timestamp
+	}
+	if row.Timestamp > seg.MaxTS {
+		seg.MaxTS = row.Timestamp
+	}
 }
 
 func (e *logEngine) Truncate(name string) (int64, error) {
@@ -493,6 +539,7 @@ func (e *logEngine) Truncate(name string) (int64, error) {
 	}
 	t.Rows = nil
 	t.NextSeq = 1
+	t.Segments = nil
 	return n, nil
 }
 
@@ -563,4 +610,42 @@ func (e *logEngine) Close() error {
 		return err
 	}
 	return e.file.Close()
+}
+
+// Scan returns rows whose hidden timestamp is in [minTS, maxTS] (0 means
+// unbounded), skipping whole segments via min/max. limit <= 0 means no limit.
+func (e *logEngine) Scan(name string, minTS, maxTS int64, limit int) ([]logRow, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	t := e.tables[name]
+	if t == nil {
+		return nil, fmt.Errorf("LOG table %q does not exist", name)
+	}
+	var out []logRow
+	for _, seg := range t.Segments {
+		if minTS != 0 && seg.MaxTS < minTS {
+			continue
+		}
+		if maxTS != 0 && seg.MinTS > maxTS {
+			continue
+		}
+		end := seg.StartIndex + seg.Count
+		if end > len(t.Rows) {
+			end = len(t.Rows)
+		}
+		for i := seg.StartIndex; i < end; i++ {
+			r := t.Rows[i]
+			if minTS != 0 && r.Timestamp < minTS {
+				continue
+			}
+			if maxTS != 0 && r.Timestamp > maxTS {
+				continue
+			}
+			out = append(out, logRow{Seq: r.Seq, Timestamp: r.Timestamp, Vals: append([]Value(nil), r.Vals...)})
+			if limit > 0 && len(out) >= limit {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
 }

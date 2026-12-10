@@ -107,3 +107,41 @@ func TestLogPersistsAndPagination(t *testing.T) {
 		t.Fatalf("persist count = %+v (err %v)", rs.Rows, err)
 	}
 }
+
+func TestLogSegmentsAndPrunedScan(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE seg (id BIGINT) SEGMENT 2", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO seg (id) VALUES (?)", []any{int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng, err := db.LogEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, ok := eng.Rows("seg")
+	if !ok || len(rows) != 10 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	tbl := eng.tables["seg"]
+	if len(tbl.Segments) != 5 || tbl.Segments[0].Count != 2 || tbl.Segments[4].StartIndex != 8 {
+		t.Fatalf("segments = %+v", tbl.Segments)
+	}
+	got, err := eng.Scan("seg", rows[6].Timestamp, rows[7].Timestamp, 0)
+	if err != nil || len(got) != 2 || got[0].Seq != rows[6].Seq {
+		t.Fatalf("scan = %+v (err %v)", got, err)
+	}
+	got, _ = eng.Scan("seg", rows[6].Timestamp, 0, 1)
+	if len(got) != 1 || got[0].Seq != rows[6].Seq {
+		t.Fatalf("scan limit = %+v", got)
+	}
+}

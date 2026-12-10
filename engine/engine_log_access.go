@@ -48,9 +48,10 @@ func (d *DB) logEngineIfExists() *logEngine {
 
 // LogTableInfo is the management view of one LOG table.
 type LogTableInfo struct {
-	Name    string
-	Columns []Column
-	Rows    int
+	Name     string
+	Columns  []Column
+	Rows     int
+	Segments int
 }
 
 func (d *DB) LogTables() ([]LogTableInfo, error) {
@@ -68,7 +69,7 @@ func (d *DB) LogTables() ([]LogTableInfo, error) {
 	out := make([]LogTableInfo, 0, len(names))
 	for _, name := range names {
 		t := eng.tables[name]
-		out = append(out, LogTableInfo{Name: name, Columns: append([]Column(nil), t.Columns...), Rows: len(t.Rows)})
+		out = append(out, LogTableInfo{Name: name, Columns: append([]Column(nil), t.Columns...), Rows: len(t.Rows), Segments: len(t.Segments)})
 	}
 	return out, nil
 }

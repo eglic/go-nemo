@@ -63,7 +63,7 @@ func (d *DB) createLogTableSQL(s *xddl) (Result, error) {
 		}
 		cols = append(cols, c)
 	}
-	if err := eng.CreateTable(s.Name, cols); err != nil {
+	if err := eng.CreateTable(s.Name, cols, s.LogSegment); err != nil {
 		if s.IfNotExists && strings.Contains(err.Error(), "already exists") {
 			return Result{}, nil
 		}
