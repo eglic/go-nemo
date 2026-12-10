@@ -2,6 +2,7 @@
 <div class="nav-inner">
 <a href="{{.Prefix}}/" class="nav-link{{if eq .Active "home"}} is-active{{end}}"{{if eq .Active "home"}} aria-current="page"{{end}}><i class="fa-solid fa-house" aria-hidden="true"></i><span>首页</span></a>
 <a href="{{.Prefix}}/query" class="nav-link{{if eq .Active "query"}} is-active{{end}}"{{if eq .Active "query"}} aria-current="page"{{end}}><i class="fa-solid fa-terminal" aria-hidden="true"></i><span>查询</span></a>
+<a href="{{.Prefix}}/spaces" class="nav-link{{if eq .Active "spaces"}} is-active{{end}}"{{if eq .Active "spaces"}} aria-current="page"{{end}}><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>空间</span></a>
 <a href="{{.Prefix}}/events" class="nav-link{{if eq .Active "events"}} is-active{{end}}"{{if eq .Active "events"}} aria-current="page"{{end}}><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><span>日志</span></a>
 <a href="{{.Prefix}}/folder" class="nav-link{{if eq .Active "folder"}} is-active{{end}}"{{if eq .Active "folder"}} aria-current="page"{{end}}><i class="fa-solid fa-folder-tree" aria-hidden="true"></i><span>文件</span></a>
 <a href="{{.Prefix}}/help" class="nav-link{{if eq .Active "help"}} is-active{{end}}"{{if eq .Active "help"}} aria-current="page"{{end}}><i class="fa-solid fa-circle-question" aria-hidden="true"></i><span>帮助</span></a>

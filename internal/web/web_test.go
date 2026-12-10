@@ -42,12 +42,20 @@ func TestPagesAndAPIQuery(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
 	h := srv.routes()
-	for _, path := range []string{"/", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal", "/help"} {
+	for _, path := range []string{"/", "/spaces", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal", "/help"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	sreq := httptest.NewRequest(http.MethodGet, "/spaces", nil)
+	srec := httptest.NewRecorder()
+	h.ServeHTTP(srec, sreq)
+	for _, want := range []string{"空间", "nemo", "main.nm", "log"} {
+		if !strings.Contains(srec.Body.String(), want) {
+			t.Fatalf("spaces page missing %q", want)
 		}
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT * FROM t ORDER BY id","schema":"main"}`))
@@ -220,8 +228,9 @@ func TestJSONCollectionPages(t *testing.T) {
 	}
 	h := srv.routes()
 
+	req := httptest.NewRequest(http.MethodGet, "/db/main", nil)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("schema page = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -242,7 +251,7 @@ func TestJSONCollectionPages(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT id, $ FROM c ORDER BY id","schema":"main"}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT id, $ FROM c ORDER BY id","schema":"main"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -290,8 +299,9 @@ func TestJSONReadOnlyWeb(t *testing.T) {
 	}
 	h := srv.routes()
 
+	req := httptest.NewRequest(http.MethodGet, "/db/main", nil)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "c") {
 		t.Fatalf("readonly schema page = %d", rec.Code)
 	}
@@ -301,7 +311,7 @@ func TestJSONReadOnlyWeb(t *testing.T) {
 		t.Fatalf("readonly table page = %d", rec.Code)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT id FROM c","schema":"main"}`))
+	req = httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT id FROM c","schema":"main"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

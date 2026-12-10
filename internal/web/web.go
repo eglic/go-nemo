@@ -106,6 +106,18 @@ type pageData struct {
 	Functions                              []string
 	KVKeys                                 int
 	KVBytes                                int64
+	Spaces                                 []spaceView
+}
+
+type spaceView struct {
+	Engine   string
+	Name     string
+	File     string
+	PageSize int
+	State    string
+	Schemas  []string
+	Tables   int
+	External bool
 }
 
 func New(cfg Config) (*Server, error) {
@@ -166,6 +178,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/events", s.handleEvents)
 	mux.HandleFunc("/folder", s.handleFolder)
 	mux.HandleFunc("/help", s.handleHelp)
+	mux.HandleFunc("/spaces", s.handleSpaces)
 	mux.HandleFunc("/db/", s.handleDB)
 	mux.HandleFunc("/api/query", s.handleAPIQuery)
 	mux.HandleFunc("/api/history/pin", s.handleHistoryPin)
@@ -287,6 +300,35 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	data.TableCount = tableCount
 	data.Globals = s.cfg.DB.SystemVariables()
 	s.render(w, r, "index", data)
+}
+
+func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
+	spaces := s.cfg.DB.MasterSpaces()
+	schemas := s.cfg.DB.MasterSchemas()
+	tables := s.cfg.DB.MasterTables()
+	external := s.cfg.DB.ExternalSpaces()
+	data := s.pageData("空间", "spaces")
+	data.Spaces = make([]spaceView, 0, len(spaces)+len(external))
+	for _, sp := range spaces {
+		v := spaceView{Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, State: sp.State}
+		for _, sc := range schemas {
+			if sc.Defaults[sp.Engine] == sp.Name {
+				v.Schemas = append(v.Schemas, sc.Name)
+			}
+		}
+		for _, t := range tables {
+			if t.Engine == sp.Engine && t.Space == sp.Name {
+				v.Tables++
+			}
+		}
+		data.Spaces = append(data.Spaces, v)
+	}
+	// External SQLite spaces are transient; they are listed after the registry.
+	for _, sp := range external {
+		v := spaceView{Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, State: sp.State, Schemas: []string{sp.Name}, External: true}
+		data.Spaces = append(data.Spaces, v)
+	}
+	s.render(w, r, "spaces", data)
 }
 
 func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
@@ -714,7 +756,7 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, code int, m
 }
 
 func loadTemplates(webFS fs.FS) (*template.Template, error) {
-	files := []string{"head.html", "foot.html", "menu.html", "error.html", "index.html", "schema.html", "table.html", "query.html", "events.html", "folder.html", "help.html"}
+	files := []string{"head.html", "foot.html", "menu.html", "error.html", "index.html", "schema.html", "table.html", "query.html", "events.html", "folder.html", "help.html", "spaces.html"}
 	t, err := template.New("").ParseFS(webFS, files...)
 	if err != nil {
 		return nil, fmt.Errorf("load templates: %w", err)

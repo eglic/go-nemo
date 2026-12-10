@@ -85,3 +85,8 @@ Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `h
 
 Web 对 JSON 集合的浏览能力已补齐：模式/表页、路径索引、pretty 折叠、只读模式。
 剩余主要是 CSV 回灌与超大集合的分页体验。
+
+## 空间页
+
+`/spaces` 展示 master 注册的 tablespace、关联 schema、表数、页大小、文件与状态；
+外部 SQLite 挂载以 `external/readonly` 行追加显示。
