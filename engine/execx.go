@@ -138,6 +138,8 @@ func (d *DB) execX(ctx context.Context, st xstmt, args []any, tx *Tx) (Result, e
 		return d.ddlX(s, args)
 	case *xspace:
 		return d.spaceX(s)
+	case *xrotate:
+		return d.rotateX(s)
 	case *xfifo:
 		if tx != nil && !tx.implicit {
 			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")

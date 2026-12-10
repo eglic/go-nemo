@@ -28,7 +28,7 @@ func (d *DB) logTableForRead(name string) (*logEngine, *logTable, bool) {
 }
 
 func (d *DB) logVirtualTable(eng *logEngine, name string, cols []Column) (*Table, error) {
-	rows, ok := eng.Rows(name)
+	rows, ok := eng.ChainRows(name)
 	if !ok {
 		return nil, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", name)
 	}
@@ -98,7 +98,7 @@ func (d *DB) truncateLogTableSQL(s *xddl) (Result, error) {
 	if eng == nil {
 		return Result{}, wrapError(ErrorNotFound, ErrNotFound, "LOG table %q does not exist", s.Name)
 	}
-	n, err := eng.Truncate(s.Name)
+	n, err := eng.TruncateChain(s.Name)
 	if err != nil {
 		return Result{}, err
 	}

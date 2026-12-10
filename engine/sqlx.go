@@ -249,6 +249,7 @@ func (*xdelete) xstmtNode()  {}
 func (*xddl) xstmtNode()     {}
 func (*xcontrol) xstmtNode() {}
 func (*xspace) xstmtNode()   {}
+func (*xrotate) xstmtNode()  {}
 func (*xexplain) xstmtNode() {}
 func (*xshow) xstmtNode()    {}
 func (*xfifo) xstmtNode()    {}
@@ -263,6 +264,13 @@ type xspace struct {
 	Name   string
 	Page   int
 	As     string
+}
+
+type xrotate struct {
+	Name   string
+	Before string
+	Engine string
+	Space  string
 }
 
 type xshow struct{ Kind, Schema, Name string }
@@ -425,6 +433,40 @@ func (p *xparser) parseDropSpace(engine string) (xstmt, bool, error) {
 		return nil, true, err
 	}
 	return &xspace{Kind: "DROP", Engine: engine, Name: strings.ToLower(name)}, true, nil
+}
+
+func (p *xparser) parseRotate() (xstmt, error) {
+	p.acceptKw("LOG")
+	if err := p.expectKw("TABLE"); err != nil {
+		return nil, err
+	}
+	name, err := p.qualifiedTableName()
+	if err != nil {
+		return nil, err
+	}
+	if !p.acceptKw("BEFORE") {
+		return nil, fmt.Errorf("ROTATE LOG TABLE expects BEFORE 'YYYY-MM-DD'")
+	}
+	t := p.next()
+	if t.kind != tokString {
+		return nil, fmt.Errorf("BEFORE expects a date string")
+	}
+	s := &xrotate{Name: strings.ToLower(name), Before: t.text}
+	if p.acceptKw("IN") {
+		s.Engine = "log"
+		if p.anyKw("NEMO", "JSON", "FIFO", "LOG") {
+			s.Engine = strings.ToLower(p.next().text)
+		}
+		if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
+			return nil, fmt.Errorf("ROTATE expects SPACE after IN")
+		}
+		sp, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		s.Space = strings.ToLower(sp)
+	}
+	return s, nil
 }
 
 func (p *xparser) parseFormat() (xstmt, error) {
@@ -744,6 +786,8 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		st, err = p.parseAlter()
 	case p.acceptKw("FORMAT"):
 		st, err = p.parseFormat()
+	case p.acceptKw("ROTATE"):
+		st, err = p.parseRotate()
 	case p.anyKw("BEGIN", "START"):
 		st = &xcontrol{Kind: "BEGIN"}
 	case p.acceptKw("COMMIT"):

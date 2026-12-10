@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLogEngineSQL(t *testing.T) {
@@ -143,5 +144,53 @@ func TestLogSegmentsAndPrunedScan(t *testing.T) {
 	got, _ = eng.Scan("seg", rows[6].Timestamp, 0, 1)
 	if len(got) != 1 || got[0].Seq != rows[6].Seq {
 		t.Fatalf("scan limit = %+v", got)
+	}
+}
+
+func TestLogRotateAndChain(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE audit (id BIGINT, level VARCHAR(8))", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO audit (id,level) VALUES (?,?)", []any{int64(i), "info"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+	if _, err := db.Exec(ctx, "ROTATE LOG TABLE audit BEFORE '"+tomorrow+"'", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT count(*) FROM audit", nil)
+	if err != nil || rs.Rows[0][0].I != 3 {
+		t.Fatalf("chain count = %+v (err %v)", rs.Rows, err)
+	}
+	archive := "audit_" + time.Now().AddDate(0, 0, 1).Format("20060102")
+	rs, err = db.Query(ctx, "SELECT count(*) FROM "+archive, nil)
+	if err != nil || rs.Rows[0][0].I != 3 {
+		t.Fatalf("archive count = %+v (err %v)", rs.Rows, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(ctx, "TRUNCATE LOG TABLE audit", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, _ = db.Query(ctx, "SELECT count(*) FROM audit", nil)
+	if rs.Rows[0][0].I != 0 {
+		t.Fatalf("truncate chain = %+v", rs.Rows)
+	}
+	if _, err := db.Query(ctx, "SELECT * FROM "+archive, nil); err == nil {
+		t.Fatal("archive survived truncate")
 	}
 }

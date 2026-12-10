@@ -29,6 +29,7 @@ const (
 	logOpAppend   = uint8(2)
 	logOpTruncate = uint8(3)
 	logOpDrop     = uint8(4)
+	logOpRotate   = uint8(5)
 )
 
 type logRow struct {
@@ -48,6 +49,7 @@ type logSegment struct {
 
 type logTable struct {
 	Name        string
+	Parent      string
 	Columns     []Column
 	Rows        []logRow
 	NextSeq     uint64
@@ -299,6 +301,7 @@ func encodeLogCreate(t *logTable) []byte {
 			w.u8(0)
 		}
 	}
+	w.str(t.Parent)
 	w.u32(uint32(t.SegmentRows))
 	return w.b
 }
@@ -319,6 +322,7 @@ func decodeLogCreate(p []byte) (*logTable, error) {
 		c.Table = t.Name
 		t.Columns = append(t.Columns, c)
 	}
+	t.Parent = r.str()
 	if seg := int(r.u32()); seg > 0 {
 		t.SegmentRows = seg
 	}
@@ -424,6 +428,28 @@ func (e *logEngine) applyFrameLocked(op uint8, p []byte) error {
 			return r.err
 		}
 		delete(e.tables, name)
+	case logOpRotate:
+		_, archive, cutoff, rows, err := decodeLogRotate(p, e.tables)
+		if err != nil {
+			return err
+		}
+		src := e.tables[archive.Parent]
+		if src == nil {
+			return fmt.Errorf("LOG rotate source %q missing", archive.Parent)
+		}
+		var kept []logRow
+		for _, r := range src.Rows {
+			if r.Timestamp < cutoff {
+				continue
+			}
+			kept = append(kept, r)
+		}
+		src.Rows = kept
+		e.rebuildSegments(src)
+		for _, r := range rows {
+			e.addRowLocked(archive, r)
+		}
+		e.tables[archive.Name] = archive
 	}
 	return nil
 }
@@ -648,4 +674,205 @@ func (e *logEngine) Scan(name string, minTS, maxTS int64, limit int) ([]logRow, 
 		}
 	}
 	return out, nil
+}
+
+func encodeLogRotate(src *logTable, archive string, cutoff int64, rows []logRow) ([]byte, error) {
+	w := &logWriter{}
+	w.str(src.Name)
+	w.str(archive)
+	w.i64(cutoff)
+	w.u32(uint32(src.SegmentRows))
+	w.u32(uint32(len(rows)))
+	for _, row := range rows {
+		w.i64(row.Timestamp)
+		w.i64(row.Seq)
+		w.u32(uint32(len(row.Vals)))
+		for _, v := range row.Vals {
+			if v.IsNull() {
+				w.u8(0)
+				continue
+			}
+			w.u8(1)
+			p, err := serializeValue(v)
+			if err != nil {
+				return nil, err
+			}
+			w.bytes(p)
+		}
+	}
+	return w.b, nil
+}
+
+func decodeLogRotate(p []byte, tables map[string]*logTable) (string, *logTable, int64, []logRow, error) {
+	r := &logReader{b: p}
+	source := r.str()
+	archiveName := r.str()
+	cutoff := r.i64()
+	segRows := int(r.u32())
+	src := tables[source]
+	if r.err != nil || src == nil || archiveName == "" {
+		return "", nil, 0, nil, fmt.Errorf("invalid LOG rotate frame")
+	}
+	n := int(r.u32())
+	rows := make([]logRow, 0, n)
+	for i := 0; i < n; i++ {
+		row := logRow{Timestamp: r.i64(), Seq: r.i64()}
+		cols := int(r.u32())
+		if r.err != nil || cols != len(src.Columns) {
+			return "", nil, 0, nil, fmt.Errorf("LOG rotate column mismatch")
+		}
+		row.Vals = make([]Value, 0, cols)
+		for j := 0; j < cols; j++ {
+			if r.u8() == 0 {
+				row.Vals = append(row.Vals, NullValue())
+				continue
+			}
+			b := r.bytes()
+			if r.err != nil {
+				return "", nil, 0, nil, r.err
+			}
+			v, err := deserializeValue(b, src.Columns[j].Type)
+			if err != nil {
+				return "", nil, 0, nil, err
+			}
+			row.Vals = append(row.Vals, v)
+		}
+		rows = append(rows, row)
+	}
+	arch := &logTable{Name: archiveName, Parent: source, Columns: append([]Column(nil), src.Columns...), NextSeq: 1, SegmentRows: segRows}
+	return source, arch, cutoff, rows, r.err
+}
+
+func (e *logEngine) rebuildSegments(t *logTable) {
+	rows := t.Rows
+	t.Rows = nil
+	t.Segments = nil
+	t.NextSeq = 1
+	for _, r := range rows {
+		e.addRowLocked(t, r)
+	}
+}
+
+// Archives returns archive tables for a source, ordered by name (date suffix).
+func (e *logEngine) Archives(source string) []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var out []string
+	for name, t := range e.tables {
+		if t.Parent == source {
+			out = append(out, name)
+		}
+	}
+	sortStrings(out)
+	return out
+}
+
+// Rotate moves rows older than cutoff into a new archive table.
+func (e *logEngine) Rotate(name string, cutoff int64) (string, int64, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return "", 0, fmt.Errorf("LOG engine is closed")
+	}
+	src := e.tables[name]
+	if src == nil {
+		return "", 0, fmt.Errorf("LOG table %q does not exist", name)
+	}
+	suffix := time.Unix(0, cutoff).In(time.Local).Format("20060102")
+	archive := name + "_" + suffix
+	if _, ok := e.tables[archive]; ok {
+		return "", 0, fmt.Errorf("LOG archive %q already exists", archive)
+	}
+	var moved []logRow
+	for _, r := range src.Rows {
+		if r.Timestamp < cutoff {
+			moved = append(moved, r)
+		}
+	}
+	if len(moved) == 0 {
+		return "", 0, fmt.Errorf("nothing to rotate before cutoff")
+	}
+	payload, err := encodeLogRotate(src, archive, cutoff, moved)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := e.appendFrameLocked(logOpRotate, payload); err != nil {
+		return "", 0, err
+	}
+	var kept []logRow
+	for _, r := range src.Rows {
+		if r.Timestamp >= cutoff {
+			kept = append(kept, r)
+		}
+	}
+	src.Rows = kept
+	e.rebuildSegments(src)
+	arch := &logTable{Name: archive, Parent: name, Columns: append([]Column(nil), src.Columns...), NextSeq: 1, SegmentRows: src.SegmentRows}
+	for _, r := range moved {
+		e.addRowLocked(arch, r)
+	}
+	e.tables[archive] = arch
+	return archive, int64(len(moved)), nil
+}
+
+// TruncateChain removes a source table and its archives, then recreates the
+// source as an empty table with the same schema.
+func (e *logEngine) TruncateChain(name string) (int64, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	src := e.tables[name]
+	if src == nil {
+		return 0, fmt.Errorf("LOG table %q does not exist", name)
+	}
+	var archives []string
+	for n, t := range e.tables {
+		if t.Parent == name {
+			archives = append(archives, n)
+		}
+	}
+	for _, n := range archives {
+		w := &logWriter{}
+		w.str(n)
+		if err := e.appendFrameLocked(logOpDrop, w.b); err != nil {
+			return 0, err
+		}
+		delete(e.tables, n)
+	}
+	n := int64(len(src.Rows))
+	w := &logWriter{}
+	w.str(name)
+	if err := e.appendFrameLocked(logOpTruncate, w.b); err != nil {
+		return 0, err
+	}
+	src.Rows = nil
+	src.Segments = nil
+	src.NextSeq = 1
+	return n, nil
+}
+
+// ChainRows returns archive rows (oldest first) followed by the active table.
+func (e *logEngine) ChainRows(name string) ([]logRow, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	src := e.tables[name]
+	if src == nil {
+		return nil, false
+	}
+	var archives []string
+	for n, t := range e.tables {
+		if t.Parent == name {
+			archives = append(archives, n)
+		}
+	}
+	sortStrings(archives)
+	var out []logRow
+	for _, n := range archives {
+		for _, r := range e.tables[n].Rows {
+			out = append(out, logRow{Seq: r.Seq, Timestamp: r.Timestamp, Vals: append([]Value(nil), r.Vals...)})
+		}
+	}
+	for _, r := range src.Rows {
+		out = append(out, logRow{Seq: r.Seq, Timestamp: r.Timestamp, Vals: append([]Value(nil), r.Vals...)})
+	}
+	return out, true
 }
