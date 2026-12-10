@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 const masterFormatVersion = 1
@@ -314,5 +315,140 @@ func (d *DB) FormatSpace(engine, name, as string, page int) error {
 	if oldFile != "" && oldFile != sp.File {
 		_ = os.Remove(filepath.Join(d.dir, oldFile))
 	}
+	return d.masterSaveLocked()
+}
+
+func (d *DB) findSchemaLocked(name string) int {
+	for i, s := range d.master.Schemas {
+		if s.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// HasSchema reports whether the logical schema exists.
+func (d *DB) HasSchema(name string) bool {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	return d.master != nil && d.findSchemaLocked(name) >= 0
+}
+
+// SchemaDefaultSpace returns the default space for one engine in the schema.
+func (d *DB) SchemaDefaultSpace(schema, engine string) (string, bool) {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return "", false
+	}
+	i := d.findSchemaLocked(schema)
+	if i < 0 {
+		return "", false
+	}
+	name, ok := d.master.Schemas[i].Defaults[engine]
+	return name, ok
+}
+
+func (d *DB) CreateSchema(name, spaceEngine, spaceName string) error {
+	if name == "" {
+		return fmt.Errorf("schema name is empty")
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	if d.findSchemaLocked(name) >= 0 {
+		return wrapError(ErrorAlreadyExists, ErrAlreadyExists, "schema %q already exists", name)
+	}
+	s := MasterSchema{Name: name, Defaults: map[string]string{}}
+	if spaceName != "" {
+		if spaceEngine == "" {
+			spaceEngine = "nemo"
+		}
+		i := d.findSpaceLocked(spaceEngine, spaceName)
+		if i < 0 {
+			return wrapError(ErrorNotFound, ErrNotFound, "space %s.%s does not exist", spaceEngine, spaceName)
+		}
+		s.Defaults[spaceEngine] = spaceName
+	}
+	d.master.Schemas = append(d.master.Schemas, s)
+	return d.masterSaveLocked()
+}
+
+func (d *DB) AttachSchemaSpace(schema, spaceEngine, spaceName string) error {
+	if spaceEngine == "" {
+		spaceEngine = "nemo"
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	i := d.findSchemaLocked(schema)
+	if i < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "schema %q does not exist", schema)
+	}
+	if d.findSpaceLocked(spaceEngine, spaceName) < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "space %s.%s does not exist", spaceEngine, spaceName)
+	}
+	if d.master.Schemas[i].Defaults == nil {
+		d.master.Schemas[i].Defaults = map[string]string{}
+	}
+	d.master.Schemas[i].Defaults[spaceEngine] = spaceName
+	return d.masterSaveLocked()
+}
+
+func (d *DB) DetachSchemaSpace(schema, spaceEngine string) error {
+	if spaceEngine == "" {
+		spaceEngine = "nemo"
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	i := d.findSchemaLocked(schema)
+	if i < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "schema %q does not exist", schema)
+	}
+	if _, ok := d.master.Schemas[i].Defaults[spaceEngine]; !ok {
+		return wrapError(ErrorNotFound, ErrNotFound, "schema %q has no %s default space", schema, spaceEngine)
+	}
+	delete(d.master.Schemas[i].Defaults, spaceEngine)
+	return d.masterSaveLocked()
+}
+
+// requireSchemaDefault validates that a table's schema has a default space for
+// the engine. Bare names use the main schema.
+func (d *DB) requireSchemaDefault(table, engine string) (string, error) {
+	schema := "main"
+	if i := strings.IndexByte(table, '.'); i > 0 {
+		schema = table[:i]
+	}
+	if !d.HasSchema(schema) {
+		return "", wrapError(ErrorNotFound, ErrNotFound, "schema %q does not exist", schema)
+	}
+	if space, ok := d.SchemaDefaultSpace(schema, engine); ok {
+		return space, nil
+	}
+	upper := strings.ToUpper(engine)
+	return "", fmt.Errorf("schema %s has no %s space; run CREATE %s SPACE %s; ALTER SCHEMA %s ATTACH %s SPACE %s", schema, upper, upper, schema, schema, upper, schema)
+}
+
+func (d *DB) DropSchema(name string) error {
+	if name == "main" {
+		return fmt.Errorf("cannot drop schema %q", name)
+	}
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return fmt.Errorf("master catalog is not loaded")
+	}
+	i := d.findSchemaLocked(name)
+	if i < 0 {
+		return wrapError(ErrorNotFound, ErrNotFound, "schema %q does not exist", name)
+	}
+	d.master.Schemas = append(d.master.Schemas[:i], d.master.Schemas[i+1:]...)
 	return d.masterSaveLocked()
 }

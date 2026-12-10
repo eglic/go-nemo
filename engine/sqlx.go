@@ -227,6 +227,9 @@ type xddl struct {
 	Log             bool
 	LogSegment      int
 	LogIndexes      [][]string
+	SchemaSpace     string
+	SchemaEngine    string
+	SchemaAttach    bool
 }
 
 type xalterAction struct {
@@ -1592,6 +1595,20 @@ func (p *xparser) parseCreate() (xstmt, error) {
 			return nil, err
 		}
 		s.Name = strings.ToLower(name)
+		if p.acceptKw("INTO") || p.acceptKw("IN") {
+			s.SchemaEngine = "nemo"
+			if p.anyKw("NEMO", "JSON", "FIFO", "LOG") {
+				s.SchemaEngine = strings.ToLower(p.next().text)
+			}
+			if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
+				return nil, fmt.Errorf("CREATE SCHEMA expects SPACE")
+			}
+			sp, err := p.ident()
+			if err != nil {
+				return nil, err
+			}
+			s.SchemaSpace = strings.ToLower(sp)
+		}
 		return s, nil
 	}
 	createTable := false
@@ -2322,6 +2339,32 @@ func (p *xparser) parseDropTail(kind string) (xstmt, error) {
 }
 
 func (p *xparser) parseAlter() (xstmt, error) {
+	if p.acceptKw("SCHEMA") {
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		s := &xddl{Name: strings.ToLower(name), SchemaEngine: "nemo"}
+		if p.acceptKw("ATTACH") {
+			s.Kind = "ALTER_SCHEMA_ATTACH"
+		} else if p.acceptKw("DETACH") {
+			s.Kind = "ALTER_SCHEMA_DETACH"
+		} else {
+			return nil, fmt.Errorf("ALTER SCHEMA expects ATTACH or DETACH")
+		}
+		if p.anyKw("NEMO", "JSON", "FIFO", "LOG") {
+			s.SchemaEngine = strings.ToLower(p.next().text)
+		}
+		if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
+			return nil, fmt.Errorf("ALTER SCHEMA expects SPACE")
+		}
+		sp, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		s.SchemaSpace = strings.ToLower(sp)
+		return s, nil
+	}
 	if st, ok, err := p.parseAlterSpace("nemo"); ok {
 		return st, err
 	}

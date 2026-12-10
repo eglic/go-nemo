@@ -86,3 +86,39 @@ func TestSpaceDDL(t *testing.T) {
 		t.Fatal("invalid page accepted")
 	}
 }
+
+func TestSchemaEngineDefault(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE SCHEMA test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE JSON TABLE test.x PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY }", nil); err == nil {
+		t.Fatal("JSON table without space accepted")
+	}
+	if _, err := db.Exec(ctx, "CREATE JSON SPACE test PAGE 1536", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "ALTER SCHEMA test ATTACH JSON SPACE test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE JSON TABLE test.x PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY }", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE test.log (id BIGINT)", nil); err == nil {
+		t.Fatal("LOG table without space accepted")
+	}
+	if _, err := db.Exec(ctx, "CREATE LOG SPACE test PAGE 8192", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "ALTER SCHEMA test ATTACH LOG SPACE test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE test.log (id BIGINT)", nil); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -51,6 +51,9 @@ func (d *DB) logVirtualTable(eng *logEngine, name string, cols []Column) (*Table
 }
 
 func (d *DB) createLogTableSQL(s *xddl) (Result, error) {
+	if _, err := d.requireSchemaDefault(s.Name, "log"); err != nil {
+		return Result{}, err
+	}
 	eng, err := d.LogEngine()
 	if err != nil {
 		return Result{}, err

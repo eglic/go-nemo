@@ -253,9 +253,16 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 		return nil
 	case ".spaces":
 		spaces := s.db.MasterSpaces()
-		fmt.Fprintln(stdout, "engine\tname\tpage\tfile\tstate")
+		schemas := s.db.MasterSchemas()
+		fmt.Fprintln(stdout, "engine\tname\tpage\tfile\tschemas\tstate")
 		for _, sp := range spaces {
-			fmt.Fprintf(stdout, "%s\t%s\t%d\t%s\t%s\n", sp.Engine, sp.Name, sp.PageSize, sp.File, sp.State)
+			var names []string
+			for _, sc := range schemas {
+				if sc.Defaults[sp.Engine] == sp.Name {
+					names = append(names, sc.Name)
+				}
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%d\t%s\t%s\t%s\n", sp.Engine, sp.Name, sp.PageSize, sp.File, strings.Join(names, ","), sp.State)
 		}
 		return nil
 	case ".enums":

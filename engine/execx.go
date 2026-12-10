@@ -673,6 +673,9 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		return Result{}, eng.AlterPrototype(c.Name, string(data), dropField)
 	case "CREATE_JSON_TABLE":
+		if _, err := d.requireSchemaDefault(s.Name, "json"); err != nil {
+			return Result{}, err
+		}
 		d.mu.RLock()
 		_, nemoExists := d.tables[s.Name]
 		d.mu.RUnlock()
@@ -714,13 +717,17 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 	case "CREATE_SCHEMA":
 		d.mu.Lock()
 		_, exists := d.schemas[s.Name]
+		d.mu.Unlock()
 		if exists {
-			d.mu.Unlock()
 			if s.IfNotExists {
 				return Result{}, nil
 			}
 			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "schema %q already exists", s.Name)
 		}
+		if err := d.CreateSchema(s.Name, s.SchemaEngine, s.SchemaSpace); err != nil {
+			return Result{}, err
+		}
+		d.mu.Lock()
 		next := uint32(1)
 		for _, id := range d.schemas {
 			if id >= next {
@@ -730,6 +737,13 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		d.schemas[s.Name] = next
 		d.mu.Unlock()
 		return Result{}, nil
+	case "ALTER_SCHEMA_ATTACH":
+		if s.SchemaSpace == "" {
+			return Result{}, fmt.Errorf("ALTER SCHEMA ATTACH requires a space")
+		}
+		return Result{}, d.AttachSchemaSpace(s.Name, s.SchemaEngine, s.SchemaSpace)
+	case "ALTER_SCHEMA_DETACH":
+		return Result{}, d.DetachSchemaSpace(s.Name, s.SchemaEngine)
 	case "DROP_SCHEMA":
 		d.mu.Lock()
 		if _, exists := d.schemas[s.Name]; !exists {
@@ -752,7 +766,7 @@ func (d *DB) ddlX(s *xddl, args []any) (Result, error) {
 		}
 		delete(d.schemas, s.Name)
 		d.mu.Unlock()
-		return Result{}, nil
+		return Result{}, d.DropSchema(s.Name)
 	case "CREATE_TABLE":
 		d.mu.Lock()
 		if _, ok := d.tables[s.Name]; ok {
