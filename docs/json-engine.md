@@ -330,7 +330,7 @@ API 下用独立基准跑，而不是放进 CI。
 | 层 | 内容 |
 | :-- | :-- |
 | 编解码 | v2 二进制（32B 标量槽、字符串余量）、v1 只读兼容、重复键拒绝、深度 64、字段 65535、单文档 16MB |
-| 存储 | chunk 页（PageType=7 原始 / 8 flate 压缩流）、DocRef（chunkRoot/version/len/crc）、链校验、跨块回退、空闲页 bitmap 持久化 |
+| 存储 | chunk 页（PageType=7 原始 / 8 flate 压缩流）、按文件页大小（json.nm 默认 2KB）、DocRef（chunkRoot/version/len/crc）、链校验、跨块回退、空闲页 bitmap 持久化 |
 | 目录 | JSC1 v2（集合/原型/NextDocID/DocRoot/索引），兼容 v1 |
 | WAL/恢复 | `J*.wal`、组提交（每提交一次 fsync）、只重放已提交组、页 LSN 幂等、打开/关闭清段 |
 | CRUD | 插入/覆盖/删除、批量 API、版本 CAS（`__version`）、原地补丁与回退；补丁会同步维护索引 |
@@ -362,28 +362,42 @@ API 下用独立基准跑，而不是放进 CI。
 
 ### 10 万文档规模验证（2026-12-10）
 
-命令（会写约 800MB，默认跳过）：
+命令（会写约 150MB，默认跳过）：
 
 ```bash
 NEMO_JSON_SCALE=1 NEMO_JSON_SCALE_DIR=D:/Temp/nemo-scale \
   go test ./engine -run TestJSONScale100k -v -timeout 30m
 ```
 
-本机结果（Intel Ultra 5 125H / Windows，批量 2000 文档/提交）：
+本机结果（Intel Ultra 5 125H / Windows，json.nm 默认 1536B 页，批量 2000 文档/提交）：
 
 | 指标 | 结果 |
 | :-- | :-- |
-| 写入 100,000 文档 | **52.8 s**（~0.53 ms/doc），`json.nm` 788 MiB |
-| 路径索引回填（`$.n`） | 28.7 s |
-| 随机读 1000 次 | 126 µs/次 |
-| 全量扫描 100,000 文档并解码 | 3.62 s（~36.2 µs/doc） |
+| 写入 100,000 文档 | **14.8 s**（~0.15 ms/doc），`json.nm` 154 MiB |
+| 路径索引回填（`$.n`） | 8.5 s |
+| 随机读 1000 次 | 29 µs/次 |
+| 全量扫描 100,000 文档并解码 | 0.81 s（~8.1 µs/doc） |
 | 索引等值查询（命中 100 个 docID） | < 1 ms |
-| Web 表页（offset 50,000，100 行） | **48.6 ms**（`JSONTablePage`，只读页内文档） |
+| Web 表页（offset 50,000，100 行） | 50 ms（`JSONTablePage`） |
 
-注意：SQL `SELECT ... LIMIT 100 OFFSET 50000` 仍会先把虚拟表物化（实测 ~6.6 s），
-所以 Web 表页改走 `DB.JSONTablePage`：文档树只取 id/总数，按页读 chunk。
-批写仍线性（~0.5 ms/doc），索引回填是下一阶段主要优化点；`btreePrefix` 已
-改为从叶子下降定位，索引等值查询从 18.5 ms 降到 <1 ms。
+页大小对比（同数据集、同机器）：
+
+| 页大小 | 写入 | json.nm | 随机读 | 扫描 | 索引回填 | Web 表页 |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| 8 KB | 52.8 s | 788 MiB | 126 µs | 3.62 s | 28.7 s | 48.6 ms |
+| 2 KB | 21.0 s | 202 MiB | 46 µs | 1.01 s | 9.7 s | 65.6 ms |
+| **1.5 KB** | **14.8 s** | **154 MiB** | **29 µs** | **0.81 s** | **8.5 s** | **50 ms** |
+
+**信封工作流**（2000 文档，先插空信封，再 10 轮逐步加字段，每步约 200B）：
+
+| 页大小 | 空信封 | 增长后 | 插入 | 每轮更新 |
+| :-- | :-- | :-- | :-- | :-- |
+| 8 KB | 15.8 MiB | 31.4 MiB | 0.42 ms/doc | 0.51 ms/update |
+| 2 KB | 4.1 MiB | 8.0 MiB | 0.17 ms/doc | 0.41 ms/update |
+| **1.5 KB** | **3.1 MiB** | **6.0 MiB** | **0.11 ms/doc** | **0.38 ms/update** |
+
+删除全部文档后文件不缩（6.0 MiB 保持），但空闲页会持久化并在重开后复用；
+再次插入空信封文件不增长。因此删除是“逻辑释放”，不是物理 shrink。
 
 ## 11. 风险与开放问题
 
