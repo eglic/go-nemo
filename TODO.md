@@ -19,7 +19,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] DB.pf 移入 nemoSpace.pf
 - [ ] WAL / checkpoint / page cache 继续下沉
 
-### Phase 3 NEMO 多 space（进行中）
+### Phase 3 NEMO 多 space（已完成，VACUUM 与恢复均按 space）
 - [x] WAL 页图带 SpaceID（仍只写默认 1）
 - [x] CREATE NEMO SPACE 创建空 PagedFile
 - [x] SpaceManager.OpenNemoSpace 打开空自定义 space
@@ -31,9 +31,9 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 页缓存按 PagedFile 隔离，不需要改键（要改的是 WAL 脏页表）
 - [x] WAL redo/undo 按 SpaceID 分发（resolver 按 space 取 PagedFile）
 - [x] checkpoint 脏页表（analysis DPT）带 SpaceID（payload v2）
-- [ ] 全局 checkpoint 指针固定 master.nm（space_id 已落 master）
+- [x] 全局 checkpoint 指针固定 master.nm
 - [x] DDL state 机 creating→active 与启动修复
-- [ ] checkpoint/recovery 已按 space；VACUUM 遍历待做
+- [x] checkpoint/recovery/VACUUM 遍历所有 NEMO space
 - [x] 跨 space NEMO 事务（统一 commit，禁止分 space 提交）
 - [x] 跨 space JOIN
 - [x] 自定义 space 已有 catalog 时正确加载
