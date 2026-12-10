@@ -58,9 +58,9 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] NEMO schema 默认 space 强制校验
 - [x] archive 按 master space 列表收集
 - [x] extract 后重建 SpaceManager（按 master 打开）
-- [ ] Web 空间页：关联表、文件大小（已完成）；LOG archive 链待做
+- [x] Web 空间页：关联表、文件大小、LOG archive 链
 - [x] CLI .spaces：表数/字节数
-- [ ] info：每个 space 的大小/表数
+- [x] info：每个 space 的大小/表数
 
 ## P1 LOG 引擎
 - [x] main.lg AOF + segment 标记
@@ -93,7 +93,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [ ] 函数定义执行（当前只有元数据）
 - [ ] sequence 当前值存放位置冻结
 - [ ] master 与 space 文件的 DDL 原子性/崩溃测试
-- [ ] docs/master.md 随实现更新
+- [x] docs/master.md 随实现更新
 
 ## P1 SQLite 挂载
 - [x] AutoMountSQLite 默认 2、最大 12、0 关闭
@@ -121,18 +121,18 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 自定义 LOG space 文件归档测试
 - [x] archive 只收 master 登记的 space，排除随机同名文件
 - [x] archive 恢复后 master/local catalog 校验（打开时校验/修复）
-- [ ] 跨 space LOG archive 恢复扩展测试
+- [x] 跨 space LOG archive 恢复扩展测试
 - [x] 外部 SQLite 文件部署说明
 - [ ] 旧库格式检测/提示
 - [ ] 空间改名/迁移（是否加入待定）
-- [ ] 磁盘空间/文件大小统计按 space
+- [x] 磁盘空间/文件大小统计按 space
 
 ## P2 性能与测试
 - [ ] NEMO 50 万行、32 字段、4 索引压测
-- [ ] NEMO 多 space 事务回归
+- [x] NEMO 多 space 事务回归
 - [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测
 - [ ] 崩溃注入：多 space commit、archive 中途、ROTATE 中途
-- [ ] go test -race
+- [x] go test -race（每轮验证）
 - [ ] 并发 reader/writer + checkpoint
 - [ ] fuzz SQL DDL / archive manifest
 - [x] docs/performance.md 更新（多 space 基准）
@@ -143,7 +143,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] docs/tools.md：.spaces、archive v8、自定义 space
 - [x] docs/web.md：空间页、外部 SQLite
 - [x] docs/encoding.md：MST1、WAL SpaceID
-- [ ] docs/performance.md：多 space 口径
+- [x] docs/performance.md：多 space 口径
 
 ## 已知边界
 - LocalID 仍是 object_id 占位。
