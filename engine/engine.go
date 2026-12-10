@@ -360,7 +360,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		}
 	} else {
 		if !fresh {
-			if err := recoverWAL(wm, pf); err != nil {
+			if err := recoverWAL(wm, d.recoverySpace); err != nil {
 				return cleanup(err)
 			}
 			if err := d.loadPages(); err != nil {
@@ -504,6 +504,21 @@ func isRowVisible(flags []uint8, i int) bool {
 		return false
 	}
 	return flags[i]&0x03 == flagCommitted
+}
+
+// recoverySpace maps a WAL page-image SpaceID to its PagedFile. It stays
+// single-space until NEMO custom space routing lands; unknown IDs fail the
+// recovery instead of silently writing to the default file.
+func (d *DB) recoverySpace(spaceID uint64) (*PagedFile, error) {
+	if d.nemo != nil && d.nemo.id == spaceID {
+		return d.nemo.pf, nil
+	}
+	for _, ns := range d.nemoSpaces {
+		if ns.id == spaceID {
+			return ns.pf, nil
+		}
+	}
+	return nil, fmt.Errorf("WAL references unknown space %d", spaceID)
 }
 
 // logPageWrite writes a physical before/after page image to WAL before data.nm

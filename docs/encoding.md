@@ -127,15 +127,14 @@ Before 为空表示新页。恢复时重放 After；abort/未提交的组按 Bef
 ### 3.4 checkpoint end 负载（Type=21）
 
 ```text
-u64 magic 0x31504b434f4d454e | u32 version 1 | u64 MaxTxnID
+u64 magic 0x31504b434f4d454e | u32 version 2 | u64 MaxTxnID
 u32 txnCount | u32 dirtyCount
 txnCount   × { u64 ID | u64 FirstLSN | u64 LastLSN }
-dirtyCount × { u64 PageID | u64 RecLSN }
+dirtyCount × { u64 SpaceID | u64 PageID | u64 RecLSN }
 ```
 
-脏页表当前只有 PageID，是 pageID 单键表；多 space 下不同 space 的同一 PageID 会互相覆盖，
-Phase 3 必须改成 `{ u64 SpaceID | u64 PageID | u64 RecLSN }` 并把 version 升 2
-（见 space-architecture §5.2）。
+v1（`{PageID, RecLSN}`，16B/项，version=1）不再接受；v2 的脏页表以 `(SpaceID, PageID)`
+为键，analysis 与 redo/undo 都按 `SpaceID` 分发到对应 `PagedFile`（见 space-architecture §5.2）。
 
 ### 3.5 master.nm（32B checkpoint 记录）
 

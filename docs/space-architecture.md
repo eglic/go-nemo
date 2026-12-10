@@ -143,9 +143,10 @@ TxnAbort(txid)
 
 checkpoint 顺序：刷脏页 → 写各 space header 的 `CheckpointLSN` → 写全局 checkpoint 状态记录 →
 写 `master.nm` → 截断 WAL。恢复起点是 `master.nm` 指向的 checkpoint 状态；WAL 可截断的
-上限取各 space header 与 `master.nm` 的最小值。checkpoint end 的脏页表必须带 `SpaceID`
-（`{SpaceID, PageID, RecLSN}`），否则两个 space 的同一 PageID 会互相覆盖；不把 checkpoint
-LSN 写进 master.ms，避免每次 checkpoint 重写全量注册表。
+上限取各 space header 与 `master.nm` 的最小值。checkpoint end 的脏页表带 `SpaceID`
+（`{SpaceID, PageID, RecLSN}`，payload version 2），analysis 的脏页表和 redo/undo 都按
+`(SpaceID, PageID)` 分发到各自的 `PagedFile`；不把 checkpoint LSN 写进 master.ms，
+避免每次 checkpoint 重写全量注册表。
 
 ### 5.3 页缓存
 
@@ -266,7 +267,7 @@ archive 必须：
 
 ### Phase 3：NEMO 多 space + 全局 WAL
 
-- WAL space_id；✅ 页图载荷已带 SpaceID（仍只写 1）；checkpoint 脏页表待改
+- WAL space_id；✅ 页图载荷带 SpaceID、脏页表带 SpaceID、恢复按 space 分发（NEMO 仍只开默认 space）
 - NemoSpace 文件物化/SpaceManager.OpenNemoSpace；✅ 仍只支持空自定义空间
 - 多 space 表路由/提交/恢复仍待做；
 - 多 PagedFile；

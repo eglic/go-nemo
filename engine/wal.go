@@ -43,7 +43,7 @@ const (
 	walTypeCLR             uint8 = 30
 
 	walCheckpointStateMagic      uint64 = 0x31504b434f4d454e
-	walCheckpointStateVersion    uint32 = 1
+	walCheckpointStateVersion    uint32 = 2
 	walCheckpointStateHeaderSize        = 28
 )
 
@@ -558,8 +558,9 @@ type checkpointTxn struct {
 }
 
 type checkpointDirty struct {
-	PageID uint64
-	RecLSN uint64
+	SpaceID uint64
+	PageID  uint64
+	RecLSN  uint64
 }
 
 type checkpointState struct {
@@ -572,8 +573,13 @@ func marshalCheckpointState(st checkpointState) []byte {
 	txns := append([]checkpointTxn(nil), st.Txns...)
 	sort.Slice(txns, func(i, j int) bool { return txns[i].ID < txns[j].ID })
 	dirty := append([]checkpointDirty(nil), st.Dirty...)
-	sort.Slice(dirty, func(i, j int) bool { return dirty[i].PageID < dirty[j].PageID })
-	b := make([]byte, 0, walCheckpointStateHeaderSize+len(txns)*24+len(dirty)*16)
+	sort.Slice(dirty, func(i, j int) bool {
+		if dirty[i].SpaceID != dirty[j].SpaceID {
+			return dirty[i].SpaceID < dirty[j].SpaceID
+		}
+		return dirty[i].PageID < dirty[j].PageID
+	})
+	b := make([]byte, 0, walCheckpointStateHeaderSize+len(txns)*24+len(dirty)*24)
 	b = binary.LittleEndian.AppendUint64(b, walCheckpointStateMagic)
 	b = binary.LittleEndian.AppendUint32(b, walCheckpointStateVersion)
 	b = binary.LittleEndian.AppendUint64(b, st.MaxTxnID)
@@ -585,6 +591,7 @@ func marshalCheckpointState(st checkpointState) []byte {
 		b = binary.LittleEndian.AppendUint64(b, t.Last)
 	}
 	for _, p := range dirty {
+		b = binary.LittleEndian.AppendUint64(b, p.SpaceID)
 		b = binary.LittleEndian.AppendUint64(b, p.PageID)
 		b = binary.LittleEndian.AppendUint64(b, p.RecLSN)
 	}
@@ -605,7 +612,7 @@ func parseCheckpointState(b []byte) (checkpointState, error) {
 	st.MaxTxnID = binary.LittleEndian.Uint64(b[12:20])
 	nTxn := int(binary.LittleEndian.Uint32(b[20:24]))
 	nDirty := int(binary.LittleEndian.Uint32(b[24:28]))
-	want := walCheckpointStateHeaderSize + nTxn*24 + nDirty*16
+	want := walCheckpointStateHeaderSize + nTxn*24 + nDirty*24
 	if len(b) != want {
 		return st, fmt.Errorf("checkpoint state size mismatch: got %d want %d", len(b), want)
 	}
@@ -624,14 +631,15 @@ func parseCheckpointState(b []byte) (checkpointState, error) {
 	}
 	for i := 0; i < nDirty; i++ {
 		p := checkpointDirty{
-			PageID: binary.LittleEndian.Uint64(b[off : off+8]),
-			RecLSN: binary.LittleEndian.Uint64(b[off+8 : off+16]),
+			SpaceID: binary.LittleEndian.Uint64(b[off : off+8]),
+			PageID:  binary.LittleEndian.Uint64(b[off+8 : off+16]),
+			RecLSN:  binary.LittleEndian.Uint64(b[off+16 : off+24]),
 		}
-		if p.RecLSN == 0 {
+		if p.SpaceID == 0 || p.RecLSN == 0 {
 			return st, fmt.Errorf("invalid checkpoint dirty page entry")
 		}
 		st.Dirty = append(st.Dirty, p)
-		off += 16
+		off += 24
 	}
 	return st, nil
 }
@@ -741,13 +749,33 @@ func checkpointStateAt(records []walRecord, lsn uint64) (checkpointState, error)
 	return st, fmt.Errorf("checkpoint end record missing for LSN %d", lsn)
 }
 
-func recoverWAL(w *walManager, pf *PagedFile) error {
+// pageKey identifies one page inside one space for the recovery dirty page
+// table.
+type pageKey struct {
+	space uint64
+	page  uint64
+}
+
+// walSpaceResolver maps a page-image SpaceID to its PagedFile. All NEMO
+// spaces share one WAL, so recovery must route every image to its own file.
+type walSpaceResolver func(spaceID uint64) (*PagedFile, error)
+
+func recoverWAL(w *walManager, resolve walSpaceResolver) error {
 	records, _, _, err := readWALRecords(w.dir)
 	if err != nil {
 		return err
 	}
 	if len(records) == 0 {
-		return pf.reloadHeader()
+		return nil
+	}
+	touched := make(map[*PagedFile]bool)
+	fileFor := func(spaceID uint64) (*PagedFile, error) {
+		pf, err := resolve(spaceID)
+		if err != nil {
+			return nil, err
+		}
+		touched[pf] = true
+		return pf, nil
 	}
 	byLSN := make(map[uint64]walRecord, len(records))
 	for _, r := range records {
@@ -755,7 +783,7 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 	}
 
 	txns := make(map[uint64]*recoveryTxn)
-	dirty := make(map[uint64]uint64)
+	dirty := make(map[pageKey]uint64)
 	var analysisStart, redoStart uint64
 	master, err := readMasterRecord(filepath.Join(filepath.Dir(w.dir), "master.nm"))
 	if err != nil {
@@ -772,7 +800,7 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 			txns[t.ID] = &recoveryTxn{first: t.First, last: t.Last}
 		}
 		for _, p := range st.Dirty {
-			dirty[p.PageID] = p.RecLSN
+			dirty[pageKey{p.SpaceID, p.PageID}] = p.RecLSN
 			if redoStart == master.CheckpointLSN || p.RecLSN < redoStart {
 				redoStart = p.RecLSN
 			}
@@ -792,9 +820,9 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 			for _, t := range st.Txns {
 				txns[t.ID] = &recoveryTxn{first: t.First, last: t.Last}
 			}
-			dirty = make(map[uint64]uint64, len(st.Dirty))
+			dirty = make(map[pageKey]uint64, len(st.Dirty))
 			for _, p := range st.Dirty {
-				dirty[p.PageID] = p.RecLSN
+				dirty[pageKey{p.SpaceID, p.PageID}] = p.RecLSN
 			}
 			continue
 		}
@@ -822,8 +850,9 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 			if err != nil {
 				return err
 			}
-			if prev, ok := dirty[img.PageID]; !ok || r.LSN < prev {
-				dirty[img.PageID] = r.LSN
+			key := pageKey{img.SpaceID, img.PageID}
+			if prev, ok := dirty[key]; !ok || r.LSN < prev {
+				dirty[key] = r.LSN
 			}
 		}
 	}
@@ -835,7 +864,15 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 		if r.LSN < redoStart || (r.Type != walTypePageWrite && r.Type != walTypeCLR) {
 			continue
 		}
-		if err := redoPage(pf, r); err != nil {
+		img, err := parsePageImage(r)
+		if err != nil {
+			return err
+		}
+		rpf, err := fileFor(img.SpaceID)
+		if err != nil {
+			return err
+		}
+		if err := redoPage(rpf, r); err != nil {
 			return err
 		}
 	}
@@ -863,7 +900,15 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 			next := r.PrevLSN
 			switch r.Type {
 			case walTypePageWrite:
-				if err := undoPage(w, pf, r); err != nil {
+				img, err := parsePageImage(r)
+				if err != nil {
+					return err
+				}
+				upf, err := fileFor(img.SpaceID)
+				if err != nil {
+					return err
+				}
+				if err := undoPage(w, upf, r); err != nil {
 					return err
 				}
 			case walTypeCLR:
@@ -881,7 +926,12 @@ func recoverWAL(w *walManager, pf *PagedFile) error {
 	if err := w.flush(); err != nil {
 		return err
 	}
-	return pf.reloadHeader()
+	for pf := range touched {
+		if err := pf.reloadHeader(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func redoPage(pf *PagedFile, r walRecord) error {
