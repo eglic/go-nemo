@@ -1,6 +1,6 @@
 # 多 Space 架构设计（0.4）
 
-状态：**架构冻结；Phase 1 路由骨架已实现，引擎仍单实例。**本文只定抽象和边界，不描述当前补丁式实现。
+状态：**架构冻结；Phase 1 路由骨架、Phase 2 NemoSpace 已实现，仍单 space。**本文只定抽象和边界，不描述当前补丁式实现。
 表分区、跨引擎表移动不在范围内。
 
 ## 1. 目标
@@ -245,8 +245,8 @@ archive 必须：
 
 ### Phase 2：NEMO 单 space 拆分
 
-- `d.pf` 从 DB 移到 `NemoSpace`；
-- 页/WAL/checkpoint 参数化；
+- `d.pf` 从 DB 移到 `NemoSpace`；✅
+- 页/WAL/checkpoint 参数化；WAL 仍在 DB，下一阶段处理；
 - 仍一个 space，行为不变；
 - 崩溃恢复测试通过。
 

@@ -27,14 +27,14 @@ func TestFreePageReuseAfterDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := db.tables["big"]
-	oldPages := db.pf.tablePageIDs(big.RootPage)
+	oldPages := db.nemo.pf.tablePageIDs(big.RootPage)
 	if len(oldPages) < 2 {
 		t.Fatalf("expected a multi-page table, got %d pages", len(oldPages))
 	}
-	nextBefore := db.pf.header.NextPageID
+	nextBefore := db.nemo.pf.header.NextPageID
 
 	p0Exec(t, db, "DROP TABLE big")
-	if got := db.pf.freePageCount(); got < len(oldPages) {
+	if got := db.nemo.pf.freePageCount(); got < len(oldPages) {
 		t.Fatalf("free pages after DROP = %d, want >= %d", got, len(oldPages))
 	}
 
@@ -46,9 +46,9 @@ func TestFreePageReuseAfterDrop(t *testing.T) {
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if db.pf.header.NextPageID > nextBefore+1 {
+	if db.nemo.pf.header.NextPageID > nextBefore+1 {
 		t.Fatalf("NextPageID grew from %d to %d despite %d free pages",
-			nextBefore, db.pf.header.NextPageID, db.pf.freePageCount())
+			nextBefore, db.nemo.pf.header.NextPageID, db.nemo.pf.freePageCount())
 	}
 }
 
@@ -74,10 +74,10 @@ func TestFreeBitmapSurvivesReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	if reopened.pf.header.FreePageRoot == 0 {
+	if reopened.nemo.pf.header.FreePageRoot == 0 {
 		t.Fatal("free page root lost after reopen")
 	}
-	if reopened.pf.freePageCount() == 0 {
+	if reopened.nemo.pf.freePageCount() == 0 {
 		t.Fatal("free page set lost after reopen")
 	}
 }
@@ -98,7 +98,7 @@ func TestTruncateReusesPages(t *testing.T) {
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	nextAfterFirst := db.pf.header.NextPageID
+	nextAfterFirst := db.nemo.pf.header.NextPageID
 	for cycle := 0; cycle < 3; cycle++ {
 		p0Exec(t, db, "TRUNCATE TABLE cyc")
 		for i := 1; i <= 200; i++ {
@@ -108,8 +108,8 @@ func TestTruncateReusesPages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if db.pf.header.NextPageID > nextAfterFirst+2 {
+	if db.nemo.pf.header.NextPageID > nextAfterFirst+2 {
 		t.Fatalf("NextPageID grew from %d to %d after TRUNCATE cycles",
-			nextAfterFirst, db.pf.header.NextPageID)
+			nextAfterFirst, db.nemo.pf.header.NextPageID)
 	}
 }

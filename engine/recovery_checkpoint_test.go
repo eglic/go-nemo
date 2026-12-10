@@ -45,7 +45,7 @@ func TestRecoveryAutoCheckpoint(t *testing.T) {
 	}
 	// Auto-checkpoint should have published a master record.
 	recovered.mu.RLock()
-	ckptLSN := recovered.pf.header.CheckpointLSN
+	ckptLSN := recovered.nemo.pf.header.CheckpointLSN
 	recovered.mu.RUnlock()
 	if ckptLSN == 0 {
 		t.Fatal("auto-checkpoint did not advance CheckpointLSN")

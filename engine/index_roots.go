@@ -57,7 +57,7 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 			inputs = append(inputs, btreeBuildInput{key: indexValueKey(values[ci]), rowID: id})
 		}
 		t.mu.RUnlock()
-		root, _, err := d.pf.btreeBuild(inputs)
+		root, _, err := d.nemo.pf.btreeBuild(inputs)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +67,7 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 		}
 	}
 	for _, root := range oldRoots {
-		d.pf.btreeReleaseTree(root)
+		d.nemo.pf.btreeReleaseTree(root)
 	}
 	return roots, nil
 }

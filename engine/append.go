@@ -72,7 +72,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := checkRecordSize(d.pf.pageSize, b); err != nil {
+		if err := checkRecordSize(d.nemo.pf.pageSize, b); err != nil {
 			return nil, err
 		}
 		placed := false
@@ -91,7 +91,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 			continue
 		}
 
-		id, p, err := d.pf.allocatePage()
+		id, p, err := d.nemo.pf.allocatePage()
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +103,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if last != nil {
 			asTablePage(last).setNext(id)
 			h = last.header()
-			h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
+			h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
 			last.setHeader(h)
 			modified[last.header().PageID] = last
 			tp.setPrev(last.header().PageID)
@@ -122,9 +122,9 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 
 	for id, p := range modified {
 		h := p.header()
-		h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
+		h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
 		p.setHeader(h)
-		if err := d.pf.writePageDirty(id, p); err != nil {
+		if err := d.nemo.pf.writePageDirty(id, p); err != nil {
 			return nil, err
 		}
 	}
@@ -153,7 +153,7 @@ func (d *DB) loadTableChainLocked(root uint64) ([]Page, error) {
 	}
 	var ids []uint64
 	for id := root; validPageID(id); {
-		p, err := d.pf.readPage(id)
+		p, err := d.nemo.pf.readPage(id)
 		if err != nil {
 			return nil, err
 		}
@@ -162,7 +162,7 @@ func (d *DB) loadTableChainLocked(root uint64) ([]Page, error) {
 	}
 	chain := make([]Page, 0, len(ids))
 	for _, id := range ids {
-		p, err := d.pf.readPage(id)
+		p, err := d.nemo.pf.readPage(id)
 		if err != nil {
 			return nil, err
 		}
@@ -337,7 +337,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		if err != nil {
 			return RecordID{}, err
 		}
-		if err := checkRecordSize(d.pf.pageSize, b); err != nil {
+		if err := checkRecordSize(d.nemo.pf.pageSize, b); err != nil {
 			return RecordID{}, err
 		}
 		for _, p := range chain {
@@ -347,7 +347,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 				return id, nil
 			}
 		}
-		id, p, err := d.pf.allocatePage()
+		id, p, err := d.nemo.pf.allocatePage()
 		if err != nil {
 			return RecordID{}, err
 		}
@@ -380,7 +380,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 		}
 		if p == nil {
 			var err error
-			p, err = d.pf.readPage(id.Page)
+			p, err = d.nemo.pf.readPage(id.Page)
 			if err != nil {
 				return err
 			}
@@ -438,9 +438,9 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	}
 	for id, p := range modified {
 		h := p.header()
-		h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
+		h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
 		p.setHeader(h)
-		if err := d.pf.writePageDirty(id, p); err != nil {
+		if err := d.nemo.pf.writePageDirty(id, p); err != nil {
 			return nil, err
 		}
 	}
@@ -486,7 +486,7 @@ func (d *DB) loadTableHandles(t *Table) error {
 	var ids []RecordID
 	var rowIDs []uint64
 	for pageID := t.RootPage; validPageID(pageID); {
-		p, err := d.pf.readPage(pageID)
+		p, err := d.nemo.pf.readPage(pageID)
 		if err != nil {
 			return err
 		}

@@ -16,7 +16,7 @@ func TestPageSizeOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := db.pf.pageSize; got != 4096 {
+	if got := db.nemo.pf.pageSize; got != 4096 {
 		t.Fatalf("nemo page size = %d", got)
 	}
 	eng, err := db.JSONEngine()
@@ -54,7 +54,7 @@ func TestPageSizeOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if got := db.pf.pageSize; got != 4096 {
+	if got := db.nemo.pf.pageSize; got != 4096 {
 		t.Fatalf("reopen nemo page size = %d", got)
 	}
 	if got := db.jsonPageSize(); got != 2048 {

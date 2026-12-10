@@ -94,7 +94,7 @@ func (d *DB) replaceVersionLog(encoded []byte, root uint64) (uint64, error) {
 	// Read the old chain length so surplus pages can be released afterwards.
 	var oldPages int
 	if validPageID(root) {
-		pages, err := d.pf.chainPages(root, versionLogMagic)
+		pages, err := d.nemo.pf.chainPages(root, versionLogMagic)
 		if err == nil {
 			oldPages = len(pages)
 		} else {
@@ -102,22 +102,22 @@ func (d *DB) replaceVersionLog(encoded []byte, root uint64) (uint64, error) {
 		}
 	}
 	if root == 0 {
-		id, _, err := d.pf.allocatePage()
+		id, _, err := d.nemo.pf.allocatePage()
 		if err != nil {
 			return 0, err
 		}
-		if err := d.pf.writePage(id, d.pf.newPage(id)); err != nil {
+		if err := d.nemo.pf.writePage(id, d.nemo.pf.newPage(id)); err != nil {
 			return 0, err
 		}
 		root = id
 	}
-	written, err := writeChainBytes(d.pf, root, versionLogMagic, encoded)
+	written, err := writeChainBytes(d.nemo.pf, root, versionLogMagic, encoded)
 	if err != nil {
 		return 0, err
 	}
 	_ = oldPages
 	for _, p := range written {
-		if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
+		if err := d.nemo.pf.writePageDirty(p.header().PageID, p); err != nil {
 			return 0, err
 		}
 	}
@@ -131,7 +131,7 @@ func (d *DB) loadVersionLog() error {
 	if !validPageID(root) {
 		return nil
 	}
-	pages, err := d.pf.chainPages(root, versionLogMagic)
+	pages, err := d.nemo.pf.chainPages(root, versionLogMagic)
 	if err != nil {
 		return fmt.Errorf("load version log: %w", err)
 	}

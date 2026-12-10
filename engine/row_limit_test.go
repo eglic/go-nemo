@@ -27,7 +27,7 @@ func TestOversizedRowRejectedWithoutGrowingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pagesBefore := db.pf.header.NextPageID
+	pagesBefore := db.nemo.pf.header.NextPageID
 	sizeBefore := dataFileSize(t, dir)
 
 	big := strings.Repeat("汉", 1024) // 每列 1024 码点 / 3072 字节，六列合计远超一页
@@ -37,7 +37,7 @@ func TestOversizedRowRejectedWithoutGrowingFile(t *testing.T) {
 			t.Fatalf("insert %d: expected row-too-large error, got %v", i, err)
 		}
 	}
-	if got := db.pf.header.NextPageID; got != pagesBefore {
+	if got := db.nemo.pf.header.NextPageID; got != pagesBefore {
 		t.Fatalf("rejected inserts allocated pages: NextPageID %d -> %d", pagesBefore, got)
 	}
 	if got := dataFileSize(t, dir); got != sizeBefore {

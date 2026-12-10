@@ -111,7 +111,7 @@ func TestRecoveryUndoesLoserPageWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	valid, err := db.pf.readPage(1)
+	valid, err := db.nemo.pf.readPage(1)
 	if err != nil {
 		t.Fatalf("read page: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestRecoveryUndoesLoserPageWrite(t *testing.T) {
 		t.Fatalf("append begin: %v", err)
 	}
 	db.walTxn = txID
-	if err := db.pf.writePage(1, corrupt); err != nil {
+	if err := db.nemo.pf.writePage(1, corrupt); err != nil {
 		t.Fatalf("write corrupt page: %v", err)
 	}
 	db.walTxn = 0
@@ -135,7 +135,7 @@ func TestRecoveryUndoesLoserPageWrite(t *testing.T) {
 		t.Fatalf("recover open: %v", err)
 	}
 	defer func() { _ = recovered.Close() }()
-	got, err := recovered.pf.readPage(1)
+	got, err := recovered.nemo.pf.readPage(1)
 	if err != nil {
 		t.Fatalf("read recovered page: %v", err)
 	}

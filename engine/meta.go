@@ -13,8 +13,8 @@ import (
 // Checkpoints and read-only opens do not call this.
 func (d *DB) bumpContentVersion() error {
 	d.contentVersion++
-	d.pf.header.ContentVersion = d.contentVersion
-	return d.pf.flushHeader()
+	d.nemo.pf.header.ContentVersion = d.contentVersion
+	return d.nemo.pf.flushHeader()
 }
 
 // ContentVersion returns the committed content version of the database.
@@ -47,7 +47,7 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 		}
 		return StringValue("off"), true
 	case "@@nemo_page_size":
-		return IntValue(int64(d.pf.pageSize)), true
+		return IntValue(int64(d.nemo.pf.pageSize)), true
 	case "@@json_page_size":
 		return IntValue(int64(d.jsonPageSize())), true
 	case "@@fifo_page_size":
@@ -61,7 +61,7 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 	case "@@database_path":
 		return StringValue(d.dir), true
 	case "@@database_date":
-		return StringValue(time.Unix(int64(d.pf.header.CreationTimestamp), 0).Format("2006-01-02")), true
+		return StringValue(time.Unix(int64(d.nemo.pf.header.CreationTimestamp), 0).Format("2006-01-02")), true
 	case "@@password_salt":
 		if !d.secretsVisible.Load() {
 			return StringValue("****************"), true

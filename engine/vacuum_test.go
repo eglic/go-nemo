@@ -26,7 +26,7 @@ func TestVACUUMReclaimsPages(t *testing.T) {
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	pagesBefore := len(db.pf.tablePageIDs(db.tables["vac"].RootPage))
+	pagesBefore := len(db.nemo.pf.tablePageIDs(db.tables["vac"].RootPage))
 	if pagesBefore < 2 {
 		t.Fatalf("expected multi-page table, got %d", pagesBefore)
 	}
@@ -35,11 +35,11 @@ func TestVACUUMReclaimsPages(t *testing.T) {
 	p0Exec(t, db, "DELETE FROM vac WHERE id > 5")
 	p0Exec(t, db, "VACUUM")
 
-	pagesAfter := len(db.pf.tablePageIDs(db.tables["vac"].RootPage))
+	pagesAfter := len(db.nemo.pf.tablePageIDs(db.tables["vac"].RootPage))
 	if pagesAfter >= pagesBefore {
 		t.Fatalf("page chain did not shrink after VACUUM: %d -> %d", pagesBefore, pagesAfter)
 	}
-	if db.pf.freePageCount() == 0 {
+	if db.nemo.pf.freePageCount() == 0 {
 		t.Fatal("VACUUM did not return any pages to the free set")
 	}
 

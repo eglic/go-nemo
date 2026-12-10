@@ -422,7 +422,7 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 		return 0, err
 	}
 	for _, root := range oldRoots {
-		d.pf.btreeReleaseTree(root)
+		d.nemo.pf.btreeReleaseTree(root)
 	}
 	atomic.StoreUint64(&d.publishTS, ts)
 	advanceCommitTS(d, ts)

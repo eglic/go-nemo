@@ -17,7 +17,7 @@ func openCacheTestDB(t *testing.T) (*DB, *PagedFile) {
 	if _, err := db.Exec(context.Background(), `CREATE TABLE cache_t (id INTEGER PRIMARY KEY, v VARCHAR(1024))`, nil); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
-	return db, db.pf
+	return db, db.nemo.pf
 }
 
 func TestPageCacheReadHitAvoidsDisk(t *testing.T) {

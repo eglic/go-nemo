@@ -97,7 +97,7 @@ func (rs *ResultSet) ensureColumnTypes() {
 // DB is an embedded database handle; it is safe for concurrent use.
 type DB struct {
 	dir     string
-	pf      *PagedFile
+	nemo    *nemoSpace
 	mu      sync.RWMutex
 	txMu    sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
 	writeMu sync.Mutex // serializes publish critical sections only
@@ -275,7 +275,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	}
 	d := &DB{
 		dir:                dir,
-		pf:                 pf,
+		nemo:               &nemoSpace{pf: pf},
 		tables:             make(map[string]*Table),
 		sequences:          make(map[string]*Sequence),
 		views:              make(map[string]string),
@@ -507,7 +507,7 @@ func (d *DB) logPageWrite(id uint64, before, after Page) (uint64, error) {
 
 // loadPages restores tables, sequences, views and indexes from data.nm.
 func (d *DB) loadPages() error {
-	pages, err := d.pf.chainPages(d.pf.header.MetadataRootPage, pageStateMagic)
+	pages, err := d.nemo.pf.chainPages(d.nemo.pf.header.MetadataRootPage, pageStateMagic)
 	if err != nil {
 		return fmt.Errorf("load SQL state: %w", err)
 	}
@@ -596,7 +596,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 			if t.RootPage != 0 {
 				ids := []uint64{}
 				for id := t.RootPage; validPageID(id); {
-					p, err := d.pf.readPage(id)
+					p, err := d.nemo.pf.readPage(id)
 					if err != nil {
 						t.mu.Unlock()
 						return err
@@ -605,7 +605,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					id = asTablePage(p).next()
 				}
 				for _, id := range ids {
-					p, err := d.pf.readPage(id)
+					p, err := d.nemo.pf.readPage(id)
 					if err != nil {
 						t.mu.Unlock()
 						return err
@@ -647,7 +647,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					t.mu.Unlock()
 					return err
 				}
-				if err := checkRecordSize(d.pf.pageSize, b); err != nil {
+				if err := checkRecordSize(d.nemo.pf.pageSize, b); err != nil {
 					t.mu.Unlock()
 					return err
 				}
@@ -668,7 +668,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					}
 				}
 				if !placed {
-					_, p, err := d.pf.allocatePage()
+					_, p, err := d.nemo.pf.allocatePage()
 					if err != nil {
 						t.mu.Unlock()
 						return err
@@ -694,7 +694,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 				trimAt--
 			}
 			if trimAt < len(chain) {
-				d.pf.releasePages(pageIDs(chain[trimAt:]))
+				d.nemo.pf.releasePages(pageIDs(chain[trimAt:]))
 				chain = chain[:trimAt]
 			}
 			for i, p := range chain {
@@ -705,11 +705,11 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 					tp.setNext(invalidPageID)
 				}
 				h := p.header()
-				h.PayloadSize = uint32(d.pf.pageSize - pageHeaderSize)
+				h.PayloadSize = uint32(d.nemo.pf.pageSize - pageHeaderSize)
 				p.setHeader(h)
 			}
 			for _, p := range chain {
-				if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
+				if err := d.nemo.pf.writePageDirty(p.header().PageID, p); err != nil {
 					t.mu.Unlock()
 					return err
 				}
@@ -745,26 +745,26 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	if err != nil {
 		return err
 	}
-	root := d.pf.header.MetadataRootPage
+	root := d.nemo.pf.header.MetadataRootPage
 	if root == 0 {
-		id, p, err := d.pf.allocatePage()
+		id, p, err := d.nemo.pf.allocatePage()
 		if err != nil {
 			return err
 		}
 		root = id
-		d.pf.header.MetadataRootPage = root
+		d.nemo.pf.header.MetadataRootPage = root
 		_ = p
 	}
-	pages, err := d.pf.chainPages(root, pageStateMagic)
+	pages, err := d.nemo.pf.chainPages(root, pageStateMagic)
 	if err != nil {
 		pages = nil
 	}
-	pages, err = writeChainBytes(d.pf, root, pageStateMagic, stateBytes)
+	pages, err = writeChainBytes(d.nemo.pf, root, pageStateMagic, stateBytes)
 	if err != nil {
 		return err
 	}
 	for _, p := range pages {
-		if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
+		if err := d.nemo.pf.writePageDirty(p.header().PageID, p); err != nil {
 			return err
 		}
 	}
@@ -786,25 +786,25 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	if err != nil {
 		return err
 	}
-	catRoot := d.pf.header.CatalogRootPage
+	catRoot := d.nemo.pf.header.CatalogRootPage
 	if catRoot == 0 {
-		id, _, err := d.pf.allocatePage()
+		id, _, err := d.nemo.pf.allocatePage()
 		if err != nil {
 			return err
 		}
 		catRoot = id
-		d.pf.header.CatalogRootPage = catRoot
+		d.nemo.pf.header.CatalogRootPage = catRoot
 	}
-	catPages, err := d.pf.chainPages(catRoot, pageCatalogMagic)
+	catPages, err := d.nemo.pf.chainPages(catRoot, pageCatalogMagic)
 	if err != nil {
 		catPages = nil
 	}
-	catPages, err = writeChainBytes(d.pf, catRoot, pageCatalogMagic, catBytes)
+	catPages, err = writeChainBytes(d.nemo.pf, catRoot, pageCatalogMagic, catBytes)
 	if err != nil {
 		return err
 	}
 	for _, p := range catPages {
-		if err := d.pf.writePageDirty(p.header().PageID, p); err != nil {
+		if err := d.nemo.pf.writePageDirty(p.header().PageID, p); err != nil {
 			return err
 		}
 	}
@@ -826,19 +826,19 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 
 	// 6. Free page bitmap. Must come last: it may allocate its own metadata
 	// pages, and its contents describe the page set after all rewrites above.
-	if err := d.pf.persistFreeBitmap(); err != nil {
+	if err := d.nemo.pf.persistFreeBitmap(); err != nil {
 		return err
 	}
 	// Persist the MVCC watermark alongside the version log. legacy readers
 	// ignore these header bytes, so the layout stays compatible.
-	d.pf.header.CommitTS = loadCommitTS(d)
-	d.pf.header.PublishTS = atomic.LoadUint64(&d.publishTS)
+	d.nemo.pf.header.CommitTS = loadCommitTS(d)
+	d.nemo.pf.header.PublishTS = atomic.LoadUint64(&d.publishTS)
 	if d.pendingVersionRoot != 0 {
-		d.pf.header.VersionLogRoot = d.pendingVersionRoot
+		d.nemo.pf.header.VersionLogRoot = d.pendingVersionRoot
 	} else {
-		d.pf.header.VersionLogRoot = d.versionLogRoot
+		d.nemo.pf.header.VersionLogRoot = d.versionLogRoot
 	}
-	return d.pf.flushHeader()
+	return d.nemo.pf.flushHeader()
 }
 
 // Flush persists all in-memory state to data.nm inside an implicit WAL
@@ -929,8 +929,8 @@ func (d *DB) checkpointLocked(compact bool) error {
 	if err := d.wal.flush(); err != nil {
 		return err
 	}
-	d.pf.header.CheckpointLSN = beginLSN
-	if err := d.pf.flushHeader(); err != nil {
+	d.nemo.pf.header.CheckpointLSN = beginLSN
+	if err := d.nemo.pf.flushHeader(); err != nil {
 		return err
 	}
 	if err := writeMasterRecord(filepath.Join(d.dir, "master.nm"), beginLSN); err != nil {
@@ -1008,7 +1008,7 @@ func (d *DB) Close() error {
 	_ = d.errLog.close()
 	d.closed = true
 	// The final header flush in pf.close() must not append to a closed WAL.
-	d.pf.setWALHook(nil)
+	d.nemo.pf.setWALHook(nil)
 	lock := d.lock
 	d.mu.Unlock()
 	if lock != nil {
@@ -1019,7 +1019,7 @@ func (d *DB) Close() error {
 	if e := d.wal.close(); err == nil {
 		err = e
 	}
-	if e := d.pf.close(); err == nil {
+	if e := d.nemo.pf.close(); err == nil {
 		err = e
 	}
 	d.closeExternal()

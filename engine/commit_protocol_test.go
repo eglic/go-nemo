@@ -40,7 +40,7 @@ func rawClose(t *testing.T, db *DB) {
 	if err := db.wal.close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.pf.close(); err != nil {
+	if err := db.nemo.pf.close(); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate process death: the OS would drop the lock handle.

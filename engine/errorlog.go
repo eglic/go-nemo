@@ -123,12 +123,12 @@ func (d *DB) setErrorLog(on bool) error {
 	}
 	d.errorLogOn.Store(on)
 	if on {
-		d.pf.header.Flags &^= headerFlagErrorLogDisabled
+		d.nemo.pf.header.Flags &^= headerFlagErrorLogDisabled
 	} else {
-		d.pf.header.Flags |= headerFlagErrorLogDisabled
+		d.nemo.pf.header.Flags |= headerFlagErrorLogDisabled
 		_ = d.errLog.close()
 	}
-	return d.pf.flushHeader()
+	return d.nemo.pf.flushHeader()
 }
 
 func (d *DB) logError(ctx context.Context, op string, err error) {

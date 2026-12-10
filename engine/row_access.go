@@ -18,7 +18,7 @@ func (d *DB) loadRowAt(t *Table, i int) (Row, error) {
 	if !rid.valid() {
 		return nil, fmt.Errorf("row %d has no disk handle", i)
 	}
-	p, err := d.pf.readPageReadOnly(rid.Page)
+	p, err := d.nemo.pf.readPageReadOnly(rid.Page)
 	if err != nil {
 		return nil, err
 	}
