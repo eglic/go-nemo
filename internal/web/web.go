@@ -247,7 +247,8 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 			v = &schemaView{Name: "main"}
 			byName["main"] = v
 		}
-		comment := fmt.Sprintf("FIFO 容量 %d 条，delay %d 秒", q.Capacity, q.DelaySeconds)
+		comment := fmt.Sprintf("FIFO 容量 %d 条，delay %d 秒，lease %d 秒，retry %d，%s",
+			q.Capacity, q.DelaySeconds, q.LeaseSeconds, q.Retry, q.FailAction)
 		v.Tables = append(v.Tables, tableSummary{Name: q.Name, FullName: q.Name, Columns: q.Columns, Engine: "fifo", Comment: comment})
 	}
 	out := make([]schemaView, 0, len(byName))

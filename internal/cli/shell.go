@@ -401,7 +401,7 @@ func isQuerySQL(sqlText string) bool {
 	s := strings.ToUpper(strings.TrimSpace(sqlText))
 	if strings.HasPrefix(s, "SELECT") || strings.HasPrefix(s, "WITH") || strings.HasPrefix(s, "EXPLAIN") ||
 		strings.HasPrefix(s, "SHOW") || strings.HasPrefix(s, "DESCRIBE") || strings.HasPrefix(s, "DESC ") ||
-		strings.HasPrefix(s, "FIFO POP") || strings.HasPrefix(s, "FIFO PEEK") || strings.HasPrefix(s, "FIFO STAT") {
+		strings.HasPrefix(s, "FIFO ") {
 		return true
 	}
 	return strings.Contains(s, " RETURNING")

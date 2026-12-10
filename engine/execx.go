@@ -175,6 +175,14 @@ func (d *DB) queryX(ctx context.Context, st xstmt, args []any, tx *Tx) (ResultSe
 		return ResultSet{}, fmt.Errorf("statement is not a SELECT")
 	case *xinsert:
 		if len(s.Returning) > 0 {
+			if f, q, ok, err := d.fifoQueueForRead(s.Table); err != nil {
+				return ResultSet{}, err
+			} else if ok {
+				if tx != nil && !tx.implicit {
+					return ResultSet{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
+				}
+				return d.fifoInsertReturning(f, q, s, args)
+			}
 			return d.insertReturning(s, args, tx)
 		}
 		return ResultSet{}, nil

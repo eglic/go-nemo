@@ -76,6 +76,9 @@ type FIFOQueueInfo struct {
 	Columns      []ColumnInfo
 	Capacity     uint32
 	DelaySeconds uint32
+	LeaseSeconds uint32
+	Retry        uint32
+	FailAction   string
 }
 
 // FIFOEngineIfAny returns the engine only when fifo.nm already exists.
@@ -119,7 +122,10 @@ func (d *DB) FIFOQueues() ([]FIFOQueueInfo, error) {
 				Length:   c.Length,
 			})
 		}
-		out = append(out, FIFOQueueInfo{Name: q.Name, Columns: cols, Capacity: q.Capacity, DelaySeconds: q.DelaySeconds})
+		out = append(out, FIFOQueueInfo{
+			Name: q.Name, Columns: cols, Capacity: q.Capacity, DelaySeconds: q.DelaySeconds,
+			LeaseSeconds: q.LeaseSeconds, Retry: q.Retry, FailAction: fifoFailActionName(q.FailAction),
+		})
 	}
 	return out, nil
 }

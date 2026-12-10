@@ -15,7 +15,7 @@ func TestFIFOCLIAndArchive(t *testing.T) {
 	dir := t.TempDir()
 	dbArg := filepath.Join(dir, "fifo-db")
 	dsn := "nss-nemo://" + filepath.ToSlash(dbArg) + "?FifoPageSize=2048"
-	if code := runCLIInput(ctx, []string{dsn, "--create"}, `CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20));
+	if code := runCLIInput(ctx, []string{dsn, "--create"}, `CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20)) DELAY 0;
 INSERT INTO q (id,name) VALUES (1,'a'),(2,'b');`); code != exitOK {
 		t.Fatalf("create FIFO seed = %d", code)
 	}

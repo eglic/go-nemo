@@ -220,6 +220,10 @@ type xddl struct {
 	FIFOCapacity    int
 	FIFODelay       int
 	FIFODelaySet    bool
+	FIFOLease       int
+	FIFORetry       int
+	FIFORetrySet    bool
+	FIFOFailAction  uint8
 }
 
 type xalterAction struct {
@@ -249,9 +253,13 @@ type xshow struct{ Kind, Schema, Name string }
 // xfifo is FIFO POP / FIFO STAT. POP is the only destructive dequeue path;
 // SELECT on a queue is read-only management.
 type xfifo struct {
-	Kind  string // POP, STAT
-	Name  string
-	Limit int
+	Kind    string // POP/PEEK/STAT/CLAIM/ACK/FAIL/FAILED/FAILED_DROP/RETRY
+	Name    string
+	Limit   int
+	Timeout int
+	MsgID   uint64
+	Token   uint64
+	Action  uint8 // 0=queue default, 1=drop, 2=failed
 }
 
 // xexplain wraps a statement so the executor can report a plan instead of
@@ -668,28 +676,87 @@ func (p *xparser) parseStatement() (xstmt, error) {
 		switch {
 		case p.acceptKw("POP"):
 			kind = "POP"
-		case p.acceptKw("STAT"):
-			kind = "STAT"
 		case p.acceptKw("PEEK"):
 			kind = "PEEK"
+		case p.acceptKw("STAT"):
+			kind = "STAT"
+		case p.acceptKw("CLAIM"):
+			kind = "CLAIM"
+		case p.acceptKw("ACK"):
+			kind = "ACK"
+		case p.acceptKw("FAIL"):
+			kind = "FAIL"
+		case p.acceptKw("FAILED"):
+			if p.acceptKw("DROP") {
+				kind = "FAILED_DROP"
+			} else {
+				kind = "FAILED"
+			}
+		case p.acceptKw("RETRY"):
+			kind = "RETRY"
 		default:
-			return nil, fmt.Errorf("FIFO expects POP, PEEK or STAT")
+			return nil, fmt.Errorf("FIFO expects POP/PEEK/STAT/CLAIM/ACK/FAIL/FAILED/RETRY")
 		}
 		name, err := p.qualifiedTableName()
 		if err != nil {
 			return nil, err
 		}
 		s := &xfifo{Kind: kind, Name: strings.ToLower(name), Limit: 1}
-		if kind != "STAT" && p.acceptKw("LIMIT") {
-			t := p.next()
-			if t.kind != tokNumber {
-				return nil, fmt.Errorf("FIFO %s LIMIT expects a number", kind)
+		switch kind {
+		case "POP", "PEEK", "CLAIM":
+			if p.acceptKw("LIMIT") {
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 {
+					return nil, fmt.Errorf("invalid FIFO %s LIMIT", kind)
+				}
+				s.Limit = n
 			}
-			n, err := strconv.Atoi(t.text)
-			if err != nil || n <= 0 {
-				return nil, fmt.Errorf("invalid FIFO %s LIMIT %q", kind, t.text)
+			if kind == "CLAIM" && p.acceptKw("TIMEOUT") {
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 || n > fifoMaxLease {
+					return nil, fmt.Errorf("FIFO TIMEOUT expects 1..%d", fifoMaxLease)
+				}
+				s.Timeout = n
 			}
-			s.Limit = n
+		case "ACK", "FAIL", "FAILED_DROP", "RETRY":
+			msgID, err := p.parseMsgID()
+			if err != nil {
+				return nil, err
+			}
+			s.MsgID = msgID
+			if kind == "ACK" || kind == "FAIL" {
+				if err := p.expectKw("TOKEN"); err != nil {
+					return nil, err
+				}
+				t := p.next()
+				token, err := strconv.ParseUint(t.text, 10, 64)
+				if err != nil {
+					return nil, fmt.Errorf("invalid FIFO TOKEN %q", t.text)
+				}
+				s.Token = token
+			}
+			if kind == "FAIL" {
+				switch {
+				case p.acceptKw("DROP"):
+					s.Action = 1
+				case p.acceptKw("FAILED"):
+					s.Action = 2
+				case p.acceptKw("REQUEUE"):
+					s.Action = 3
+				}
+			}
+		case "FAILED":
+			s.Limit = 0 // 默认返回全部失败消息
+			if p.acceptKw("LIMIT") {
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 {
+					return nil, fmt.Errorf("invalid FIFO FAILED LIMIT")
+				}
+				s.Limit = n
+			}
 		}
 		st = s
 	case p.acceptKw("VACUUM"):
@@ -1176,6 +1243,27 @@ func (p *xparser) parseDelete() (*xdelete, error) {
 	return s, nil
 }
 
+func (p *xparser) parseMsgID() (uint64, error) {
+	name, err := p.ident()
+	if err != nil {
+		return 0, err
+	}
+	if strings.EqualFold(name, "__msg_id") || strings.EqualFold(name, "msg_id") || strings.EqualFold(name, "id") {
+		p.acceptSym("=")
+		t := p.next()
+		v, err := strconv.ParseUint(t.text, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid FIFO message id %q", t.text)
+		}
+		return v, nil
+	}
+	v, err := strconv.ParseUint(name, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("FIFO expects __msg_id = <n>")
+	}
+	return v, nil
+}
+
 func (p *xparser) parseCreate() (xstmt, error) {
 	if p.acceptKw("OR") {
 		p.acceptKw("REPLACE")
@@ -1241,6 +1329,31 @@ func (p *xparser) parseCreate() (xstmt, error) {
 				}
 				s.FIFODelay = n
 				s.FIFODelaySet = true
+			case p.acceptKw("LEASE"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 || n > fifoMaxLease {
+					return nil, fmt.Errorf("FIFO LEASE expects 1..%d seconds", fifoMaxLease)
+				}
+				s.FIFOLease = n
+			case p.acceptKw("RETRY"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n < 0 || n > 1000000 {
+					return nil, fmt.Errorf("FIFO RETRY expects 0..1000000")
+				}
+				s.FIFORetry = n
+				s.FIFORetrySet = true
+			case p.acceptKw("FAIL_ACTION"):
+				p.acceptSym("=")
+				t := p.next()
+				action, ok := parseFIFOFailAction(strings.ToUpper(t.text))
+				if !ok {
+					return nil, fmt.Errorf("FIFO FAIL_ACTION expects REQUEUE|DROP|FAILED")
+				}
+				s.FIFOFailAction = action
 			default:
 				return s, nil
 			}
@@ -2016,6 +2129,31 @@ func (p *xparser) parseAlter() (xstmt, error) {
 				}
 				s.FIFODelay = n
 				s.FIFODelaySet = true
+			case p.acceptKw("LEASE"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 || n > fifoMaxLease {
+					return nil, fmt.Errorf("FIFO LEASE expects 1..%d seconds", fifoMaxLease)
+				}
+				s.FIFOLease = n
+			case p.acceptKw("RETRY"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n < 0 || n > 1000000 {
+					return nil, fmt.Errorf("FIFO RETRY expects 0..1000000")
+				}
+				s.FIFORetry = n
+				s.FIFORetrySet = true
+			case p.acceptKw("FAIL_ACTION"):
+				p.acceptSym("=")
+				t := p.next()
+				action, ok := parseFIFOFailAction(strings.ToUpper(t.text))
+				if !ok {
+					return nil, fmt.Errorf("FIFO FAIL_ACTION expects REQUEUE|DROP|FAILED")
+				}
+				s.FIFOFailAction = action
 			default:
 				return s, nil
 			}

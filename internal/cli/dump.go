@@ -494,7 +494,8 @@ func fifoTableDDL(q engine.FIFOQueueInfo) string {
 		}
 		cols = append(cols, part)
 	}
-	return fmt.Sprintf("CREATE FIFO TABLE %s (\n  %s\n) CAPACITY %d DELAY %d;", q.Name, strings.Join(cols, ",\n  "), q.Capacity, q.DelaySeconds)
+	return fmt.Sprintf("CREATE FIFO TABLE %s (\n  %s\n) CAPACITY %d DELAY %d LEASE %d RETRY %d FAIL_ACTION %s;",
+		q.Name, strings.Join(cols, ",\n  "), q.Capacity, q.DelaySeconds, q.LeaseSeconds, q.Retry, q.FailAction)
 }
 
 func writeFIFODDL(ctx context.Context, db *engine.DB, w io.Writer) error {

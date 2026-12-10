@@ -182,3 +182,79 @@ func TestFIFOEngineCapacityDelay(t *testing.T) {
 		t.Fatalf("visible pop = %v (err %v)", rows, err)
 	}
 }
+
+// TestFIFOAckStateMachine covers claim/ack/fail/retry/timeout/failed view.
+func TestFIFOAckStateMachine(t *testing.T) {
+	dir := t.TempDir()
+	f, err := openFIFOEngine(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cols := []fifoColumn{{Name: "id", Type: TypeBigInt}}
+	if err := f.CreateQueueFull("q", cols, 10, 0, 1, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.EnqueueMessage("q", []Value{IntValue(1)}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := f.Claim("q", 1, 0)
+	if err != nil || len(claims) != 1 || claims[0].Token == 0 {
+		t.Fatalf("claim = %v (err %v)", claims, err)
+	}
+	if err := f.Ack("q", claims[0].MsgID, claims[0].Token); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := f.Count("q"); n != 0 {
+		t.Fatalf("count after ack = %d", n)
+	}
+
+	// fail 后重入队（retry 0 < Retry 1）
+	if _, _, err := f.EnqueueMessage("q", []Value{IntValue(2)}); err != nil {
+		t.Fatal(err)
+	}
+	claims, err = f.Claim("q", 1, 0)
+	if err != nil || len(claims) != 1 {
+		t.Fatal(err)
+	}
+	if err := f.Fail("q", claims[0].MsgID, claims[0].Token, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := f.Count("q"); n != 1 {
+		t.Fatalf("count after requeue = %d", n)
+	}
+	// 第二次失败达到 Retry=1，进失败视图
+	claims, err = f.Claim("q", 1, 0)
+	if err != nil || len(claims) != 1 {
+		t.Fatal(err)
+	}
+	if err := f.Fail("q", claims[0].MsgID, claims[0].Token, 0); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := f.FailedRows("q", 10)
+	if err != nil || len(failed) != 1 || failed[0].Retry != 1 {
+		t.Fatalf("failed view = %v (err %v)", failed, err)
+	}
+	if err := f.RetryFailed("q", failed[0].MsgID); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := f.Count("q"); n != 1 {
+		t.Fatalf("count after manual retry = %d", n)
+	}
+	if err := f.DropFailed("q", failed[0].MsgID); err == nil {
+		t.Fatal("dropped failed message still present")
+	}
+	// 租约超时：1 秒租约，等 1.1 秒后 CLAIM 应回收并重投
+	claims, err = f.Claim("q", 1, 0)
+	if err != nil || len(claims) != 1 {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	again, err := f.Claim("q", 1, 0)
+	if err != nil || len(again) != 1 || again[0].MsgID != claims[0].MsgID {
+		t.Fatalf("expired reclaim = %v (err %v)", again, err)
+	}
+	if err := f.Ack("q", again[0].MsgID, again[0].Token); err != nil {
+		t.Fatal(err)
+	}
+}
