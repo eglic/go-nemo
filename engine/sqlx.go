@@ -217,6 +217,9 @@ type xddl struct {
 	JSONDropField   string
 	AllowExtra      bool
 	Extra           string
+	FIFOCapacity    int
+	FIFODelay       int
+	FIFODelaySet    bool
 }
 
 type xalterAction struct {
@@ -1219,7 +1222,29 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		if err := p.expectSym(")"); err != nil {
 			return nil, err
 		}
-		return s, nil
+		for {
+			switch {
+			case p.acceptKw("CAPACITY"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 || n > 1000000000 {
+					return nil, fmt.Errorf("FIFO CAPACITY expects 1..1000000000")
+				}
+				s.FIFOCapacity = n
+			case p.acceptKw("DELAY"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n < 0 || n > fifoMaxDelay {
+					return nil, fmt.Errorf("FIFO DELAY expects 0..%d seconds", fifoMaxDelay)
+				}
+				s.FIFODelay = n
+				s.FIFODelaySet = true
+			default:
+				return s, nil
+			}
+		}
 	}
 	if p.acceptKw("JSON") {
 		if err := p.expectKw("TABLE"); err != nil {
@@ -1972,7 +1997,29 @@ func (p *xparser) parseAlter() (xstmt, error) {
 		if err := p.expectSym(")"); err != nil {
 			return nil, err
 		}
-		return s, nil
+		for {
+			switch {
+			case p.acceptKw("CAPACITY"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n <= 0 || n > 1000000000 {
+					return nil, fmt.Errorf("FIFO CAPACITY expects 1..1000000000")
+				}
+				s.FIFOCapacity = n
+			case p.acceptKw("DELAY"):
+				p.acceptSym("=")
+				t := p.next()
+				n, err := strconv.Atoi(t.text)
+				if err != nil || n < 0 || n > fifoMaxDelay {
+					return nil, fmt.Errorf("FIFO DELAY expects 0..%d seconds", fifoMaxDelay)
+				}
+				s.FIFODelay = n
+				s.FIFODelaySet = true
+			default:
+				return s, nil
+			}
+		}
 	}
 	if p.acceptKw("JSON") {
 		if err := p.expectKw("TABLE"); err != nil {

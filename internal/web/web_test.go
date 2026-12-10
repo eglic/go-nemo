@@ -398,7 +398,7 @@ func TestFIFOCollectionPages(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/q", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 队列只读查看") || !strings.Contains(rec.Body.String(), "a") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") || !strings.Contains(rec.Body.String(), "容量") {
 		t.Fatalf("fifo table page = %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -437,7 +437,7 @@ func TestFIFOReadOnlyWeb(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/q", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 队列只读查看") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") {
 		t.Fatalf("readonly fifo table = %d", rec.Code)
 	}
 }

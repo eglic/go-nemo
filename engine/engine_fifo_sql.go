@@ -51,7 +51,15 @@ func (d *DB) createFIFOSQL(s *xddl) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if err := f.CreateQueue(s.Name, cols); err != nil {
+	capacity := uint32(s.FIFOCapacity)
+	if capacity == 0 {
+		capacity = fifoDefaultCapacity
+	}
+	delay := uint32(fifoDefaultDelay)
+	if s.FIFODelaySet {
+		delay = uint32(s.FIFODelay)
+	}
+	if err := f.CreateQueueOptions(s.Name, cols, capacity, delay); err != nil {
 		if s.IfNotExists && ErrorKindOf(err) == ErrorAlreadyExists {
 			return Result{}, nil
 		}
@@ -81,6 +89,9 @@ func (d *DB) fifoInsertSQL(f *fifoEngine, q *fifoQueue, s *xinsert, args []any) 
 	rows, err := d.valuesForInsert(s, args, nil)
 	if err != nil {
 		return Result{}, err
+	}
+	if q.Capacity > 0 && q.Count+uint64(len(rows)) > uint64(q.Capacity) {
+		return Result{}, wrapError(ErrorConstraint, ErrConstraint, "FIFO queue %q is full (capacity %d)", q.Name, q.Capacity)
 	}
 	env := &evalEnv{db: d, args: args}
 	colPos := make([]int, len(q.Columns))
@@ -141,7 +152,7 @@ func fifoColumnNames(cols []fifoColumn) []string {
 
 // fifoVirtualTable materialises queued rows for a read-only SELECT.
 func (d *DB) fifoVirtualTable(f *fifoEngine, q *fifoQueue) (*Table, error) {
-	rows, err := f.PeekRows(q.Name, 0)
+	rows, err := f.allRows(q.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -200,8 +211,11 @@ func (d *DB) fifoStatementX(ctx context.Context, s *xfifo, args []any) (ResultSe
 			return ResultSet{}, Result{}, err
 		}
 		return ResultSet{
-			Columns: []string{"name", "count", "next_seq"},
-			Rows:    []Row{{StringValue(st.Name), IntValue(int64(st.Count)), IntValue(int64(st.NextSeq))}},
+			Columns: []string{"name", "count", "next_seq", "capacity", "delay_seconds", "delayed"},
+			Rows: []Row{{
+				StringValue(st.Name), IntValue(int64(st.Count)), IntValue(int64(st.NextSeq)),
+				IntValue(int64(st.Capacity)), IntValue(int64(st.DelaySeconds)), IntValue(int64(st.Delayed)),
+			}},
 		}, Result{}, nil
 	default:
 		return ResultSet{}, Result{}, fmt.Errorf("unsupported FIFO operation %q", s.Kind)

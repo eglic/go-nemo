@@ -14,11 +14,15 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
 	fifoDefaultPageSize = 1024
-	fifoCatalogVersion  = uint32(1)
+	fifoCatalogVersion  = uint32(2)
+	fifoDefaultCapacity = 10000
+	fifoDefaultDelay    = 3
+	fifoMaxDelay        = 3600
 )
 
 var fifoCatalogMagic = [4]byte{'F', 'S', 'C', '1'}
@@ -31,19 +35,24 @@ type fifoColumn struct {
 }
 
 type fifoQueue struct {
-	Name    string
-	Columns []fifoColumn
-	Root    uint64
-	NextSeq uint64
-	Count   uint64
+	Name         string
+	Columns      []fifoColumn
+	Root         uint64
+	NextSeq      uint64
+	Count        uint64
+	Capacity     uint32
+	DelaySeconds uint32
 }
 
 // fifoStats is the management view of one queue.
 type fifoStats struct {
-	Name    string
-	Count   uint64
-	NextSeq uint64
-	Bytes   int64
+	Name         string
+	Count        uint64
+	NextSeq      uint64
+	Capacity     uint32
+	DelaySeconds uint32
+	Delayed      uint64
+	Bytes        int64
 }
 
 type fifoEngine struct {
@@ -278,6 +287,8 @@ func encodeFIFOCatalog(queues map[string]*fifoQueue) ([]byte, error) {
 		w.u64(q.Root)
 		w.u64(q.NextSeq)
 		w.u64(q.Count)
+		w.u32(q.Capacity)
+		w.u32(q.DelaySeconds)
 	}
 	return w.b, nil
 }
@@ -287,8 +298,9 @@ func decodeFIFOCatalog(data []byte) (map[string]*fifoQueue, error) {
 		return nil, fmt.Errorf("invalid FIFO catalog magic")
 	}
 	r := &binReader{b: data, off: 4}
-	if v := r.u32(); v != fifoCatalogVersion {
-		return nil, fmt.Errorf("unsupported FIFO catalog version %d", v)
+	version := r.u32()
+	if version != 1 && version != fifoCatalogVersion {
+		return nil, fmt.Errorf("unsupported FIFO catalog version %d", version)
 	}
 	if err := r.need(4); err != nil {
 		return nil, err
@@ -315,6 +327,12 @@ func decodeFIFOCatalog(data []byte) (map[string]*fifoQueue, error) {
 		q.Root = r.u64()
 		q.NextSeq = r.u64()
 		q.Count = r.u64()
+		q.Capacity = fifoDefaultCapacity
+		q.DelaySeconds = fifoDefaultDelay
+		if version >= 2 {
+			q.Capacity = r.u32()
+			q.DelaySeconds = r.u32()
+		}
 		if err := r.need(0); err != nil {
 			return nil, err
 		}
@@ -328,14 +346,25 @@ func decodeFIFOCatalog(data []byte) (map[string]*fifoQueue, error) {
 
 // ---- queue API ------------------------------------------------------------
 
-// CreateQueue creates an empty FIFO queue.
+// CreateQueue creates an empty FIFO queue with default capacity/delay.
 func (f *fifoEngine) CreateQueue(name string, cols []fifoColumn) error {
+	return f.CreateQueueOptions(name, cols, fifoDefaultCapacity, fifoDefaultDelay)
+}
+
+// CreateQueueOptions creates a queue with explicit capacity and delay seconds.
+func (f *fifoEngine) CreateQueueOptions(name string, cols []fifoColumn, capacity, delaySeconds uint32) error {
+	if capacity == 0 {
+		capacity = fifoDefaultCapacity
+	}
+	if delaySeconds > fifoMaxDelay {
+		return wrapError(ErrorConstraint, ErrConstraint, "FIFO delay must be 0..%d seconds", fifoMaxDelay)
+	}
 	return f.commit(func() error {
 		key := strings.ToLower(name)
 		if _, ok := f.queues[key]; ok {
 			return wrapError(ErrorAlreadyExists, ErrAlreadyExists, "FIFO queue %q already exists", name)
 		}
-		f.queues[key] = &fifoQueue{Name: key, Columns: cols}
+		f.queues[key] = &fifoQueue{Name: key, Columns: cols, Capacity: capacity, DelaySeconds: delaySeconds}
 		return f.persistCatalog()
 	})
 }
@@ -371,7 +400,10 @@ func (f *fifoEngine) Enqueue(name string, row []Value) (uint64, error) {
 		if len(q.Columns) != len(row) {
 			return wrapError(ErrorConstraint, ErrConstraint, "FIFO queue %q expects %d columns, got %d", q.Name, len(q.Columns), len(row))
 		}
-		payload, err := encodeFIFORow(row)
+		if q.Capacity > 0 && q.Count >= uint64(q.Capacity) {
+			return wrapError(ErrorConstraint, ErrConstraint, "FIFO queue %q is full (capacity %d)", q.Name, q.Capacity)
+		}
+		payload, err := encodeFIFORow(row, time.Now().UnixNano())
 		if err != nil {
 			return err
 		}
@@ -397,34 +429,18 @@ func (f *fifoEngine) Enqueue(name string, row []Value) (uint64, error) {
 	return seq, err
 }
 
-// Peek returns up to limit rows from the head without removing them.
+// Peek returns up to limit visible rows from the head without removing them.
+// Delay semantics are strict FIFO: a delayed head makes later rows invisible.
 func (f *fifoEngine) Peek(name string, limit int) ([][]Value, error) {
-	f.readMu.RLock()
-	defer f.readMu.RUnlock()
-	q, ok := f.queues[strings.ToLower(name)]
-	if !ok {
-		return nil, wrapError(ErrorNotFound, ErrNotFound, "FIFO queue %q does not exist", name)
+	rows, err := f.PeekRows(name, limit)
+	if err != nil {
+		return nil, err
 	}
-	if limit <= 0 {
-		limit = 1
+	out := make([][]Value, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Vals)
 	}
-	var out [][]Value
-	err := f.forEachRow(q, func(seq uint64, ref jsonDocRef) error {
-		if len(out) >= limit {
-			return errStopIteration
-		}
-		payload, err := f.pf.readJSONDoc(seq, ref)
-		if err != nil {
-			return err
-		}
-		row, err := decodeFIFORow(payload, q.Columns)
-		if err != nil {
-			return err
-		}
-		out = append(out, row)
-		return nil
-	})
-	return out, err
+	return out, nil
 }
 
 // Pop removes up to limit rows from the head and returns them.
@@ -444,6 +460,7 @@ func (f *fifoEngine) Pop(name string, limit int) ([][]Value, error) {
 			row []Value
 		}
 		var victims []victim
+		now := time.Now().UnixNano()
 		if err := f.forEachRow(q, func(seq uint64, ref jsonDocRef) error {
 			if len(victims) >= limit {
 				return errStopIteration
@@ -452,9 +469,12 @@ func (f *fifoEngine) Pop(name string, limit int) ([][]Value, error) {
 			if err != nil {
 				return err
 			}
-			row, err := decodeFIFORow(payload, q.Columns)
+			row, enqueuedAt, err := decodeFIFORow(payload, q.Columns)
 			if err != nil {
 				return err
+			}
+			if now < enqueuedAt+int64(q.DelaySeconds)*int64(time.Second) {
+				return errStopIteration // 严格 FIFO：队头未到期就整体不可见
 			}
 			victims = append(victims, victim{key: jsonDocKey(seq), ref: ref, row: row})
 			return nil
@@ -491,18 +511,29 @@ func (f *fifoEngine) queue(name string) (*fifoQueue, error) {
 
 // fifoRow is a queued row plus its sequence.
 type fifoRow struct {
-	Seq  uint64
-	Vals []Value
+	Seq        uint64
+	Vals       []Value
+	EnqueuedAt int64
 }
 
-// PeekRows returns up to limit rows (limit<=0 means all) from the head.
+// PeekRows returns up to limit visible rows (limit<=0 means all visible).
 func (f *fifoEngine) PeekRows(name string, limit int) ([]fifoRow, error) {
+	return f.peekRows(name, limit, false)
+}
+
+// allRows returns every queued row regardless of delay (management view).
+func (f *fifoEngine) allRows(name string) ([]fifoRow, error) {
+	return f.peekRows(name, 0, true)
+}
+
+func (f *fifoEngine) peekRows(name string, limit int, includeDelayed bool) ([]fifoRow, error) {
 	f.readMu.RLock()
 	defer f.readMu.RUnlock()
 	q, ok := f.queues[strings.ToLower(name)]
 	if !ok {
 		return nil, wrapError(ErrorNotFound, ErrNotFound, "FIFO queue %q does not exist", name)
 	}
+	now := time.Now().UnixNano()
 	var out []fifoRow
 	err := f.forEachRow(q, func(seq uint64, ref jsonDocRef) error {
 		if limit > 0 && len(out) >= limit {
@@ -512,11 +543,14 @@ func (f *fifoEngine) PeekRows(name string, limit int) ([]fifoRow, error) {
 		if err != nil {
 			return err
 		}
-		row, err := decodeFIFORow(payload, q.Columns)
+		row, enqueuedAt, err := decodeFIFORow(payload, q.Columns)
 		if err != nil {
 			return err
 		}
-		out = append(out, fifoRow{Seq: seq, Vals: row})
+		if !includeDelayed && now < enqueuedAt+int64(q.DelaySeconds)*int64(time.Second) {
+			return errStopIteration
+		}
+		out = append(out, fifoRow{Seq: seq, Vals: row, EnqueuedAt: enqueuedAt})
 		return nil
 	})
 	return out, err
@@ -541,7 +575,20 @@ func (f *fifoEngine) Stats(name string) (fifoStats, error) {
 	if !ok {
 		return fifoStats{}, wrapError(ErrorNotFound, ErrNotFound, "FIFO queue %q does not exist", name)
 	}
-	return fifoStats{Name: q.Name, Count: q.Count, NextSeq: q.NextSeq}, nil
+	rows, err := f.allRows(q.Name)
+	delayed := uint64(0)
+	now := time.Now().UnixNano()
+	if err == nil {
+		for _, r := range rows {
+			if now < r.EnqueuedAt+int64(q.DelaySeconds)*int64(time.Second) {
+				delayed++
+			}
+		}
+	}
+	return fifoStats{
+		Name: q.Name, Count: q.Count, NextSeq: q.NextSeq,
+		Capacity: q.Capacity, DelaySeconds: q.DelaySeconds, Delayed: delayed,
+	}, nil
 }
 
 // Queues lists queue names.

@@ -4,7 +4,9 @@ package engine
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestFIFOEngineQueue(t *testing.T) {
@@ -17,7 +19,7 @@ func TestFIFOEngineQueue(t *testing.T) {
 		t.Fatalf("page size = %d", f.pf.pageSize)
 	}
 	cols := []fifoColumn{{Name: "id", Type: TypeBigInt}, {Name: "name", Type: TypeVarChar, Length: 32}}
-	if err := f.CreateQueue("jobs", cols); err != nil {
+	if err := f.CreateQueueOptions("jobs", cols, 10000, 0); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 100; i++ {
@@ -136,5 +138,47 @@ func TestFIFOReadOnly(t *testing.T) {
 	}
 	if _, err := ro.Query(ctx, "FIFO POP q LIMIT 1", nil); err == nil {
 		t.Fatal("POP in readonly FIFO succeeded")
+	}
+}
+
+// TestFIFOEngineCapacityDelay checks capacity rejection and strict-FIFO delay.
+func TestFIFOEngineCapacityDelay(t *testing.T) {
+	dir := t.TempDir()
+	f, err := openFIFOEngine(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cols := []fifoColumn{{Name: "id", Type: TypeBigInt}}
+	if err := f.CreateQueueOptions("cap", cols, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Enqueue("cap", []Value{IntValue(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Enqueue("cap", []Value{IntValue(2)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Enqueue("cap", []Value{IntValue(3)}); err == nil || !strings.Contains(err.Error(), "full") {
+		t.Fatalf("capacity err = %v", err)
+	}
+	if err := f.CreateQueueOptions("d", cols, 10, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Enqueue("d", []Value{IntValue(7)}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := f.Peek("d", 1); err != nil || len(rows) != 0 {
+		t.Fatalf("delayed peek = %v (err %v)", rows, err)
+	}
+	if rows, err := f.Pop("d", 1); err != nil || len(rows) != 0 {
+		t.Fatalf("delayed pop = %v (err %v)", rows, err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if rows, err := f.Peek("d", 1); err != nil || len(rows) != 1 {
+		t.Fatalf("visible peek = %v (err %v)", rows, err)
+	}
+	if rows, err := f.Pop("d", 1); err != nil || len(rows) != 1 || rows[0][0].I != 7 {
+		t.Fatalf("visible pop = %v (err %v)", rows, err)
 	}
 }

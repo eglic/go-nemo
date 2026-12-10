@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFIFOSQLQueue(t *testing.T) {
@@ -15,7 +16,7 @@ func TestFIFOSQLQueue(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20))", nil); err != nil {
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20)) DELAY 0", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO q (id, name) VALUES (1,'a'),(2,'b'),(3,'c')", nil); err != nil {
@@ -145,4 +146,55 @@ func TestFIFONoJoinOrMixedTx(t *testing.T) {
 		t.Fatal("FIFO read inside explicit NEMO transaction accepted")
 	}
 	_ = tx.Rollback()
+}
+
+// TestFIFOOptionsSQL covers CAPACITY/DELAY DDL options and STAT columns.
+func TestFIFOOptionsSQL(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE cap (id BIGINT) CAPACITY 2 DELAY 0", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO cap (id) VALUES (1),(2)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO cap (id) VALUES (3)", nil); err == nil ||
+		!strings.Contains(strings.ToLower(err.Error()), "full") {
+		t.Fatalf("capacity insert err = %v", err)
+	}
+	// 多行 INSERT 超容量必须整条拒绝，不能部分写入
+	if _, err := db.Exec(ctx, "INSERT INTO cap (id) VALUES (3),(4)", nil); err == nil ||
+		!strings.Contains(strings.ToLower(err.Error()), "full") {
+		t.Fatalf("multi-row capacity err = %v", err)
+	}
+	if n, _ := dbQueryCount(t, db, "SELECT count(*) FROM cap"); n != 2 {
+		t.Fatalf("partial insert after capacity error: count=%d", n)
+	}
+	rs, err := db.Query(ctx, "FIFO STAT cap", nil)
+	if err != nil || len(rs.Rows) != 1 {
+		t.Fatalf("stat = %v (err %v)", rs.Rows, err)
+	}
+	if rs.Rows[0][3].I != 2 || rs.Rows[0][4].I != 0 {
+		t.Fatalf("stat capacity/delay = %v", rs.Rows[0])
+	}
+	// 默认 DELAY 必须真的挡住 POP
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE d (id BIGINT) DELAY 1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO d (id) VALUES (7)", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err = db.Query(ctx, "FIFO POP d LIMIT 1", nil)
+	if err != nil || len(rs.Rows) != 0 {
+		t.Fatalf("delayed pop = %v (err %v)", rs.Rows, err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	rs, err = db.Query(ctx, "FIFO POP d LIMIT 1", nil)
+	if err != nil || len(rs.Rows) != 1 {
+		t.Fatalf("visible pop = %v (err %v)", rs.Rows, err)
+	}
 }

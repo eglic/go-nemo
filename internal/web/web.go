@@ -53,9 +53,9 @@ type schemaView struct {
 }
 
 type tableSummary struct {
-	Name     string
-	FullName string
-	Columns  []engine.ColumnInfo
+	Name        string
+	FullName    string
+	Columns     []engine.ColumnInfo
 	External    bool
 	Engine      string
 	Comment     string
@@ -247,7 +247,8 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 			v = &schemaView{Name: "main"}
 			byName["main"] = v
 		}
-		v.Tables = append(v.Tables, tableSummary{Name: q.Name, FullName: q.Name, Columns: q.Columns, Engine: "fifo"})
+		comment := fmt.Sprintf("FIFO 容量 %d 条，delay %d 秒", q.Capacity, q.DelaySeconds)
+		v.Tables = append(v.Tables, tableSummary{Name: q.Name, FullName: q.Name, Columns: q.Columns, Engine: "fifo", Comment: comment})
 	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {

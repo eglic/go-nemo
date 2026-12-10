@@ -72,8 +72,10 @@ func (d *DB) fifoPageSize() int {
 
 // FIFOQueueInfo is the catalog view of one FIFO queue.
 type FIFOQueueInfo struct {
-	Name    string
-	Columns []ColumnInfo
+	Name         string
+	Columns      []ColumnInfo
+	Capacity     uint32
+	DelaySeconds uint32
 }
 
 // FIFOEngineIfAny returns the engine only when fifo.nm already exists.
@@ -117,7 +119,7 @@ func (d *DB) FIFOQueues() ([]FIFOQueueInfo, error) {
 				Length:   c.Length,
 			})
 		}
-		out = append(out, FIFOQueueInfo{Name: q.Name, Columns: cols})
+		out = append(out, FIFOQueueInfo{Name: q.Name, Columns: cols, Capacity: q.Capacity, DelaySeconds: q.DelaySeconds})
 	}
 	return out, nil
 }
