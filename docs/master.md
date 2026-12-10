@@ -55,6 +55,10 @@ tables:
 
 `str` 是 `u32 len + bytes`。所有 count/长度上限由解码器校验。
 
+多 space（Phase 3 待实现）：space 记录需要增加 `id u64`（内置 space 固定、自定义 space
+递增），WAL/页缓存通过它对齐；表记录不写 `local_id`，本地 catalog 以 `object_id` 为键
+（见 space-architecture §3）。payload 变更按 0.x 约定整库重建，不升 version。
+
 ## 2. 写入与 M*.wal
 
 写入路径：
@@ -82,6 +86,8 @@ record: len u32 | payload CRC32C u32 | MST1 bytes
 尾部不完整记录会在加载时忽略；完整记录的 CRC 错误直接报错。
 这不是逐条操作的 redo/undo log，而是“完整快照追加 + checkpoint”。
 DDL 频率低，当前以简单和可恢复为优先。
+
+`master.nm` 不是注册表：它是 32B 的 NEMO checkpoint 记录（见 encoding §3.5），由 checkpoint 写入。
 
 ## 3. 类型、序列、函数
 
@@ -119,14 +125,13 @@ master；同名的重复登记会递增 version。`DROP SEQUENCE`/`DROP FUNCTION
 - DROP INDEX / COMMENT 的版本递增边界；
 - 表分区；
 - 跨引擎表移动；
-- 类型/序列/函数定义入库；
-- 表分区。
+- 类型/序列/函数定义入库。
 
-## 4. 约束与边界
+## 5. 约束与边界
 
 - master.ms 是逻辑权威，但它不存页根/chunk 根；
 - 各引擎文件仍保留本地元数据，可自描述；
-- master 与引擎物理对象通过 `object_id`/名称校验；
+- master 与引擎物理对象通过 `object_id` 校验（表名与 schema 只在 master）；
 - 不做旧 JSON master 迁移；
 - archive v8 包含 `master.ms`；
 - master 写入失败时保留 WAL，下次打开可重放；

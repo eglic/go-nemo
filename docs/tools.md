@@ -40,26 +40,25 @@ nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
 nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 ```
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`、`main.jb`（JSON 引擎）、`main.mq`（FIFO 引擎）、`kv.nm`（KV AOF）、`master.ms`（MST1 注册表 + M WAL）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`（NEMO）、`main.jb`（JSON）、`main.mq`（FIFO）、`main.lg`（LOG）、`kv.nm`（KV AOF）、自定义 tablespace 文件（`<space>.nm/.jb/.mq/.lg`）、`master.ms`（MST1 注册表 + M WAL）、`master.nm`（32B checkpoint 指针）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
 `.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔，表在首次查询时物化。
 
 ### 按引擎迁移
 
-两个引擎的文件互相独立，可以在停机后按引擎搬移：
+0.4 起表归属与 space 登记在 `master.ms`，单个引擎文件不再是“完整库”：只搬 `main.nm` 会得到一个没有表定义的空库。整库迁移请用 `archive`/`extract`；确实要按引擎搬移时必须连注册表一起带：
 
-| 想迁移 | 复制内容 | 目标目录要求 |
+| 想迁移 | 复制内容 | 说明 |
 | :-- | :-- | :-- |
-| NEMO 表 | `main.nm`；WAL 非空时再带 `wal/N*.wal` + `master.ms` | 目标只要 `main.nm` 就是完整 NEMO 库 |
-| JSON 集合 | `main.jb` + `wal/J*.wal` | 目标目录仍需一个可打开的 `main.nm`（可先建空库，再放入源 `main.jb`） |
-| FIFO 队列 | `main.mq` + `wal/F*.wal` | 同样需要一个可打开的 `main.nm` 外壳 |
+| 单个引擎 | 引擎文件 + `master.ms` + `master.nm` + 对应 `wal/<前缀>*.wal` | 注册表会残留其它引擎的 space/表登记，需确认这些文件缺失可接受 |
+| 整个目录 | `archive`/`extract` | 唯一受支持的整库迁移路径，manifest 校验所有成员 |
 
-`master.ms`（32B，`NEMOMCP1`）只保存**最近 checkpoint 的 LSN**，不含业务数据：
+`master.ms` 是 MST1 逻辑注册表（spaces/schemas/tables/log_archives）；32B `NEMOMCP1` 记录在 `master.nm`，只保存**最近 checkpoint 的 begin LSN**：
 
-- 源库干净关闭（`wal/` 为空）时**不需要**复制；`main.nm` 本身完整，打开后下次 checkpoint 会重建它；
-- 复制了非空 `wal/N*.wal` 时**必须**一起复制 `master.ms`，否则 NEMO recovery 会从最早段开始重放（页 LSN 幂等，通常仍能恢复，但更慢；只读打开可能因“需要恢复”被拒绝）；
-- `archive`/`extract` 故意不包含 `master.ms`：归档前会 checkpoint 清空 WAL，解出后首次打开重建；
-- JSON 引擎没有 master 文件，`J*.wal` 自身携带提交信息。
+- 复制 WAL 时必须同时复制 `master.nm`，否则 NEMO recovery 会从最早段开始重放（页 LSN 幂等，通常仍能恢复，但更慢）；
+- 缺 `master.ms` 会丢掉表定义，只复制引擎文件得到的是空库；
+- `archive`/`extract` **包含** `master.ms` 与 `master.nm`（两者都匹配归档扩展名），extract 后可直接打开；
+- JSON/FIFO 没有各自的 checkpoint 指针文件，`J*.wal`/`F*.wal` 自身携带提交信息。
 
 注意：
 
@@ -132,7 +131,7 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 
 - `info <db>` 输出路径、引擎版本、content version、`main.nm`/`main.jb`/`main.mq`/`main.lg`/`master.ms` 大小、WAL 段数、schema/table/view/index/sequence 数量。
 - `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
-- `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header，并截断安全 WAL；SQL 也可执行 `CHECKPOINT`。存在活跃事务时失败。master.ms 由 DDL 独立原子写入。
+- `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header、写 `master.nm` 指针并截断安全 WAL；SQL 也可执行 `CHECKPOINT`。存在活跃事务时失败。`master.ms` 由 DDL 独立原子写入。
 - `info` 会显示外部 SQLite schema 和表的数量；外部表不参与 checkpoint 或 dump DDL。
 - `checkpoint` 不再重写表页，也不压缩删除后的空间；需要压缩时执行 `vacuum`。
 
@@ -143,7 +142,7 @@ nss-nemo archive <db> [-o out.nmz]
 nss-nemo extract out.nmz -o <dir> [--force]
 ```
 
-`archive` 以独占锁打开数据库、先 checkpoint，再扫描数据库根目录下所有引擎扩展名（`.ms/.nm/.jb/.mq/.lg/.kv`），把 `master.ms`、默认文件、自定义 tablespace 文件和 LOG archive 文件一起写入 zip（deflate level 5）。`wal/` 和 `lock` 不打包；各引擎元数据仍在各自文件内，逻辑注册表在 `master.ms`。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
+`archive` 以独占锁打开数据库、先 checkpoint，再扫描数据库根目录下所有引擎扩展名（`.ms/.nm/.jb/.mq/.lg/.kv`），把 `master.ms`、`master.nm`、默认文件、自定义 tablespace 文件和 LOG archive 文件一起写入 zip（deflate level 5）。`wal/` 和 `lock` 不打包；各引擎元数据仍在各自文件内，逻辑注册表在 `master.ms`。当前按扩展名扫描，可能带进同目录的引擎测试文件；目标是只收 master 登记的 space 文件。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
 
 manifest 记录格式版本、引擎版本、content version、database id、页大小、数据大小与 sha256，并为 entry 记录大小与 sha256。`extract` 在写目标目录前逐个校验，校验失败不落盘；目标目录非空需 `--force`。解包后重建空 `wal/`，不写 `meta.json`。
 
@@ -215,7 +214,7 @@ SQL 脚本用 `BEGIN`/`COMMIT` 包裹；失败时执行 `ROLLBACK`。CLI 退出�
 
 导入失败时，已提交 batch 不会自动撤销；需要整文件原子时使用 `--batch 0`，或先导入临时表再切换。
 
-DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整个数据库目录包含 `main.nm`、`wal/` 和可能的 `master.ms`，不要只复制 `main.nm` 而丢掉 WAL。
+DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整个数据库目录包含引擎文件、`master.ms`、`master.nm` 与 `wal/`，不要只复制 `main.nm` 而丢掉注册表或 WAL。
 
 ## 常见问题
 

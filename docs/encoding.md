@@ -1,6 +1,6 @@
 # 存储编码规范（字节级）
 
-状态：页/WAL/NEMO 部分为**已实现**；JSON 部分为**设计规范（未实现）**。所有多字节整数小端；校验和默认 CRC32C（Castagnoli），WAL 记录用 CRC32-IEEE（与既有实现一致，见各节）。
+状态：页/WAL/NEMO/JSON/FIFO 部分为**已实现**；KV 与 JSON 路径索引仍是设计。所有多字节整数小端；校验和默认 CRC32C（Castagnoli），WAL 记录用 CRC32-IEEE（与既有实现一致，见各节）。
 
 ## 0. 命名约定
 
@@ -14,14 +14,19 @@
 
 ```text
 <db>/
-  main.nm           NEMO 表引擎页文件（页 0 是 DatabaseHeader）
-  main.jb           JSON 引擎页文件（规划）
-  master.ms         checkpoint 主记录（32B，见 3.5）
+  main.nm           默认 NEMO space 页文件（页 0 是 DatabaseHeader）
+  main.jb           JSON 引擎页文件
+  main.mq           FIFO 引擎页文件
+  main.lg           LOG 引擎文件
+  <space>.<ext>     自定义 tablespace 文件；文件名由 master 的 space 记录给出
+  master.ms         MST1 逻辑注册表（见 11 与 master.md）
+  master.nm         NEMO 全局 checkpoint 记录（32B，见 3.5）
   lock              pid 锁文件
   wal/
     N00000001.wal   NEMO WAL 段（前缀 N）
-    J00000001.wal   JSON WAL 段（规划，前缀 J）
-    K00000001.wal   KV WAL 段（规划，前缀 K）
+    J00000001.wal   JSON WAL 段（前缀 J）
+    F00000001.wal   FIFO WAL 段（前缀 F）
+    K00000001.wal   KV WAL 段（前缀 K，未实现）
   *.db              外部只读 SQLite（自动挂载为同名 schema）
 ```
 
@@ -111,9 +116,11 @@ Checksum = CRC32C(整页)，计算前 Checksum 字段置 0。
 ### 3.3 页图记录（Type=13）
 
 ```text
-u64 PageID | u32 BeforeLen | Before[BeforeLen] | After[8192]
+u64 SpaceID | u64 PageID | u32 BeforeLen | Before[BeforeLen] | After[PageSize]
 ```
 
+SpaceID 是 master 分配的逻辑 space id（内置 NEMO main 固定为 1），用来把页图路由到对应的
+`PagedFile`；After 的长度是该 space 的页大小，不再假设 8192。
 Before 为空表示新页。恢复时重放 After；abort/未提交的组按 Before 还原（本实现用页图 + 提交记录保证原子性）。
 
 ### 3.4 checkpoint end 负载（Type=21）
@@ -125,11 +132,19 @@ txnCount   × { u64 ID | u64 FirstLSN | u64 LastLSN }
 dirtyCount × { u64 PageID | u64 RecLSN }
 ```
 
-### 3.5 master.ms（32B）
+脏页表当前只有 PageID，是 pageID 单键表；多 space 下不同 space 的同一 PageID 会互相覆盖，
+Phase 3 必须改成 `{ u64 SpaceID | u64 PageID | u64 RecLSN }` 并把 version 升 2
+（见 space-architecture §5.2）。
+
+### 3.5 master.nm（32B checkpoint 记录）
 
 ```text
 8B "NEMOMCP1" | u32 version 1 | u64 CheckpointLSN | u64 Timestamp(unixnano) | u32 checksum
 ```
+
+记录最近一次 NEMO checkpoint 的 begin LSN。多 space 下它是**全局 checkpoint 指针**：
+恢复从它指向的 checkpoint 状态开始，WAL 可截断的上限取各 space header 的 `CheckpointLSN`
+与本文记录的最小值（见 space-architecture §5.2）。`master.ms` 是另一套格式（§11），两者不要混用。
 
 ## 4. 空闲页 bitmap（NFR1）
 
@@ -388,7 +403,7 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 ## 8. 版本与兼容
 
 - state 负载当前 **v8**（列增加 `ElemType`）；NEMO 读取端要求版本精确匹配，旧库按重建处理。
-- JSON 引擎格式尚未冻结（未实现）。
+- JSON 引擎格式尚未冻结（v1/v2 已实现，仍可能随版本改动）。
 - 项目 0.x：不承诺磁盘格式兼容；升级以 `dump --ddl` + 重灌为路径。
 
 ## 9. FIFO 引擎（main.mq）

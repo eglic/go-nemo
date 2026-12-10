@@ -1,6 +1,6 @@
 # 多 Space 架构设计（0.4）
 
-状态：**架构冻结；Phase 1 路由骨架、Phase 2 NemoSpace 已实现，仍单 space。**本文只定抽象和边界，不描述当前补丁式实现。
+状态：**架构冻结；Phase 1 路由骨架、Phase 2 NemoSpace 已实现，Phase 3 进行中（自定义 NEMO space 只能打开空文件，尚无表路由）。**本文只定抽象和边界，不描述当前补丁式实现。
 表分区、跨引擎表移动不在范围内。
 
 ## 1. 目标
@@ -28,7 +28,7 @@
 - NEMO 只有 `DB.pf` 一个 `PagedFile`，表、索引、页、WAL、checkpoint 都绑定它；
 - JSON/FIFO 各一个全局实例；
 - master 有 tablespace/table 记录，但执行器没有按它路由；
-- 自定义 space 只有 LOG ROTATE 真正创建文件；
+- NEMO 自定义 space 已能物化空 `PagedFile`（`CREATE NEMO SPACE` + `OpenNemoSpace`），但还不能建表；LOG ROTATE 能建文件；
 - 表定义在 master 与引擎本地 catalog 有重复，缺少统一校验。
 
 本设计完成后，上述“单实例”假设全部移除。
@@ -52,13 +52,13 @@ TableRef {
   name        string
   engine      EngineKind
   space_id    SpaceID
-  local_id    uint64
   version     uint64
 }
 ```
 
 - `TableRef` 是逻辑权威，存在 master.ms；
-- `local_id` 是 space 文件内物理对象 ID；
+- `Space.id` 由 master 分配并持久化在 space 记录里（内置 space 固定：NEMO main = 1；自定义 space 从 2 起递增），space 文件本身不存 id，身份只来自 master；
+- 本地 catalog 以 `object_id` 为键，不存 schema 名也不存表名；不再有独立的 `local_id`，space 内句柄编号只存在于本地 catalog；
 - `schema` 只在 master，engine 本地 catalog 不依赖 schema 名；
 - 表名/schema 重命名只改 master，不动物理对象。
 
@@ -121,7 +121,7 @@ wal/
 - 本地物理 catalog：表根、索引根、空闲位图；
 - 表记录页；
 - 每表独立的 B+ 树根/索引根；
-- 不存 schema 名，只存 `object_id`/`local_id`。
+- 不存 schema 名和表名，只存 `object_id` 到表根/索引根的映射。
 
 ### 5.2 全局 WAL
 
@@ -138,8 +138,14 @@ TxnAbort(txid)
 - page image 按 `space_id` 路由到对应 `PagedFile`；
 - commit 一次 fsync；
 - 崩溃恢复扫描一个 WAL，按 space 重放/回滚；
-- 每个 space header 记录自己的 LSN；全局 checkpoint LSN 在 master/全局位置；
+- 每个 space header 记录自己的 LSN；全局 checkpoint 指针固定在 `master.nm`（32B，见 encoding §3.5）；
 - 不允许每个 space 单独 commit，也不允许“先提交 A 再提交 B”。
+
+checkpoint 顺序：刷脏页 → 写各 space header 的 `CheckpointLSN` → 写全局 checkpoint 状态记录 →
+写 `master.nm` → 截断 WAL。恢复起点是 `master.nm` 指向的 checkpoint 状态；WAL 可截断的
+上限取各 space header 与 `master.nm` 的最小值。checkpoint end 的脏页表必须带 `SpaceID`
+（`{SpaceID, PageID, RecLSN}`），否则两个 space 的同一 PageID 会互相覆盖；不把 checkpoint
+LSN 写进 master.ms，避免每次 checkpoint 重写全量注册表。
 
 ### 5.3 页缓存
 
@@ -149,7 +155,8 @@ TxnAbort(txid)
 (spaceID, pageID)
 ```
 
-页缓存、脏页表、free page bitmap 都按 space 隔离。
+页缓存、脏页表、free page bitmap 都按 space 隔离。各 space 页大小可以不同（master 的 space
+记录里有 `page_size`），缓存项要按页大小分组或按 space 取页大小，不能全局假设 8192。
 
 ### 5.4 事务与 MVCC
 
@@ -158,7 +165,12 @@ TxnAbort(txid)
 - 写集按 space 分组，但统一提交；
 - 跨 space JOIN 走 tableRouter，读取各 space 的同一快照；
 - 跨 space 写必须全部成功或全部回滚；
-- DDL 的 master 提交与 NEMO 页提交分开：先保证物理对象隐藏创建，再提交 master，最后激活。
+- DDL 的 master 提交与 NEMO 页提交分开，用 `state` 标记阶段：
+  1. 先在 master 登记 `state=creating`；
+  2. 再在目标 space 的本地 catalog 建物理对象；
+  3. 最后把 master 记录改成 `state=active`；
+- 崩溃恢复按状态修复：master=`creating` 且本地有对象 → 补成 `active`；master=`creating` 且本地没有 → 删除 master 记录并告警；master=`active` 但本地缺对象 → 拒绝打开（见 §8）；
+- space 状态机：`empty`（还没表）→ `active`；`DROP SPACE` 只允许 `empty`。
 
 ### 5.5 checkpoint / recovery / VACUUM
 
@@ -203,15 +215,15 @@ CREATE FIFO TABLE q (...) IN FIFO SPACE ts4;
 1. 读 `master.ms` + M*.wal；
 2. 校验 space 文件存在、引擎 magic、页大小；
 3. 按需打开 space；
-4. 校验每个 `TableRef` 的 `object_id/local_id`；
+4. 校验每个 `TableRef` 的 `object_id` 在目标 space 的本地 catalog 中存在；
 5. 建立 tableRouter；
 6. 执行 NEMO 全局 WAL 恢复；
 7. 构建页缓存/row window。
 
 冲突处理：
 
-- master 有表、本地没有：报错，不自动建；
-- 本地有表、master 没有：标记 orphan，启动 GC；
+- master 有表、本地没有：`active` 才报错，不自动建；`creating` 按 §5.4 修复；
+- 本地有表、master 没有：标记 orphan，启动时移入隔离区（改名保留，不直接删），人工确认后回收；
 - object_id 不一致：拒绝打开，要求人工修复；
 - 同名表跨引擎：由 master 唯一键 `(schema,name)` 拒绝；
 - 同名 space：由 `(engine,name)` 唯一键拒绝。
@@ -220,8 +232,8 @@ CREATE FIFO TABLE q (...) IN FIFO SPACE ts4;
 
 archive 必须：
 
-- 包含 `master.ms`；
-- 包含所有 space 文件（默认、自定义、LOG archive）；
+- 包含 `master.ms` 与 `master.nm`；
+- 包含 master 登记的全部 space 文件（默认、自定义、LOG archive），未登记的同扩展名文件不入档；
 - 不包含 `wal/`、`lock`；
 - extract 后按 master 重建 SpaceManager；
 - 外部 SQLite `.db` 不打包，部署时单独提供。
@@ -240,8 +252,8 @@ archive 必须：
 - 仍只有默认 space，行为不变；
 - 全量回归通过。
 
-当前：`ResolveTable` / `ResolveQualifiedTable` / `Spaces()` 已实现，`LocalID` 暂用 object_id 占位；
-尚未接 read/write 路由。
+当前：`ResolveTable` / `ResolveQualifiedTable` / `Spaces()` 已实现；`TableRef.LocalID` 是过渡
+占位字段（等于 object_id），Phase 3 删除；尚未接 read/write 路由。
 
 ### Phase 2：NEMO 单 space 拆分
 
@@ -252,13 +264,15 @@ archive 必须：
 
 ### Phase 3：NEMO 多 space + 全局 WAL
 
-- WAL space_id；✅ 页图载荷已带 SpaceID（仍单 space）
+- WAL space_id；✅ 页图载荷已带 SpaceID（仍只写 1）；checkpoint 脏页表待改
 - NemoSpace 文件物化/SpaceManager.OpenNemoSpace；✅ 仍只支持空自定义空间
 - 多 space 表路由/提交/恢复仍待做；
 - 多 PagedFile；
 - 跨 space 事务/JOIN；
 - DDL `IN SPACE`；
-- recovery/checkpoint/VACUUM。
+- recovery/checkpoint/VACUUM；
+- 全局 checkpoint 指针固定 `master.nm`（§5.2）；
+- DDL `state` 状态机（§5.4）。
 
 ### Phase 4：JSON/FIFO 多 space
 
@@ -286,3 +300,10 @@ archive 必须：
 | 跨引擎表移动 | 不支持 |
 | 表分区 | 不在范围 |
 | 旧库迁移 | 不做，删除重建 |
+
+## 12 待决问题
+
+- 多文件锁语义：`lock` 仍是目录级独占；多 space 的打开顺序、部分 space 损坏时的启动策略未定；
+- 本地 catalog 格式演进：自定义 space 内的 NST1/NCT1 是否升版本；`state` 精确匹配要求自定义 space 文件与当前版本同版；
+- 每个 space header 的 `DatabaseID` 与 master 记录的校验规则；
+- 自定义 space 内已有表时 `OpenNemoSpace` 的加载路径（当前直接拒绝）。
