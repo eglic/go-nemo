@@ -131,3 +131,52 @@ func (d *DB) fifoQueuesIfAny() []FIFOQueueInfo {
 	infos, _ := d.FIFOQueues()
 	return infos
 }
+
+// isFIFOQueue reports whether name resolves to a FIFO queue.
+func (d *DB) isFIFOQueue(name string) bool {
+	_, _, ok, err := d.fifoQueueForRead(name)
+	return err == nil && ok
+}
+
+// fifoRelationCounts walks a SELECT tree and counts FIFO vs other relations.
+func (d *DB) fifoRelationCounts(s *xselect) (fifo, other int) {
+	if s == nil {
+		return 0, 0
+	}
+	for _, f := range s.From {
+		if f.Sub != nil {
+			a, b := d.fifoRelationCounts(f.Sub)
+			fifo += a
+			other += b
+			continue
+		}
+		if d.isFIFOQueue(f.Name) {
+			fifo++
+		} else {
+			other++
+		}
+	}
+	for _, cte := range s.CTEs {
+		a, b := d.fifoRelationCounts(cte.Query)
+		fifo += a
+		other += b
+	}
+	a, b := d.fifoRelationCounts(s.SetRight)
+	return fifo + a, other + b
+}
+
+// checkFIFOMixing rejects joins/mixed relations involving FIFO queues: FIFO is
+// an independent engine with its own transactions and snapshots.
+func (d *DB) checkFIFOMixing(s *xselect) error {
+	fifo, other := d.fifoRelationCounts(s)
+	if fifo == 0 {
+		return nil
+	}
+	if other > 0 {
+		return wrapError(ErrorInvalid, ErrInvalid, "FIFO tables cannot be joined with other tables/engines")
+	}
+	if fifo > 1 {
+		return wrapError(ErrorInvalid, ErrInvalid, "FIFO tables cannot be joined with other tables/engines")
+	}
+	return nil
+}

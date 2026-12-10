@@ -102,3 +102,47 @@ func filepathDir(t *testing.T, db *DB) string {
 	t.Helper()
 	return db.dir
 }
+
+// TestFIFONoJoinOrMixedTx pins the independence rule: FIFO cannot join other
+// tables/engines nor participate in NEMO transactions.
+func TestFIFONoJoinOrMixedTx(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY, v VARCHAR(20))", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (1,'x')", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE q (id BIGINT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO q (id) VALUES (1)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Query(ctx, "SELECT q.id FROM q, t", nil); err == nil ||
+		!strings.Contains(strings.ToLower(err.Error()), "joined") {
+		t.Fatalf("FIFO join accepted: %v", err)
+	}
+	if _, err := db.Query(ctx, "SELECT q.id FROM q JOIN t ON 1=1", nil); err == nil {
+		t.Fatal("FIFO JOIN accepted")
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO t SELECT id, 'x' FROM q", nil); err == nil {
+		t.Fatal("INSERT from FIFO into NEMO accepted")
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO q SELECT id FROM t", nil); err == nil {
+		t.Fatal("INSERT into FIFO from NEMO accepted")
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Query(ctx, "SELECT * FROM q", nil); err == nil {
+		t.Fatal("FIFO read inside explicit NEMO transaction accepted")
+	}
+	_ = tx.Rollback()
+}

@@ -1119,7 +1119,15 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		if tx != nil && !tx.implicit {
 			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
 		}
+		if s.Select != nil {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "INSERT INTO FIFO cannot read from another table/engine")
+		}
 		return d.fifoInsertSQL(f, q, s, args)
+	}
+	if s.Select != nil {
+		if fifo, _ := d.fifoRelationCounts(s.Select); fifo > 0 {
+			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "cannot INSERT from FIFO into another engine")
+		}
 	}
 	if eng, c, ok := d.jsonCollection(s.Table); ok {
 		if tx != nil {
@@ -2086,6 +2094,14 @@ func (d *DB) materializeCTEs(ctx context.Context, ctes []xcte, args []any, tx *T
 }
 
 func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (ResultSet, error) {
+	if err := d.checkFIFOMixing(s); err != nil {
+		return ResultSet{}, err
+	}
+	if tx != nil && !tx.implicit {
+		if fifo, _ := d.fifoRelationCounts(s); fifo > 0 {
+			return ResultSet{}, wrapError(ErrorInvalid, ErrInvalid, "FIFO tables do not support explicit transactions")
+		}
+	}
 	if err := d.materializeCTEs(ctx, s.CTEs, args, tx); err != nil {
 		return ResultSet{}, err
 	}
