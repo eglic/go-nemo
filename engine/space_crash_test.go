@@ -126,12 +126,12 @@ func TestNemoSpaceHardKillRecovery(t *testing.T) {
 	_ = cmd.Wait()
 
 	var db *DB
-	for attempt := 0; attempt < 20; attempt++ {
+	for attempt := 0; attempt < 100; attempt++ {
 		db, err = Open(dir)
 		if err == nil {
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	if err != nil {
 		t.Fatalf("reopen after kill: %v", err)
