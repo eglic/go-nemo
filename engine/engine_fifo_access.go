@@ -18,14 +18,17 @@ func (d *DB) FIFOEngine() (*fifoEngine, error) {
 	if d.fifoEng != nil {
 		return d.fifoEng, nil
 	}
+	var f *fifoEngine
+	var err error
 	if d.readOnly {
-		return nil, wrapError(ErrorReadOnly, ErrReadOnly, "FIFO engine requires a read-write database")
+		f, err = openFIFOEngineReadOnly(d.dir)
+	} else {
+		size := d.fifoPageSizeOption
+		if size == 0 {
+			size = fifoDefaultPageSize
+		}
+		f, err = openFIFOEngine(d.dir, size)
 	}
-	size := d.fifoPageSizeOption
-	if size == 0 {
-		size = fifoDefaultPageSize
-	}
-	f, err := openFIFOEngine(d.dir, size)
 	if err != nil {
 		return nil, err
 	}
@@ -95,9 +98,6 @@ func (d *DB) fifoQueueForRead(name string) (*fifoEngine, *fifoQueue, bool, error
 // FIFOQueues returns queue definitions for Web/CLI introspection. Read-only
 // handles report none until FIFO read-only open is implemented.
 func (d *DB) FIFOQueues() ([]FIFOQueueInfo, error) {
-	if d.readOnly {
-		return nil, nil
-	}
 	f := d.fifoEngineIfExists()
 	if f == nil {
 		return nil, nil
@@ -124,9 +124,6 @@ func (d *DB) FIFOQueues() ([]FIFOQueueInfo, error) {
 
 // fifoQueuesIfAny is the metadata helper; it opens FIFO only if it exists.
 func (d *DB) fifoQueuesIfAny() []FIFOQueueInfo {
-	if d.readOnly {
-		return nil
-	}
 	f := d.fifoEngineIfExists()
 	if f == nil {
 		return nil

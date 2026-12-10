@@ -402,3 +402,42 @@ func TestFIFOCollectionPages(t *testing.T) {
 		t.Fatalf("fifo table page = %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestFIFOReadOnlyWeb checks read-only Web lists and renders FIFO queues.
+func TestFIFOReadOnlyWeb(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `CREATE FIFO TABLE q (id BIGINT)`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO q (id) VALUES (1)`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := engine.OpenWithOptions(dir, engine.OpenOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	srv, err := New(Config{DB: ro, Dir: dir, Bind: "127.0.0.1", Port: 0, ReadOnly: true, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.routes()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") {
+		t.Fatalf("readonly schema = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/q", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 队列只读查看") {
+		t.Fatalf("readonly fifo table = %d", rec.Code)
+	}
+}

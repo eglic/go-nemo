@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,4 +65,23 @@ func removeWALSegments(walDir, prefix string) {
 		}
 		_ = os.Remove(filepath.Join(walDir, e.Name()))
 	}
+}
+
+// ensurePagedWALClean rejects read-only opens when a paged engine's WAL may
+// still need replay (recovery writes pages).
+func ensurePagedWALClean(walDir, prefix, name string) error {
+	if _, err := os.ReadDir(walDir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	records, _, _, err := readWALRecordsFor(walDir, prefix)
+	if err != nil {
+		return fmt.Errorf("%s WAL needs recovery: %w", name, err)
+	}
+	if len(records) > 0 {
+		return fmt.Errorf("%s WAL has %d record(s); open the database writable once to recover before using read-only mode", name, len(records))
+	}
+	return nil
 }

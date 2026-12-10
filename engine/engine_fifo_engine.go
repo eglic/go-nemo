@@ -111,6 +111,33 @@ func openFIFOEngine(dir string, pageSize int) (*fifoEngine, error) {
 	return f, nil
 }
 
+// openFIFOEngineReadOnly opens fifo.nm without write access. A non-empty F WAL
+// must be recovered by a writable open first.
+func openFIFOEngineReadOnly(dir string) (*fifoEngine, error) {
+	path := fifoEnginePath(dir)
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	walDir := filepath.Join(dir, "wal")
+	if err := ensurePagedWALClean(walDir, walPrefixFIFO, "FIFO"); err != nil {
+		return nil, err
+	}
+	pf, err := openPagedFileReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := pf.initFreePages(); err != nil {
+		_ = pf.file.Close()
+		return nil, err
+	}
+	f := &fifoEngine{dir: dir, pf: pf, readOnly: true, queues: make(map[string]*fifoQueue)}
+	if err := f.loadCatalog(); err != nil {
+		_ = pf.file.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 func (f *fifoEngine) logPageWrite(id uint64, before, after Page) (uint64, error) {
 	payload := makePageImagePayload(id, before, after)
 	return f.wal.appendBatched(walTypePageWrite, f.walTxn, payload)
@@ -164,6 +191,10 @@ func (f *fifoEngine) Close() error {
 	f.readMu.Lock()
 	defer f.readMu.Unlock()
 	f.closed = true
+	if f.readOnly {
+		f.pf.setWALHook(nil)
+		return f.pf.close()
+	}
 	if err := f.pf.persistFreeBitmap(); err != nil {
 		_ = f.pf.file.Close()
 		return err

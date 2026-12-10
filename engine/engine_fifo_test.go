@@ -100,3 +100,41 @@ func TestFIFOEnginePageSizeAndDBOption(t *testing.T) {
 	}
 	_ = filepath.Join(dir, "fifo.nm")
 }
+
+// TestFIFOReadOnly covers read-only SELECT/PEEK and rejected writes.
+func TestFIFOReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE q (id BIGINT, name VARCHAR(20))", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO q (id,name) VALUES (1,'a')", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenWithOptions(dir, OpenOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	rs, err := ro.Query(ctx, "SELECT id, name FROM q", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 1 {
+		t.Fatalf("readonly select = %v (err %v)", rs.Rows, err)
+	}
+	queues, err := ro.FIFOQueues()
+	if err != nil || len(queues) != 1 || queues[0].Name != "q" {
+		t.Fatalf("FIFOQueues = %v (err %v)", queues, err)
+	}
+	if _, err := ro.Exec(ctx, "INSERT INTO q (id,name) VALUES (2,'b')", nil); err == nil {
+		t.Fatal("write in readonly FIFO succeeded")
+	}
+	if _, err := ro.Query(ctx, "FIFO POP q LIMIT 1", nil); err == nil {
+		t.Fatal("POP in readonly FIFO succeeded")
+	}
+}

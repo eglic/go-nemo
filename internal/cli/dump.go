@@ -76,10 +76,28 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			printError(stderr, err)
 			return exitError
 		}
+		if err := writeFIFODDL(ctx, db, out); err != nil {
+			printError(stderr, err)
+			return exitError
+		}
 		return exitOK
 	}
 
 	if strings.EqualFold(*format, "sql") {
+		fifoQueues, err := db.FIFOQueues()
+		if err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		for _, q := range fifoQueues {
+			if strings.EqualFold(q.Name, *table) {
+				if err := writeFIFODataSQL(ctx, db, q, out); err != nil {
+					printError(stderr, err)
+					return exitError
+				}
+				return exitOK
+			}
+		}
 		jsonCols, err := db.JSONCollections()
 		if err != nil {
 			printError(stderr, err)
@@ -451,6 +469,70 @@ func writeJSONDataSQL(ctx context.Context, db *engine.DB, name string, w io.Writ
 			continue
 		}
 		batch = append(batch, "("+quoteSQL(row[0].String())+")")
+		if len(batch) >= dumpBatchRows {
+			flush()
+		}
+	}
+	flush()
+	return nil
+}
+
+func fifoDDLType(c engine.ColumnInfo) string {
+	typ := c.Type
+	if (strings.EqualFold(typ, "VARCHAR") || strings.EqualFold(typ, "CHAR")) && c.Length > 0 {
+		typ = fmt.Sprintf("%s(%d)", typ, c.Length)
+	}
+	return typ
+}
+
+func fifoTableDDL(q engine.FIFOQueueInfo) string {
+	cols := make([]string, 0, len(q.Columns))
+	for _, c := range q.Columns {
+		part := c.Name + " " + fifoDDLType(c)
+		if !c.Nullable {
+			part += " NOT NULL"
+		}
+		cols = append(cols, part)
+	}
+	return "CREATE FIFO TABLE " + q.Name + " (\n  " + strings.Join(cols, ",\n  ") + "\n);"
+}
+
+func writeFIFODDL(ctx context.Context, db *engine.DB, w io.Writer) error {
+	queues, err := db.FIFOQueues()
+	if err != nil {
+		return err
+	}
+	for _, q := range queues {
+		fmt.Fprintln(w, fifoTableDDL(q))
+	}
+	return nil
+}
+
+// writeFIFODataSQL dumps queued rows; FIFO statements do not use explicit
+// transactions, so rows are emitted as standalone multi-row INSERTs.
+func writeFIFODataSQL(ctx context.Context, db *engine.DB, q engine.FIFOQueueInfo, w io.Writer) error {
+	names := make([]string, len(q.Columns))
+	for i, c := range q.Columns {
+		names[i] = c.Name
+	}
+	rs, err := db.Query(ctx, "SELECT "+strings.Join(names, ", ")+" FROM "+q.Name, nil)
+	if err != nil {
+		return err
+	}
+	batch := make([]string, 0, dumpBatchRows)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		fmt.Fprintf(w, "INSERT INTO %s (%s) VALUES %s;\n", q.Name, strings.Join(names, ", "), strings.Join(batch, ",\n  "))
+		batch = batch[:0]
+	}
+	for _, row := range rs.Rows {
+		vals := make([]string, len(row))
+		for i, v := range row {
+			vals[i] = sqlLiteral(v)
+		}
+		batch = append(batch, "("+strings.Join(vals, ", ")+")")
 		if len(batch) >= dumpBatchRows {
 			flush()
 		}

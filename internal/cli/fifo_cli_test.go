@@ -55,4 +55,31 @@ INSERT INTO q (id,name) VALUES (1,'a'),(2,'b');`); code != exitOK {
 	if !strings.Contains(vars.String(), "2048") {
 		t.Fatalf("fifo page size = %s", vars.String())
 	}
+
+	// dump --ddl/--data → 新库回灌，FIFO 顺序保持
+	ddlPath := filepath.Join(dir, "fifo-ddl.sql")
+	dataPath := filepath.Join(dir, "fifo-data.sql")
+	if code := runCLI(ctx, []string{"dump", dbArg, "--ddl", "-o", ddlPath}); code != exitOK {
+		t.Fatalf("dump ddl = %d", code)
+	}
+	if code := runCLI(ctx, []string{"dump", dbArg, "--data", "--table", "q", "-o", dataPath}); code != exitOK {
+		t.Fatalf("dump data = %d", code)
+	}
+	restored2 := filepath.Join(dir, "restored2")
+	if code := runCLIInput(ctx, []string{"--create", restored2}, ""); code != exitOK {
+		t.Fatalf("create restored2 = %d", code)
+	}
+	if code := runCLI(ctx, []string{"-f", ddlPath, restored2}); code != exitOK {
+		t.Fatalf("replay ddl = %d", code)
+	}
+	if code := runCLI(ctx, []string{"-f", dataPath, restored2}); code != exitOK {
+		t.Fatalf("replay data = %d", code)
+	}
+	var first bytes.Buffer
+	if code := runCLIWith(ctx, []string{"-c", "FIFO POP q LIMIT 1", restored2}, &first); code != exitOK {
+		t.Fatalf("replayed pop = %d", code)
+	}
+	if !strings.Contains(first.String(), "a") {
+		t.Fatalf("replayed order = %s", first.String())
+	}
 }
