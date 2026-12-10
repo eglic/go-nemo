@@ -89,7 +89,7 @@ SELECT __id, __version FROM c;
 ## FIFO 表
 
 ```sql
-CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20));
+CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20)) CAPACITY 10000 DELAY 3;
 INSERT INTO jobs (id, name) VALUES (1, 'a');
 SELECT * FROM jobs;          -- 只读，不消费
 FIFO PEEK jobs LIMIT 10;

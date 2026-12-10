@@ -15,19 +15,34 @@
 | 只读打开 | ✅ 只读页文件；F WAL 非空时拒绝并提示先可写恢复 |
 | 元数据 | 文件 header `MetadataRootPage` 指向 `FSC1` 目录链 |
 
-`FSC1` 目录保存每个队列的名称、列定义、B+ 树根、NextSeq、Count。
+`FSC1` 目录（v2）保存每个队列的名称、列定义、B+ 树根、NextSeq、Count、Capacity、DelaySeconds；
+v1 旧目录按默认值（10000 条 / 3 秒）读取。
+
+## 容量与延迟
+
+建表时可指定，写入 `FSC1` 元数据：
+
+| 选项 | 默认 | 范围/行为 |
+| :-- | :-- | :-- |
+| `CAPACITY n` | 10000 条 | 1..1,000,000,000；队列满时 `INSERT` 报 `FIFO queue ... is full`（多行 INSERT 整条拒绝） |
+| `DELAY n` | 3 秒 | 0..3600；消息入队后 n 秒才可被 `FIFO PEEK/POP` 看到 |
+
+- `DELAY` 是严格 FIFO：队头未到期时，`FIFO PEEK/POP` 返回空，不会跳过队头取后面的消息；
+- `SELECT * FROM q` 是管理视图，**能看到未到期消息**（不消费、不受 delay 限制）；
+- 不做 TTL（过期删除属于 KV 的职责）；`FIFO STAT` 返回 `delayed` 计数便于观察阻塞。
 
 ## SQL
 
 ```sql
-CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20));   -- main schema
+CREATE FIFO TABLE jobs (id BIGINT, name VARCHAR(20))
+  CAPACITY 10000 DELAY 3;      -- 都可省略，缺省 10000 条 / 3 秒
 INSERT INTO jobs (id, name) VALUES (1, 'a'), (2, 'b');
 
 SELECT * FROM jobs;              -- 只读查阅（管理/监控），不消费
 SELECT __seq, id FROM jobs;      -- 隐藏列显式可见
 FIFO PEEK jobs LIMIT 10;         -- 只读查看
 FIFO POP  jobs LIMIT 1;          -- 破坏性出队，返回被取出的行
-FIFO STAT jobs;                  -- name/count/next_seq
+FIFO STAT jobs;                  -- name/count/next_seq/capacity/delay_seconds/delayed
 DROP FIFO TABLE jobs;
 ```
 
@@ -59,7 +74,7 @@ DROP FIFO TABLE jobs;
 ## 归档与导出
 
 - `archive` 成员已加入 `fifo.nm`（格式版本 4）；只搬 FIFO 时复制 `fifo.nm` + `wal/F*.wal`，目标目录仍需一个可打开的 `data.nm`；
-- `dump --ddl` 输出 `CREATE FIFO TABLE ...`；
+- `dump --ddl` 输出 `CREATE FIFO TABLE ... CAPACITY n DELAY n`；
 - `dump --data --table <队列>` 输出按 seq 顺序的 `INSERT INTO ... (列...) VALUES ...`，可 `-f` 回灌；
 - 只读 Web（`--readonly`）可以列队列并只读浏览表页。
 
