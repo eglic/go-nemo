@@ -1308,13 +1308,19 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		if len(cols) == 0 {
 			cols = []string{s.NewName}
 		}
-		if len(cols) > 1 && s.Unique {
-			d.mu.Unlock()
-			return Result{}, fmt.Errorf("composite UNIQUE indexes are not supported")
-		}
 		for _, col := range cols {
-			unique := s.Unique && len(cols) == 1
-			if err := validateIndexColumn(t, col, unique); err != nil {
+			if err := validateIndexColumn(t, col, false); err != nil {
+				d.mu.Unlock()
+				return Result{}, err
+			}
+		}
+		if s.Unique {
+			if len(cols) == 1 {
+				if err := validateIndexColumn(t, cols[0], true); err != nil {
+					d.mu.Unlock()
+					return Result{}, err
+				}
+			} else if err := validateCompositeUnique(t, cols); err != nil {
 				d.mu.Unlock()
 				return Result{}, err
 			}

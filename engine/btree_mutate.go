@@ -17,6 +17,7 @@ package engine
 
 import (
 	"sort"
+	"strings"
 )
 
 // btreePut inserts key with sorted unique values (multikey path index ids).
@@ -450,6 +451,42 @@ func (pf *PagedFile) btreePrefix(root uint64, prefix []byte) ([]uint64, error) {
 		}
 	}
 	return out, nil
+}
+
+// btreeScanPrefix walks the leaf chain from the prefix position and invokes fn
+// for every key that starts with prefix. Returning false stops the scan.
+func (pf *PagedFile) btreeScanPrefix(root uint64, prefix string, fn func(key string, ids []uint64) bool) error {
+	if root == 0 {
+		return nil
+	}
+	node, err := pf.btreeFindLeaf(root, prefix)
+	if err != nil {
+		return err
+	}
+	for node != nil {
+		for _, e := range node.entries {
+			if strings.HasPrefix(e.key, prefix) {
+				if !fn(e.key, e.rowIDs) {
+					return nil
+				}
+				continue
+			}
+			if e.key > prefix {
+				return nil
+			}
+		}
+		if !validPageID(node.next) {
+			return nil
+		}
+		p, err := pf.readPage(node.next)
+		if err != nil {
+			return err
+		}
+		if node, err = btreeNodeFromPage(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func hasPrefixBytes(b, prefix []byte) bool {

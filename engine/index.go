@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -102,6 +103,42 @@ func encodeCompositeKey(values []Value) (string, bool) {
 		fmt.Fprintf(&b, "%d:%s", len(k), k)
 	}
 	return b.String(), true
+}
+
+// splitIndexKey decodes a length-prefixed composite key into its parts.
+func splitIndexKey(key string) ([]string, bool) {
+	parts := make([]string, 0, 4)
+	for len(key) > 0 {
+		i := strings.IndexByte(key, ':')
+		if i <= 0 {
+			return nil, false
+		}
+		n, err := strconv.Atoi(key[:i])
+		if err != nil || n < 0 || i+1+n > len(key) {
+			return nil, false
+		}
+		parts = append(parts, key[i+1:i+1+n])
+		key = key[i+1+n:]
+	}
+	return parts, true
+}
+
+// tailRangeMatch compares one decoded composite-key part against a range probe.
+func tailRangeMatch(part string, p *indexProbe) bool {
+	cmp := compareIndexKeys(part, indexValueKey(p.tailLo))
+	switch p.tailOp {
+	case ">":
+		return cmp > 0
+	case ">=":
+		return cmp >= 0
+	case "<":
+		return cmp < 0
+	case "<=":
+		return cmp <= 0
+	case "BETWEEN":
+		return cmp >= 0 && compareIndexKeys(part, indexValueKey(p.tailHi)) <= 0
+	}
+	return false
 }
 
 // indexRowKey resolves idx's columns against a row; ok=false means the row is
@@ -223,6 +260,46 @@ func validateIndexColumn(t *Table, column string, unique bool) error {
 	return nil
 }
 
+// validateCompositeUnique scans existing rows for duplicate composite keys
+// before a multi-column UNIQUE index is created.
+func validateCompositeUnique(t *Table, columns []string) error {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	idx := make([]int, 0, len(columns))
+	for _, name := range columns {
+		ci := -1
+		for j, c := range t.Cols {
+			if strings.EqualFold(c.Name, name) {
+				ci = j
+				break
+			}
+		}
+		if ci < 0 {
+			return fmt.Errorf("index column %q does not exist", name)
+		}
+		idx = append(idx, ci)
+	}
+	seen := map[string]bool{}
+	for i := range t.Rows {
+		if !isRowVisible(t.Flags, i) {
+			continue
+		}
+		row, err := t.rowAt(i)
+		if err != nil {
+			continue
+		}
+		key, ok := compositeKey(row, idx)
+		if !ok {
+			continue
+		}
+		if seen[key] {
+			return fmt.Errorf("cannot create unique index: duplicate value in (%s)", strings.Join(columns, ", "))
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 func invalidateIndexCache(t *Table) {
 	t.mu.Lock()
 	t.indexCache = nil
@@ -315,9 +392,15 @@ type indexProbe struct {
 	// columns/values are set for a composite equality probe.
 	columns []string
 	values  []Value
-	op      string
-	lo      Value
-	hi      Value
+	// tailColumn/tailOp/tailLo/tailHi describe an optional range on the next
+	// column after the equality prefix ("a=? AND b>?" / "a=? AND b BETWEEN ..").
+	tailColumn string
+	tailOp     string
+	tailLo     Value
+	tailHi     Value
+	op         string
+	lo         Value
+	hi         Value
 }
 
 func indexMatchesProbe(idx *IndexMeta, probe *indexProbe) bool {
@@ -419,8 +502,87 @@ func collectEqualityPredicates(e xexpr, alias, table string, env *evalEnv, out m
 	out[strings.ToLower(col.Name)] = v
 }
 
-// probeComposite matches an AND of equalities covering every column of a
-// composite index (the common "WHERE a = ? AND b = ?" primary-key lookup).
+// rangePred is one column range extracted from WHERE.
+type rangePred struct {
+	op string
+	lo Value
+	hi Value
+}
+
+// collectRangePredicates flattens AND-ed col op literal ranges.
+func collectRangePredicates(e xexpr, alias, table string, env *evalEnv, out map[string]rangePred) {
+	if b, ok := e.(*binaryExpr); ok {
+		if b.Op == "AND" {
+			collectRangePredicates(b.L, alias, table, env, out)
+			collectRangePredicates(b.R, alias, table, env, out)
+			return
+		}
+		flip := map[string]string{"<": ">", "<=": ">=", ">": "<", ">=": "<="}
+		op := b.Op
+		switch op {
+		case ">", ">=", "<", "<=":
+		default:
+			return
+		}
+		var col *colExpr
+		var valueExpr xexpr
+		if c, ok := b.L.(*colExpr); ok {
+			col, valueExpr = c, b.R
+		} else if c, ok := b.R.(*colExpr); ok {
+			col, valueExpr = c, b.L
+			if f, ok := flip[op]; ok {
+				op = f
+			}
+		} else {
+			return
+		}
+		switch valueExpr.(type) {
+		case *litExpr, *paramExpr:
+		default:
+			return
+		}
+		if col.Table != "" && !strings.EqualFold(col.Table, alias) && !strings.EqualFold(col.Table, table) {
+			return
+		}
+		v, err := evalX(valueExpr, &rowCtx{}, env)
+		if err != nil {
+			return
+		}
+		out[strings.ToLower(col.Name)] = rangePred{op: op, lo: v}
+		return
+	}
+	if bt, ok := e.(*betweenExpr); ok && !bt.Not {
+		col, ok := bt.E.(*colExpr)
+		if !ok {
+			return
+		}
+		switch bt.Lo.(type) {
+		case *litExpr, *paramExpr:
+		default:
+			return
+		}
+		switch bt.Hi.(type) {
+		case *litExpr, *paramExpr:
+		default:
+			return
+		}
+		if col.Table != "" && !strings.EqualFold(col.Table, alias) && !strings.EqualFold(col.Table, table) {
+			return
+		}
+		lo, err := evalX(bt.Lo, &rowCtx{}, env)
+		if err != nil {
+			return
+		}
+		hi, err := evalX(bt.Hi, &rowCtx{}, env)
+		if err != nil {
+			return
+		}
+		out[strings.ToLower(col.Name)] = rangePred{op: "BETWEEN", lo: lo, hi: hi}
+	}
+}
+
+// probeComposite matches an AND of equalities covering a prefix of a composite
+// index, optionally followed by a range on the next column.
 func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
 	if len(s.From) != 1 || s.From[0].Sub != nil {
 		return nil
@@ -431,7 +593,10 @@ func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
 	}
 	eq := map[string]Value{}
 	collectEqualityPredicates(s.Where, alias, s.From[0].Name, env, eq)
-	// Prefer the longest composite prefix covered by the WHERE equalities.
+	ranges := map[string]rangePred{}
+	collectRangePredicates(s.Where, alias, s.From[0].Name, env, ranges)
+	// Prefer the longest composite prefix covered by the WHERE equalities;
+	// when the next column has a range predicate, scan that prefix and filter.
 	bestLen := 0
 	var best *indexProbe
 	for _, idx := range d.tableIndexes(s.From[0].Name) {
@@ -446,15 +611,26 @@ func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
 			}
 			k++
 		}
-		if k == 0 || k <= bestLen {
+		if k == 0 || k < bestLen {
 			continue
 		}
 		values := make([]Value, k)
 		for i := 0; i < k; i++ {
 			values[i] = eq[strings.ToLower(cols[i])]
 		}
+		probe := &indexProbe{table: s.From[0].Name, columns: append([]string(nil), cols[:k]...), values: values, op: "="}
+		if k < len(cols) {
+			if rp, ok := ranges[strings.ToLower(cols[k])]; ok {
+				probe.tailColumn = cols[k]
+				probe.tailOp = rp.op
+				probe.tailLo = rp.lo
+				probe.tailHi = rp.hi
+			} else if k == bestLen {
+				continue
+			}
+		}
 		bestLen = k
-		best = &indexProbe{table: s.From[0].Name, columns: append([]string(nil), cols[:k]...), values: values, op: "="}
+		best = probe
 	}
 	return best
 }
@@ -624,6 +800,40 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 		} else if probe.op == "=" {
 			key = indexValueKey(probe.lo)
 		}
+		// Prefix equality + range on the next composite column: scan the prefix
+		// and filter the tail part (works for cache and B+ tree).
+		tailPos := -1
+		if probe.tailColumn != "" {
+			idxCols := idx.columns()
+			if len(idxCols) <= len(probe.columns) || !strings.EqualFold(idxCols[len(probe.columns)], probe.tailColumn) {
+				continue
+			}
+			tailPos = len(probe.columns)
+			var ok bool
+			key, ok = encodeCompositeKey(probe.values)
+			if !ok {
+				continue
+			}
+			prefix = true
+		}
+		if treeOK && validPageID(idx.RootPage) && tailPos >= 0 {
+			err := d.pagesOf(t).btreeScanPrefix(idx.RootPage, key, func(k string, ids []uint64) bool {
+				parts, ok := splitIndexKey(k)
+				if !ok || len(parts) <= tailPos || !tailRangeMatch(parts[tailPos], probe) {
+					return true
+				}
+				for _, id := range ids {
+					if pos, ok := rowPos[id]; ok {
+						out[pos] = true
+					}
+				}
+				return true
+			})
+			if err != nil {
+				continue
+			}
+			continue
+		}
 		if treeOK && validPageID(idx.RootPage) {
 			var ids []uint64
 			var err error
@@ -652,6 +862,23 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 		}
 		keys, ok := t.indexCache[idx.Name]
 		if !ok {
+			continue
+		}
+		if tailPos >= 0 {
+			for k, ids := range keys {
+				if !strings.HasPrefix(k, key) {
+					continue
+				}
+				parts, ok := splitIndexKey(k)
+				if !ok || len(parts) <= tailPos || !tailRangeMatch(parts[tailPos], probe) {
+					continue
+				}
+				for _, id := range ids {
+					if pos, ok := rowPos[id]; ok {
+						out[pos] = true
+					}
+				}
+			}
 			continue
 		}
 		if key != "" {
@@ -731,6 +958,11 @@ func (d *DB) compositeUniqueGroups(name string) [][]string {
 		}
 		for _, g := range shared.UniqueGroups {
 			groups = append(groups, append([]string(nil), g...))
+		}
+	}
+	for _, idx := range d.indexes {
+		if idx.Table == name && idx.Unique && len(idx.columns()) > 1 {
+			groups = append(groups, append([]string(nil), idx.columns()...))
 		}
 	}
 	d.mu.RUnlock()

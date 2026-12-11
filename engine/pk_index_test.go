@@ -234,7 +234,97 @@ func TestCreateCompositeIndex(t *testing.T) {
 	if !found {
 		t.Fatalf("catalog index columns = %+v", cat.Indexes)
 	}
-	if _, err := db.Exec(ctx, "CREATE UNIQUE INDEX ux_ab ON ci(a,b)", nil); err == nil {
-		t.Fatal("composite UNIQUE index accepted")
+	if _, err := db.Exec(ctx, "CREATE UNIQUE INDEX ux_ab ON ci(a,b)", nil); err != nil {
+		t.Fatalf("composite UNIQUE index rejected: %v", err)
+	}
+}
+
+func TestCompositePrefixTailRange(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE tr (a INTEGER, b INTEGER, v INTEGER, PRIMARY KEY (a, b))", nil); err != nil {
+		t.Fatal(err)
+	}
+	for a := 0; a < 3; a++ {
+		for b := 0; b < 10; b++ {
+			if _, err := db.Exec(ctx, "INSERT INTO tr VALUES (?, ?, ?)", []any{int64(a), int64(b), int64(a*100 + b)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	count := func(sql string, args []any) int64 {
+		t.Helper()
+		rs, err := db.Query(ctx, sql, args)
+		if err != nil || len(rs.Rows) != 1 {
+			t.Fatalf("%s: %v %v", sql, rs, err)
+		}
+		return rs.Rows[0][0].I
+	}
+	if got := count("SELECT count(*) FROM tr WHERE a = 1 AND b >= 5", nil); got != 5 {
+		t.Fatalf("b>=5 count = %d", got)
+	}
+	if got := count("SELECT count(*) FROM tr WHERE a = 1 AND b BETWEEN 2 AND 4", nil); got != 3 {
+		t.Fatalf("b between count = %d", got)
+	}
+	// Both the cache path and the tree path must use the index.
+	stmt, _ := parseX("SELECT v FROM tr WHERE a = 1 AND b > 6")
+	cand, table := db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if table != "tr" || len(cand) != 3 {
+		t.Fatalf("cache tail candidates = %d for %q, want 3", len(cand), table)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	cand, table = db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if table != "tr" || len(cand) != 3 {
+		t.Fatalf("tree tail candidates = %d for %q, want 3", len(cand), table)
+	}
+	if got := count("SELECT count(*) FROM tr WHERE a = 1 AND b > 6", nil); got != 3 {
+		t.Fatalf("tree tail count = %d", got)
+	}
+}
+
+func TestCompositeUniqueIndex(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE cu (a INTEGER, b INTEGER, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range [][3]int64{{1, 1, 1}, {1, 1, 2}} {
+		if _, err := db.Exec(ctx, "INSERT INTO cu VALUES (?, ?, ?)", []any{row[0], row[1], row[2]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(ctx, "CREATE UNIQUE INDEX ux_cu ON cu(a,b)", nil); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate backfill error = %v", err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM cu WHERE v = 2", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE UNIQUE INDEX ux_cu ON cu(a,b)", nil); err != nil {
+		t.Fatalf("create unique index: %v", err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO cu VALUES (1, 1, 3)", nil); err == nil || !strings.Contains(err.Error(), "UNIQUE") {
+		t.Fatalf("duplicate insert error = %v", err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO cu VALUES (2, 2, 4)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE cu SET a = 1, b = 1 WHERE a = 2 AND b = 2", nil); err == nil || !strings.Contains(err.Error(), "UNIQUE") {
+		t.Fatalf("duplicate update error = %v", err)
+	}
+	if _, err := db.Exec(ctx, "DROP INDEX ux_cu", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO cu VALUES (1, 1, 5)", nil); err != nil {
+		t.Fatalf("insert after drop: %v", err)
 	}
 }

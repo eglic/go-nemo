@@ -131,6 +131,18 @@ LOG 50 万/100 万行尚未跑。
 **页缓存**：每个引擎用 `NEMO_CACHE_SIZE` / `JSON_CACHE_SIZE` / `FIFO_CACHE_SIZE` 配字节预算
 （默认 16MiB/16MiB/4MiB，按页大小换算并 clamp 到 64–4096 页）；LOG 不走页缓存。
 
+**B+ 树逐提交维护写放大评估（20,000 行、单列主键，2026-12-11）**：
+
+| 方案 | 成本 |
+| :-- | ---: |
+| 当前单行 autocommit INSERT（不维护树根） | 26.7 ms/op |
+| 每次提交全量重建索引树（`rebuildIndexTrees`） | +166.5 ms/op（约 7x，不可行） |
+| 单行增量 B+ 树 put（lookup+put，不提交） | 约 1.5 ms/op（插入成本的 ~5%） |
+
+结论：逐提交“全量重建”不可取；逐行增量维护可行但会给批量插入线性加成本（2000 行/提交约 +3s），
+更合理的是小批量增量、大批量延迟到 checkpoint/rebuild 的混合策略。当前仍保持“DML 失效树根 + 维护缓存”，
+读路径已不依赖树重建。
+
 **多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
 默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
 磁盘口径看 `info` 的 `tablespace_bytes` 与每个 `space.<engine>.<name>: tables/bytes`。
@@ -188,7 +200,7 @@ NEMO 导入 10 万行（批量 2000，含索引维护）约 19s。
 | 索引点查 `WHERE code=?` | 107.4 ms | **0.43 ms** |
 | 范围 `code BETWEEN` | 151.5 ms | 24.8 ms |
 
-复合主键仍是校验-only；索引在 DML 后仍要等 checkpoint 重建 B+ 树。
+复合主键/复合索引仍按 checkpoint 重建 B+ 树（运行时走维护中的缓存）。
 
 **同日再优化：索引缓存跨提交维护 + 引擎文件探测缓存**（20,000 行 NEMO，主键等值点查，
 cache 已预热、不含首次 O(N) 建表）：
