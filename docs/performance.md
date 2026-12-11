@@ -122,6 +122,12 @@ checkpoint/`Close` 不再重写表页，只写 state、索引、free bitmap 与 
   0.05–0.2 ms/行量级，点查含 TCP 往返约 0.2–1 ms，扫描/JSON 提取远慢于 DuckDB，
   8.0.13+ 支持 JSON 表达式索引。
 
+**50 万行多 space（2026-12-11 实测）**：`NEMO_LARGE_TESTS=1 NEMO_LARGE_ROWS=500000
+go test -count=1 ./engine -run TestLargeScaleNemoMultiSpace -v -timeout 60m`。两个 NEMO 表
+（默认 space + 自定义 space）各 500,000 行、单事务写入，加关闭/重开与计数校验共 **672.8s**；
+5 个 space 文件合计 **60,743,680 B（约 58MB）**。口径是 2 列、无二级索引；32 字段/4 索引与
+LOG 50 万/100 万行尚未跑。
+
 **多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
 默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
 磁盘口径看 `info` 的 `tablespace_bytes` 与每个 `space.<engine>.<name>: tables/bytes`。
