@@ -60,10 +60,13 @@ func TestIndexEqualityLookup(t *testing.T) {
 	assertStrings(t, windowColumn(t, rs, 0), []string{"1"})
 
 	// White-box check: the equality predicate was recognised as an index probe.
-	probe := db.indexCandidates(&xselect{
+	probe, probeTable := db.indexCandidates(&xselect{
 		From:  []xtable{{Name: "ix"}},
 		Where: &binaryExpr{Op: "=", L: &colExpr{Name: "score"}, R: &litExpr{V: IntValue(20)}},
 	}, nil, nil, &evalEnv{db: db})
+	if probeTable != "ix" {
+		t.Fatalf("probe table = %q", probeTable)
+	}
 	if probe == nil || !probe[1] || len(probe) != 1 {
 		t.Fatalf("index candidates = %v, want exactly row 1", probe)
 	}

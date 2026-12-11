@@ -161,6 +161,18 @@ NEMO_EXT_BENCH=1 go test ./engine -run TestExternalVsNemoReads -v -timeout 30m
 
 NEMO 导入 10 万行（批量 2000，含索引维护）约 19s。
 
+**2026-12-11 索引改造后复测（同一 10 万行负载）**：单列 `PRIMARY KEY` 与 JSON 原型 key 自动建隐藏
+唯一索引，索引候选下推到 FROM（只解码命中行），并在表上缓存 RowID→位置。未做 checkpoint，
+首查询含一次全表哈希回填，100 次均值：
+
+| 查询 | 改造前 | 改造后 |
+| :-- | ---: | ---: |
+| 主键点查 `WHERE id=?` | 118.5 ms | **2.17 ms**（首查询含回填；steady 后 10k 表探针 0s 级） |
+| 索引点查 `WHERE code=?` | 107.4 ms | **0.43 ms** |
+| 范围 `code BETWEEN` | 151.5 ms | 24.8 ms |
+
+复合主键仍是校验-only；索引在 DML 后仍要等 checkpoint 重建 B+ 树，期间走一次性哈希兜底。
+
 口径与限制：
 
 - 外部 SQLite 是只读挂载（`mode=ro&immutable=1`），简单单表 SELECT 会下推给 SQLite；

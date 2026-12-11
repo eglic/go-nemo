@@ -120,7 +120,10 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 	for name, e := range d.enums {
 		c.Enums = append(c.Enums, EnumInfo{Name: name, Values: append([]string(nil), e.Values...)})
 	}
-	for _, idx := range d.indexes {
+	for name, idx := range d.indexes {
+		if strings.HasPrefix(name, hiddenUniquePrefix) {
+			continue
+		}
 		c.Indexes = append(c.Indexes, IndexInfo{Name: idx.Name, Table: idx.Table, Column: idx.Column, Unique: idx.Unique})
 	}
 	for _, seq := range d.sequences {

@@ -81,7 +81,7 @@ func TestJSONSQLBatchRows(t *testing.T) {
 	if err != nil || res.RowsAffected != 3 {
 		t.Fatalf("batch insert = %+v (err %v)", res, err)
 	}
-	res, err = db.Exec(ctx, `UPDATE c SET id = 9 WHERE id > 1`, nil)
+	res, err = db.Exec(ctx, `UPDATE c SET id = id + 10 WHERE id > 1`, nil)
 	if err != nil || res.RowsAffected != 2 {
 		t.Fatalf("batch update = %+v (err %v)", res, err)
 	}
@@ -89,10 +89,10 @@ func TestJSONSQLBatchRows(t *testing.T) {
 	if err != nil || len(rs.Rows) != 3 {
 		t.Fatalf("rows = %v (err %v)", rs.Rows, err)
 	}
-	if rs.Rows[1][1].I != 9 || rs.Rows[2][1].I != 9 {
+	if rs.Rows[1][1].I != 12 || rs.Rows[2][1].I != 13 {
 		t.Fatalf("batch update values = %v", rs.Rows)
 	}
-	res, err = db.Exec(ctx, `DELETE FROM c WHERE id = 9`, nil)
+	res, err = db.Exec(ctx, `DELETE FROM c WHERE id > 10`, nil)
 	if err != nil || res.RowsAffected != 2 {
 		t.Fatalf("batch delete = %+v (err %v)", res, err)
 	}

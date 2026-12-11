@@ -290,6 +290,15 @@ func (j *jsonEngine) indexDocRemove(c *jsonCollection, docID uint64, doc *jsonNo
 }
 
 // CreateIndex builds an index from existing documents and stores its metadata.
+// hiddenJSONKeyIndexPrefix marks the index that enforces a JSON table's
+// prototype PRIMARY KEY field, so dumps can skip it and users can tell it
+// apart from explicit CREATE INDEX.
+const hiddenJSONKeyIndexPrefix = "__json_key__"
+
+func hiddenJSONKeyIndexName(coll, key string) string {
+	return hiddenJSONKeyIndexPrefix + coll + "__" + key
+}
+
 func (j *jsonEngine) CreateIndex(coll, name, path string, unique bool) error {
 	if _, err := parseJSONIndexPath(path); err != nil {
 		return err

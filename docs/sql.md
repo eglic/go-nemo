@@ -198,7 +198,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | --- | --- |
 | `CREATE SCHEMA` | `CREATE SCHEMA [IF NOT EXISTS] name` |
 | `DROP SCHEMA` | `DROP SCHEMA [IF EXISTS] name`；非空 schema 拒绝 |
-| `CREATE TABLE` | 列定义、列级/表级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY`、`COMMENT`；`CREATE NEMO TABLE` 是默认引擎的显式写法，与 `CREATE TABLE` 同义；`IN [NEMO] SPACE <name>` 把表建到指定 tablespace（表与 space 引擎必须一致）。列类型不接受 `TEXT`/`BLOB`/`JSON`/`JSONB`（报 `NEMO 引擎不支持列类型 …`） |
+| `CREATE TABLE` | 列定义、列级/表级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY`、`COMMENT`；单列 `PRIMARY KEY` 自动建隐藏唯一索引；`CREATE NEMO TABLE` 是默认引擎的显式写法，与 `CREATE TABLE` 同义；`IN [NEMO] SPACE <name>` 把表建到指定 tablespace（表与 space 引擎必须一致）；单列 `PRIMARY KEY` 自动建隐藏唯一索引，复合主键暂为校验-only。列类型不接受 `TEXT`/`BLOB`/`JSON`/`JSONB`（报 `NEMO 引擎不支持列类型 …`） |
 | `CREATE/DROP/ALTER/FORMAT SPACE` | `CREATE [NEMO|JSON|FIFO|LOG] SPACE name [PAGE n]`、`DROP ... SPACE`、`ALTER ... SPACE name PAGE n`、`FORMAT ... SPACE name AS engine [PAGE n]`；DROP、ALTER PAGE、FORMAT 只允许空 space，FORMAT 删旧文件后按新引擎/页大小重建；schema 默认 space 需先 `ALTER SCHEMA ... DETACH` |
 | `CREATE JSON/FIFO TABLE ... IN SPACE` | `CREATE JSON TABLE ... IN JSON SPACE x`、`CREATE FIFO TABLE (...) IN FIFO SPACE x`；space 引擎必须匹配 |
 | `DROP TABLE` | `DROP TABLE [IF EXISTS] name`；不写引擎，按元数据里的 engine 处理 |

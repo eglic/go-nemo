@@ -794,7 +794,14 @@ func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*Index
 	w.u32(catalogVersion)
 
 	names := sortedKeys(tables)
-	idxNames := sortedKeys(indexes)
+	// The catalog mirror only describes the tables it is given (the default
+	// space); indexes of tables living elsewhere are not part of it.
+	idxNames := make([]string, 0, len(indexes))
+	for _, name := range sortedKeys(indexes) {
+		if _, ok := tables[indexes[name].Table]; ok {
+			idxNames = append(idxNames, name)
+		}
+	}
 
 	nextTable := uint32(1)
 	for range names {

@@ -65,6 +65,11 @@ type Table struct {
 	AutoColIdx   uint64
 	AutoSeqName  string
 	indexCache   map[string]map[string][]int
+	// rowPos caches RowID -> positions for index probes; rebuilt when the
+	// RowID slice length changes (insert/delete), so index lookups stop
+	// rebuilding an O(N) map on every query.
+	rowPos    map[uint64][]int
+	rowPosLen int
 	// uniqueKeys caches each unique group's key set so batch INSERT stays O(1)
 	// per candidate row instead of rescanning every visible row (O(N²) imports).
 	uniqueKeys       map[string]map[string]struct{}

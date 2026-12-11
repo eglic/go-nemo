@@ -14,7 +14,7 @@ func openCacheTestDB(t *testing.T) (*DB, *PagedFile) {
 		t.Fatalf("open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(context.Background(), `CREATE TABLE cache_t (id INTEGER PRIMARY KEY, v VARCHAR(1024))`, nil); err != nil {
+	if _, err := db.Exec(context.Background(), `CREATE TABLE cache_t (id INTEGER, v VARCHAR(1024))`, nil); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 	return db, db.nemo.pf

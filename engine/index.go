@@ -16,6 +16,31 @@ import (
 
 const hiddenUniquePrefix = "__nemo_unique__"
 
+// singlePrimaryKeyColumn returns the table's single PRIMARY KEY column, or ""
+// for composite keys (those stay validation-only for now).
+func singlePrimaryKeyColumn(t *Table) string {
+	if t == nil {
+		return ""
+	}
+	if len(t.PrimaryKey) == 1 {
+		return t.PrimaryKey[0]
+	}
+	if len(t.PrimaryKey) > 1 {
+		return ""
+	}
+	name := ""
+	for _, c := range t.Cols {
+		if !c.PrimaryKey {
+			continue
+		}
+		if name != "" {
+			return ""
+		}
+		name = c.Name
+	}
+	return name
+}
+
 func hiddenUniqueIndexName(table, column string) string {
 	return hiddenUniquePrefix + bareTableName(table) + "__" + column
 }
@@ -381,14 +406,32 @@ func keyInRange(key string, p *indexProbe) bool {
 // indexCandidates returns the set of row positions matching the predicate, or
 // nil when the query cannot use an index. An empty (non-nil) set means the
 // index was used and no row matches.
-func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[int]bool {
+// rowPositions returns the RowID -> row positions map, rebuilding it only when
+// the table grew or shrank since the last build.
+func (t *Table) rowPositions() map[uint64][]int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.rowPos == nil || t.rowPosLen != len(t.RowIDs) {
+		m := make(map[uint64][]int, len(t.RowIDs))
+		for i, id := range t.RowIDs {
+			if id != 0 {
+				m[id] = append(m[id], i)
+			}
+		}
+		t.rowPos = m
+		t.rowPosLen = len(t.RowIDs)
+	}
+	return t.rowPos
+}
+
+func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[int]bool, string) {
 	probe := d.probeIndex(s, args, tx, env)
 	if probe == nil {
-		return nil
+		return nil, ""
 	}
 	t, err := d.readTable(probe.table, tx)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	indexes := d.tableIndexes(probe.table)
 
@@ -416,18 +459,13 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[i
 	if !treeOK {
 		d.ensureIndexCache(t)
 	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-
 	// Map logical row ids to positions in this view. The same id can appear
 	// in shared state and in a transaction view; tree lookups return ids, so
-	// converting through RowIDs keeps MVCC views consistent.
-	positions := make(map[uint64][]int, len(t.RowIDs))
-	for i, id := range t.RowIDs {
-		if id != 0 {
-			positions[id] = append(positions[id], i)
-		}
-	}
+	// converting through RowIDs keeps MVCC views consistent. The map is
+	// cached on the table; rebuilding it per query dominated point lookups.
+	positions := t.rowPositions()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	out := map[int]bool{}
 	for _, idx := range indexes {
@@ -476,7 +514,7 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) map[i
 			}
 		}
 	}
-	return out
+	return out, probe.table
 }
 
 func (d *DB) uniqueColumnIndexes(t *Table) []int {

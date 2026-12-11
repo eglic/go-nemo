@@ -779,6 +779,16 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			_ = d.RemoveMasterTable(schema, name)
 			return Result{}, err
 		}
+		// The prototype PRIMARY KEY field gets a unique path index so lookups use
+		// the B+ tree and duplicate keys are rejected.
+		if s.JSONKey != "" {
+			idxName := hiddenJSONKeyIndexName(s.Name, s.JSONKey)
+			if err := eng.CreateIndex(s.Name, idxName, "$."+s.JSONKey, true); err != nil {
+				_ = eng.DropCollection(s.Name)
+				_ = d.RemoveMasterTable(schema, name)
+				return Result{}, err
+			}
+		}
 		return Result{}, d.SetMasterTableState(schema, name, "active")
 	case "CREATE_ENUM":
 		if len(s.EnumValues) == 0 {
@@ -995,6 +1005,14 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			if c.Unique && !c.PrimaryKey {
 				name := hiddenUniqueIndexName(s.Name, c.Name)
 				d.indexes[name] = &IndexMeta{Name: name, Table: s.Name, Column: c.Name, Unique: true}
+			}
+		}
+		// A single-column PRIMARY KEY gets a real B+ tree so point lookups stop
+		// scanning the table; composite keys remain validation-only for now.
+		if pk := singlePrimaryKeyColumn(t); pk != "" {
+			name := hiddenUniqueIndexName(s.Name, pk)
+			if d.indexes[name] == nil {
+				d.indexes[name] = &IndexMeta{Name: name, Table: s.Name, Column: pk, Unique: true}
 			}
 		}
 		d.mu.Unlock()
@@ -2392,18 +2410,15 @@ func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (Resul
 	env := &evalEnv{db: d, args: args, tx: tx, ctx: ctx}
 	jsonIDs := d.jsonIndexCandidates(s, args)
 	logPlan := d.buildLogSelectPlan(s, args)
-	rows, projectionCols, err := d.fromRows(s.From, args, tx, jsonIDs, logPlan)
+	// Push index candidates into materialization so a point lookup decodes only
+	// the matching row instead of scanning the whole table and filtering after.
+	candidates, candTable := d.indexCandidates(s, args, tx, env)
+	if candidates != nil && !(len(s.From) == 1 && s.From[0].Name == candTable && s.From[0].Sub == nil && s.From[0].JSON == nil) {
+		candidates = nil
+	}
+	rows, projectionCols, err := d.fromRows(s.From, args, tx, jsonIDs, logPlan, candidates)
 	if err != nil {
 		return ResultSet{}, err
-	}
-	if candidates := d.indexCandidates(s, args, tx, env); candidates != nil {
-		filtered := rows[:0]
-		for _, r := range rows {
-			if candidates[r.rowIndex] {
-				filtered = append(filtered, r)
-			}
-		}
-		rows = filtered
 	}
 	if s.Where != nil {
 		filtered := rows[:0]
@@ -2574,7 +2589,7 @@ func (d *DB) readTable(name string, tx *Tx) (*Table, error) {
 // contexts, the columns produced by each relation. Callers use those columns
 // to expand SELECT * without re-executing a derived table or view (which would
 // double-invoke side-effecting functions such as nextval()).
-func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[uint64]bool, logPlan *logSelectPlan) ([]*rowCtx, []Column, error) {
+func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[uint64]bool, logPlan *logSelectPlan, keep map[int]bool) ([]*rowCtx, []Column, error) {
 	if len(refs) == 0 {
 		return []*rowCtx{{}}, nil, nil
 	}
@@ -2627,7 +2642,7 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 				if st, err := parseX(view); err == nil {
 					if sel, ok := st.(*xselect); ok {
 						refs[0].Sub = sel
-						return d.fromRows(refs, args, tx, jsonIDs, nil)
+						return d.fromRows(refs, args, tx, jsonIDs, nil, nil)
 					}
 				}
 			}
@@ -2646,6 +2661,9 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 			cols = append(cols, cc)
 		}
 		for i := range t.Rows {
+			if keep != nil && !keep[i] {
+				continue
+			}
 			if !rowVisibleForTx(first.Name, t.Flags, i, tx) {
 				continue
 			}

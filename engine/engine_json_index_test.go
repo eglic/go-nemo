@@ -181,8 +181,17 @@ func TestJSONIndexSQLDDL(t *testing.T) {
 		t.Fatalf("create json index: %v", err)
 	}
 	eng, c, ok := db.jsonCollection("c")
-	if !ok || len(c.Indexes) != 1 || c.Indexes[0].Path != "$.tags[*]" {
-		t.Fatalf("index metadata = %+v (ok %v)", c, ok)
+	if !ok {
+		t.Fatalf("collection missing")
+	}
+	foundTags := false
+	for _, idx := range c.Indexes {
+		if idx.Name == "i_tags" && idx.Path == "$.tags[*]" {
+			foundTags = true
+		}
+	}
+	if !foundTags {
+		t.Fatalf("index metadata = %+v", c)
 	}
 	ids, err := eng.LookupIndex("c", "i_tags", jsonStrNode("b"))
 	if err != nil || len(ids) != 1 || ids[0] != 1 {
@@ -199,8 +208,10 @@ func TestJSONIndexSQLDDL(t *testing.T) {
 	if _, _, ok := db.jsonCollection("c"); ok {
 		// 集合仍在，只是索引没了
 	}
-	if len(c.Indexes) != 0 {
-		t.Fatalf("index metadata after drop = %+v", c.Indexes)
+	for _, idx := range c.Indexes {
+		if idx.Name == "i_tags" {
+			t.Fatalf("i_tags survived drop: %+v", c.Indexes)
+		}
 	}
 }
 
