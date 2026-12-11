@@ -291,6 +291,7 @@ archive 必须：
 ### Phase 5：工具与运维
 
 - archive 动态 space；✅ 只收 master 登记的文件
+- LOG ROTATE 分批可重入（详见 sql.md 的 ROTATE LOG TABLE 行）；✅
 - Web 空间页；✅ 表数、文件大小与 LOG archive 链
 - CLI `.spaces`；✅ 表数、字节数
 - orphan 检测；✅ 只告警不改文件；GC 不做
