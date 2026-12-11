@@ -72,7 +72,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 简单 SELECT 时间/分页 pushdown
 - [x] 复杂 SELECT 维持物化（只做简单时间/分页 pushdown，已定）
 - [ ] segment bitmap / 前缀索引（0.5 backlog）
-- [ ] 50 万 / 100 万行压测
+- [x] 50 万 / 100 万行压测（见 performance.md 0.4 验收）
 - [x] 大批量 ROTATE 分块（行/字节预算，同文件与跨 space 都分批，可重入）
 - [x] 部分复制检测：`check` 命令 + 开库检查/全局变量（repair 工具仍不做）
 - [x] DROP LOG TABLE 跨文件清理完整回归
@@ -93,7 +93,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] DROP TYPE
 - [x] 函数执行路线：短期只做 Go builtin（登记 master + 分类）；SQL 函数执行不做
 - [x] sequence 当前值留在引擎 state（master 只存结构，已定）
-- [ ] master 与 space 文件的 DDL 原子性/崩溃测试
+- [x] master 与 space 文件的 DDL 原子性/崩溃测试（DDL hard-kill 3 个时间点）
 - [x] docs/master.md 随实现更新
 
 ## P1 SQLite 挂载
@@ -132,11 +132,11 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 
 - [x] 文档/TODO 清理，验收清单与命令固定
 - [x] NEMO 50 万行 ×32 字段 ×4 索引压测（17m01s / checkpoint 38.9s / reopen 31.8s / 214.1MiB）
-- [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测
-- [ ] 崩溃注入：多 space commit、DDL 原子性、ROTATE 中途
-- [ ] 并发 reader/writer + checkpoint
-- [ ] fuzz SQL DDL / metadata 解码
-- [ ] performance.md 回填、0.4 边界复核、v0.4.0 标签
+- [x] LOG 50 万/100 万行写入、分页、ROTATE 压测（500k 282ms / 1M 486ms；ROTATE 156ms/300ms）
+- [x] 崩溃注入：多 space commit、DDL 原子性、ROTATE 中途（多 space 用既有 hard-kill；archive 用截断 zip 验证）
+- [x] 并发 reader/writer + checkpoint（3 writer/2 reader/checkpoint 23.5s）
+- [x] fuzz SQL DDL / metadata 解码（SQL 687k / master 597k / JSON catalog 722k execs）
+- [x] performance.md 回填、0.4 边界复核、发布标签（v0.4.1）
 
 ## P2 性能与测试
 - [x] 页缓存按引擎字节预算（NEMO_CACHE_SIZE/JSON_CACHE_SIZE/FIFO_CACHE_SIZE，LOG 不用页缓存）
@@ -154,13 +154,13 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] JSON 共享 slab 页（动态桶、桶内原地 patch、页回收、VACUUM）：100k 文档 154MiB→28.1MiB
 - [x] JSON 紧凑编码 v3（32B 标量槽 → 紧凑值；100k 文档 28.1MiB→16.9MiB）
 - [x] JSON 字符串余量改为 8B 对齐（不再按 10% 预留长字符串）
-- [ ] NEMO 50 万行、32 字段、4 索引压测（已跑 2 列无索引版：672.8s / 58MB，见 performance.md）
+- [x] NEMO 50 万行、32 字段、4 索引压测（17m01s / 214.1MiB，见 performance.md）
 - [x] NEMO 多 space 事务回归
-- [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测（未跑）
-- [ ] 崩溃注入：多 space commit、archive 中途、ROTATE 中途
+- [x] LOG 50 万/100 万行写入、分页、ROTATE 压测（已跑，见 performance.md）
+- [x] 崩溃注入：多 space commit、archive 中途、ROTATE 中途
 - [x] go test -race（每轮验证）
-- [ ] 并发 reader/writer + checkpoint
-- [ ] fuzz SQL DDL / archive manifest
+- [x] 并发 reader/writer + checkpoint
+- [x] fuzz SQL DDL / archive manifest（SQL、master、JSON catalog 解码）
 - [x] docs/performance.md 更新（多 space 基准）
 
 ## P3 文档

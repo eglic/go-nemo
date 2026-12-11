@@ -164,6 +164,58 @@ LOG 50 万/100 万行尚未跑。
 - 单个 autocommit INSERT：27.4 ms → **21.6 ms**（20k 行表）；批量 2000 行一次提交约 332 ms。
 - 显式事务、ON CONFLICT、或约束组没有可用索引时仍走原来的全表唯一键集合路径。
 
+## 0.4 收口验收结果（2026-12-11）
+
+同机单进程，Windows amd64 / Go 1.27.x / 本地 SSD。
+
+**NEMO 宽表**：500,000 行 ×32 字段，PK + 4 二级索引（含 1 个复合索引），批 1000 行：
+
+| 指标 | 结果 |
+| :-- | ---: |
+| 写入 | 17m01.1s（约 2.04 ms/row） |
+| checkpoint | 38.9 s |
+| 重开 | 31.8 s |
+| main.nm | 224,501,760 B（214.1 MiB） |
+| PK 点查 | 61.6 µs/op |
+| 二级索引 w1/w2/w3 | 57.5 / 71.6 / 83.9 µs/op |
+| 低频索引 w4 | 323 µs/op（每次 500 命中） |
+
+**LOG**：
+
+| 行数 | append | main.lg | 分页 100× LIMIT/OFFSET | ROTATE |
+| ---: | ---: | ---: | ---: | ---: |
+| 500k | 282 ms（0.56 µs/row） | 21.4 MB | 82 ms | 156 ms（按日期移出 196,122 行） |
+| 1M | 486 ms（0.49 µs/row） | 42.9 MB | 79 ms | 300 ms（移出 454,924 行） |
+
+重开后 source+archive 行数守恒。
+
+**崩溃/并发/fuzz（验收命令）**：
+
+```bash
+go test ./engine -run 'TestDDLHardKillRecovery|TestLogRotateHardKillRecovery|TestNemoSpaceHardKillRecovery' -v
+go test ./engine -run TestConcurrentReadersWritersCheckpoint -v
+go test ./engine -run '^$' -fuzz FuzzParseSQL -fuzztime=20s
+go test ./engine -run '^$' -fuzz FuzzDecodeMaster -fuzztime=20s
+go test ./engine -run '^$' -fuzz FuzzDecodeJSONCatalog -fuzztime=20s
+```
+
+- DDL hard-kill（3 个时间点）：重开健康检查干净、master 登记表全部可读。
+- LOG ROTATE hard-kill + 续跑：source+archive 共 200k 行守恒。
+- 多 space commit hard-kill：`TestNemoSpaceHardKillRecovery` 通过。
+- archive 写入中断：截断 zip 后 extract 报错，源库 `check`/查询正常。
+- 并发 3 writer + 2 reader + checkpoint：23.5s，最终计数与重开一致。
+- fuzz：SQL 687,689 次、master 解码 597,376 次、JSON catalog 722,880 次，无 panic/挂死。
+
+**验收中发现并修复**：
+
+1. 崩溃后 free bitmap 可能领先 `NextPageID`，重开报 `invalid free bitmap page count`；现已按 `NextPageID` 截断位图尾部。
+2. JSON catalog 的集合/索引/bucket 计数无上界，fuzz 可导致超大分配/卡死；已按 payload 长度限制并加回归测试。
+3. 批量 INSERT 的唯一键集合此前每批重建，500k 宽表写入被拖慢；现在维护共享 `uniqueKeys` 并在隐式 INSERT 中复用。
+4. LOG 压测最初把 SQL `count(*)` 误当 source 计数（LOG SELECT 包含 archive 链）；测试已按链守恒断言。
+
+**仍属 0.5 的已知限制**：批量 INSERT 每批仍复制表句柄/行数组（500k 宽表约 2ms/row）；
+显式事务 INSERT 唯一性仍走视图键集；复合索引要求最左等值前缀；缓存内存 O(rows)。
+
 **多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
 默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
 磁盘口径看 `info` 的 `tablespace_bytes` 与每个 `space.<engine>.<name>: tables/bytes`。
