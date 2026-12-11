@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +25,7 @@ var (
 	errJSONCASDecline = fmt.Errorf("json in-place patch declined")
 )
 
-const jsonCatalogVersion uint32 = 3
+const jsonCatalogVersion uint32 = 4
 
 // jsonCollection is one JSON table: prototype text plus its document tree.
 type jsonCollection struct {
@@ -33,6 +34,8 @@ type jsonCollection struct {
 	NextDocID uint64
 	DocRoot   uint64
 	Indexes   []jsonIndex
+	// SlabHeads maps a slab bucket size to the head of its partial-page list.
+	SlabHeads map[uint32]uint64
 	// dirtyDeletes counts removals since the last rebuild; used to decide
 	// whether Close should compact the trees. Not persisted.
 	dirtyDeletes int
@@ -96,6 +99,10 @@ func openJSONEngineAt(dir, path, walDir string, pageSize int) (*jsonEngine, erro
 	}
 	if err != nil {
 		return nil, err
+	}
+	if pf.pageSize%jsonSlabMinBucket != 0 {
+		_ = pf.close()
+		return nil, fmt.Errorf("JSON page size %d must be a multiple of %d", pf.pageSize, jsonSlabMinBucket)
 	}
 	configurePageCache(pf, "json")
 	if !fresh {
@@ -300,6 +307,16 @@ func encodeJSONCatalog(cols map[string]*jsonCollection) ([]byte, error) {
 				w.u8(0)
 			}
 		}
+		buckets := make([]uint32, 0, len(c.SlabHeads))
+		for bucket := range c.SlabHeads {
+			buckets = append(buckets, bucket)
+		}
+		sort.Slice(buckets, func(i, j int) bool { return buckets[i] < buckets[j] })
+		w.u32(uint32(len(buckets)))
+		for _, bucket := range buckets {
+			w.u32(bucket)
+			w.u64(c.SlabHeads[bucket])
+		}
 	}
 	return w.b, nil
 }
@@ -338,6 +355,14 @@ func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 					idx.Unique = r.u8() != 0
 				}
 				c.Indexes = append(c.Indexes, idx)
+			}
+		}
+		if version >= 4 {
+			bucketCount := int(r.u32())
+			c.SlabHeads = make(map[uint32]uint64, bucketCount)
+			for i := 0; i < bucketCount; i++ {
+				bucket := r.u32()
+				c.SlabHeads[bucket] = r.u64()
 			}
 		}
 		cols[c.Name] = c
@@ -422,8 +447,7 @@ func (j *jsonEngine) DropCollection(name string) error {
 			return wrapError(ErrorNotFound, ErrNotFound, "JSON collection %q does not exist", name)
 		}
 		if err := j.forEachRef(c, func(_ uint64, ref jsonDocRef) error {
-			j.deferFreeDoc(ref.chunkRoot)
-			return nil
+			return j.freeDocRef(c, ref)
 		}); err != nil {
 			return err
 		}
@@ -456,6 +480,40 @@ func (j *jsonEngine) Collection(name string) (*jsonCollection, error) {
 	return c, nil
 }
 
+// writeDocument stores payload in a slab block when it fits, otherwise in a
+// chunk chain. Compression keeps larger documents in chunk pages.
+func (j *jsonEngine) writeDocument(c *jsonCollection, docID uint64, payload []byte) (jsonDocRef, error) {
+	if compressJSONDoc(payload) == nil {
+		alloc := newJSONSlabAllocator(j.pf, c.SlabHeads)
+		if ref, handled, err := alloc.writeDocument(docID, payload); err != nil {
+			return jsonDocRef{}, err
+		} else if handled {
+			c.SlabHeads = alloc.heads
+			return ref, nil
+		}
+	}
+	root, err := j.pf.writeJSONDoc(docID, payload)
+	if err != nil {
+		return jsonDocRef{}, err
+	}
+	return jsonDocRef{chunkRoot: root, version: 1, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}, nil
+}
+
+// freeDocRef releases a document: slab blocks are cleared immediately (the
+// write group holds the read lock), chunk pages go through the deferred list.
+func (j *jsonEngine) freeDocRef(c *jsonCollection, ref jsonDocRef) error {
+	if ref.slab {
+		alloc := newJSONSlabAllocator(j.pf, c.SlabHeads)
+		if err := alloc.freeSlab(ref); err != nil {
+			return err
+		}
+		c.SlabHeads = alloc.heads
+		return nil
+	}
+	j.deferFreeDoc(ref.chunkRoot)
+	return nil
+}
+
 // insertLocked stores one new document inside the caller's write group.
 func (j *jsonEngine) insertLocked(c *jsonCollection, payload []byte) (uint64, error) {
 	id := c.NextDocID
@@ -475,14 +533,13 @@ func (j *jsonEngine) insertLocked(c *jsonCollection, payload []byte) (uint64, er
 			return 0, err
 		}
 	}
-	root, err := j.pf.writeJSONDoc(id, payload)
+	ref, err := j.writeDocument(c, id, payload)
 	if err != nil {
 		return 0, err
 	}
-	ref := jsonDocRef{chunkRoot: root, version: 1, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
 	newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), ref.encode(), true)
 	if err != nil {
-		_ = j.pf.freeJSONDoc(root)
+		_ = j.freeDocRef(c, ref)
 		return 0, err
 	}
 	c.DocRoot = newRoot
@@ -525,14 +582,14 @@ func (j *jsonEngine) replaceLocked(c *jsonCollection, id uint64, payload []byte,
 			return 0, false, err
 		}
 	}
-	root, err := j.pf.writeJSONDoc(id, payload)
+	ref, err := j.writeDocument(c, id, payload)
 	if err != nil {
 		return 0, false, err
 	}
-	ref := jsonDocRef{chunkRoot: root, version: version, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
+	ref.version = version
 	newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), ref.encode(), true)
 	if err != nil {
-		_ = j.pf.freeJSONDoc(root)
+		_ = j.freeDocRef(c, ref)
 		return 0, false, err
 	}
 	c.DocRoot = newRoot
@@ -547,7 +604,9 @@ func (j *jsonEngine) replaceLocked(c *jsonCollection, id uint64, payload []byte,
 		}
 	}
 	if oldErr == nil {
-		j.deferFreeDoc(oldRef.chunkRoot)
+		if err := j.freeDocRef(c, oldRef); err != nil {
+			return 0, false, err
+		}
 	}
 	return version, true, nil
 }
@@ -580,7 +639,9 @@ func (j *jsonEngine) deleteLocked(c *jsonCollection, id uint64, expectedVersion 
 		return false, err
 	}
 	c.DocRoot = newRoot
-	j.deferFreeDoc(ref.chunkRoot)
+	if err := j.freeDocRef(c, ref); err != nil {
+		return false, err
+	}
 	c.dirtyDeletes++
 	return true, nil
 }

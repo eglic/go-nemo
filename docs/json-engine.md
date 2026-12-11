@@ -97,9 +97,9 @@ DocChunk 链（每页 ~8KB 文档片段，头含 docID、offset、len、next、c
 | WAL | 页图 before/after + txn 记录，`N*.wal` | 页图 before/after + 提交组，`J*.wal` | ✅ 共享 `wal.go`（前缀参数化） |
 | 空闲页 | NFR1 bitmap 链 | 相同 | ✅ 共享 `free_pages.go` |
 | B+ 树页格式 | 键=字符串，叶子值=u64 列表 | 同页格式；主键树值=DocRef，路径索引树值=docID | ✅ 共享 `btree.go` |
-| 表/集合的物理组织 | **slotted 表页**：36B 页头 + 32B 表页头 + 12B/槽 + 记录；记录 ≤ 一页 | **chunk 链**：B+ 树 id → `DocRef{chunkRoot,len,version,crc}`，文档按 ~8KB 切块串联 | ❌ 全新 |
+| 表/集合的物理组织 | **slotted 表页**：36B 页头 + 32B 表页头 + 12B/槽 + 记录；记录 ≤ 一页 | **共享 slab 页**（小文档装桶、多篇一页）+ **chunk 链**（大文档/压缩文档）；B+ 树 id → DocRef | ❌ 全新 |
 | 记录格式 | 40B 记录头（长度/flag/rowID）+ null bitmap + 定长区 + 变长偏移数组 + 变长数据；按列序 | 节点树：1B tag + 对象(ord 表/offset 表/键值) + 数组(offset 表) + 32B 标量槽 + STRING(10% 余量)；按路径访问 | ❌ 全新 |
-| 行/文档标识 | `RecordID{page,slot}` + RowID + 版本链 | `docID` + `version`（CAS）+ chunk 链；无 slot | ❌ 全新 |
+| 行/文档标识 | `RecordID{page,slot}` + RowID + 版本链 | `docID` + `version`（CAS）+ slab slot 或 chunk 链 | ❌ 全新 |
 | 元数据 | schema/行状态在 `main.nm` 的 state payload（NST1） | 集合定义/索引定义在 `main.jb` 自己的 catalog 页；`master.ms` 只登记 engine+名字 | ❌ 全新（state 格式不复用） |
 | 事务/MVCC | 快照隔离、version store、savepoint | 无事务/无 MVCC，单文档原子，读已提交 | ❌ 不共享 |
 | 索引维护 | 提交时整表重建或 fast path 增量（表页内） | 路径表达式索引，随文档写组增量删旧/插新，multikey 多条目 | ❌ 全新逻辑（仅复用树格式） |
@@ -166,7 +166,20 @@ double:  tag(4) 8 字节 IEEE754
 - 扫描：`btreeFirstLeaf` 拿最小 id，`next` 链顺序遍历叶子；`ORDER BY id` 天然有序。
 - 删除：从树中删 key，chunk 链整链归还空闲页；文档版本号保留在第二个映射树（见 5.3）。
 
-### 5.2 chunk 链
+### 5.2 slab 共享页（小文档）
+
+每页只放一种桶，桶由 JSON 页大小动态生成（`pageSize/2` 折半到 ≥64B，再补 64B）。
+文档 block = 12B 头 + payload，块尾即这篇文档的专属增长余量。
+
+- 分配：按 encodedLen 选最小能放下的桶；从集合目录 `JSC1 v4` 的 bucket head 开始找
+  未满页（first-free-slot），没有就新分配一页并挂到表头；页满摘链，块释放重新挂链，
+  页空归还空闲位图；
+- 读取：DocRef 里的 slab 位 + slot 直接定位 block，校验 docID/长度/CRC；
+- 原地 patch：顶层标量/字符串仍在 32B cell / 字符串余量内时只重写 block bytes，
+  DocRef 版本 +1；新编码超过块容量则回退整文档重写（可能换更大桶）；
+- 大文档与压缩文档继续走 chunk 链（压缩块不能原地补丁）。
+
+### 5.3 chunk 链
 
 每页：`PageHeader(36B) + docID u64 + offset u32 + len u32 + next u64 + payload[]`，payload 上限 = 8192−36−24 = 8132B。
 
@@ -174,7 +187,7 @@ double:  tag(4) 8 字节 IEEE754
 - 更新：先写新链，提交后释放旧链（旧链在 commit 记录之后释放，保证崩溃后要么读到旧链要么读到新链）。
 - 压缩：整文档 flate 流按页切块（PageType=8）；读取时一次性解压并校验 CRC；原地补丁遇到压缩块回退整文档重写。
 
-### 5.3 版本与乐观并发
+### 5.4 版本与乐观并发
 
 单文档原子不等同于"丢失更新保护"。给每个文档维护 `version`（单调递增，放在 DocRef 里）：
 
@@ -284,7 +297,7 @@ ALLOW EXTRA;
 | chunk 页（PageType=7）+ DocRef 3×u64 + 链校验/释放 | ✅ | `engine_json_doc.go`；240KB 往返、重开持久化 |
 | 增量 B+ 树 put/remove（分裂、删除、multikey） | ✅ | `btree_mutate.go`（共享设施） |
 | `main.jb` + `J*.wal` 提交组、恢复、空闲页 bitmap | ✅ | 每次提交 flushHeader，等同 checkpoint；J 段自动清理 |
-| 集合目录 `JSC1`（名字/原型/NextDocID/DocRoot） | ✅ | 存于 main.jb 元数据链 |
+| 集合目录 `JSC1`（名字/原型/NextDocID/DocRoot/索引/slab heads） | ✅ v4 | 存于 main.jb 元数据链 |
 | CRUD + 扫描（id 升序）+ 版本 +1 | ✅ | Go API + SQL 表面 |
 | `CREATE/ALTER/DROP JSON TABLE`、`SELECT`（字段/`$`/嵌套路径）、`INSERT/UPDATE/DELETE` | ✅ | 集合虚拟表 + `jsonPathValue`；旧的 NEMO 隐藏子表已删除 |
 | 原型 Required/默认值/ALLOW EXTRA 校验 | ✅ | INSERT 时校验 |
@@ -331,7 +344,7 @@ API 下用独立基准跑，而不是放进 CI。
 | :-- | :-- |
 | 编解码 | v2 二进制（32B 标量槽、字符串余量）、v1 只读兼容、重复键拒绝、深度 64、字段 65535、单文档 16MB |
 | 存储 | chunk 页（PageType=7 原始 / 8 flate 压缩流）、按文件页大小（main.jb 默认 2KB）、DocRef（chunkRoot/version/len/crc）、链校验、跨块回退、空闲页 bitmap 持久化 |
-| 目录 | JSC1 v2（集合/原型/NextDocID/DocRoot/索引），兼容 v1 |
+| 目录 | JSC1 v4（集合/原型/NextDocID/DocRoot/索引/slab bucket heads），兼容 v1-v3 |
 | WAL/恢复 | `J*.wal`、组提交（每提交一次 fsync）、只重放已提交组、页 LSN 幂等、打开/关闭清段 |
 | CRUD | 插入/覆盖/删除、批量 API、版本 CAS（`__version`）、原地补丁与回退；补丁会同步维护索引 |
 | 索引 | 路径索引（`$.a`、`$.a.b`、`$.a[0]`、`$.items[*]`）、multikey、UNIQUE、建索引回填、增删改维护、DROP、等值与数值/字符串范围下推、跨类型安全超集 |

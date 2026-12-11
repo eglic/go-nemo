@@ -45,10 +45,26 @@ type jsonDocRef struct {
 	version   uint64
 	totalLen  uint32
 	crc       uint32
+	// slab=true: chunkRoot is a slab page and slot names the block. Both are
+	// only meaningful for the shared-page layout; chunk docs leave them zero.
+	slab bool
+	slot uint32
 }
 
+const (
+	jsonRefSlabBit     = uint64(1) << 56
+	jsonRefSlotShift   = 48
+	jsonRefVersionMask = (uint64(1) << jsonRefSlotShift) - 1
+)
+
 func (r jsonDocRef) encode() []uint64 {
-	return []uint64{r.chunkRoot, r.version, uint64(r.totalLen)<<32 | uint64(r.crc)}
+	packed := uint64(r.totalLen)<<32 | uint64(r.crc)
+	version := r.version
+	if r.slab {
+		packed |= jsonRefSlabBit
+		version = (r.version & jsonRefVersionMask) | uint64(r.slot)<<jsonRefSlotShift
+	}
+	return []uint64{r.chunkRoot, version, packed}
 }
 
 func decodeJSONDocRef(vals []uint64) (jsonDocRef, error) {
@@ -56,12 +72,18 @@ func decodeJSONDocRef(vals []uint64) (jsonDocRef, error) {
 		return jsonDocRef{}, fmt.Errorf("invalid JSON DocRef: %d values", len(vals))
 	}
 	packed := vals[2]
-	return jsonDocRef{
+	ref := jsonDocRef{
 		chunkRoot: vals[0],
 		version:   vals[1],
-		totalLen:  uint32(packed >> 32),
+		totalLen:  uint32((packed >> 32) & 0xFFFFFF),
 		crc:       uint32(packed),
-	}, nil
+	}
+	if packed&jsonRefSlabBit != 0 {
+		ref.slab = true
+		ref.slot = uint32(vals[1] >> jsonRefSlotShift)
+		ref.version = vals[1] & jsonRefVersionMask
+	}
+	return ref, nil
 }
 
 // splitJSONDoc chunks a document payload. The caller checks the 16MB limit
@@ -277,6 +299,30 @@ func (pf *PagedFile) writeJSONDoc(docID uint64, payload []byte) (uint64, error) 
 
 // readJSONDoc validates and reassembles a document chunk chain.
 func (pf *PagedFile) readJSONDoc(docID uint64, ref jsonDocRef) ([]byte, error) {
+	if ref.slab {
+		p, err := pf.readPage(ref.chunkRoot)
+		if err != nil {
+			return nil, err
+		}
+		hdr, err := readJSONSlabHeader(p)
+		if err != nil {
+			return nil, err
+		}
+		payload, ok, err := readJSONSlabBlock(p, hdr.bucket, int(ref.slot), docID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("JSON slab block for document %d is missing", docID)
+		}
+		if uint32(len(payload)) != ref.totalLen {
+			return nil, fmt.Errorf("JSON document length %d, want %d", len(payload), ref.totalLen)
+		}
+		if got := jsonDocChecksum(payload); got != ref.crc {
+			return nil, fmt.Errorf("JSON document checksum mismatch")
+		}
+		return payload, nil
+	}
 	if !validPageID(ref.chunkRoot) {
 		return nil, fmt.Errorf("invalid JSON chunk root %d", ref.chunkRoot)
 	}

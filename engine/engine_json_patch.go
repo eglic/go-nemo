@@ -36,6 +36,73 @@ func (j *jsonEngine) chunkPageAt(root uint64, index int) (uint64, error) {
 	return id, nil
 }
 
+// patchSlabDocLocked rewrites one slab block in place. It declines (and lets
+// the caller do a full rewrite) when the encoded document outgrows its bucket.
+func (j *jsonEngine) patchSlabDocLocked(c *jsonCollection, id uint64, ref jsonDocRef, updates map[string]*jsonNode) (bool, bool, error) {
+	p, err := j.pf.readPage(ref.chunkRoot)
+	if err != nil {
+		return false, false, err
+	}
+	hdr, err := readJSONSlabHeader(p)
+	if err != nil {
+		return false, false, err
+	}
+	payload, ok, err := readJSONSlabBlock(p, hdr.bucket, int(ref.slot), id)
+	if err != nil {
+		return false, false, err
+	}
+	if !ok {
+		return false, false, fmt.Errorf("JSON slab block for document %d is missing", id)
+	}
+	names := sortedKeys(updates)
+	ups := make([]jsonPatchUpdate, 0, len(names))
+	for _, name := range names {
+		ups = append(ups, jsonPatchUpdate{field: name, value: updates[name]})
+	}
+	patchedPayload, _, err := jsonBuildPatchSpans(payload, ups)
+	if err != nil {
+		return false, true, nil
+	}
+	if len(patchedPayload) > jsonSlabBlockCapacity(hdr.bucket) {
+		return false, true, nil
+	}
+	if len(c.Indexes) > 0 {
+		oldDoc, err := decodeJSONDocument(payload)
+		if err != nil {
+			return false, false, err
+		}
+		newDoc, err := decodeJSONDocument(patchedPayload)
+		if err != nil {
+			return false, false, err
+		}
+		if err := j.checkUniqueConflicts(c, id, newDoc); err != nil {
+			return false, false, err
+		}
+		if err := j.indexDocRemove(c, id, oldDoc); err != nil {
+			return false, false, err
+		}
+		if err := j.indexDocAdd(c, id, newDoc); err != nil {
+			return false, false, err
+		}
+	}
+	if err := writeJSONSlabBlock(p, hdr.bucket, int(ref.slot), id, patchedPayload); err != nil {
+		return false, false, err
+	}
+	if err := j.pf.writePageDirty(ref.chunkRoot, p); err != nil {
+		return false, false, err
+	}
+	newRef := ref
+	newRef.version++
+	newRef.totalLen = uint32(len(patchedPayload))
+	newRef.crc = jsonDocChecksum(patchedPayload)
+	newRoot, err := j.pf.btreePutRaw(c.DocRoot, jsonDocKey(id), newRef.encode(), true)
+	if err != nil {
+		return false, false, err
+	}
+	c.DocRoot = newRoot
+	return true, false, nil
+}
+
 // PatchDocument applies top-level field updates in place when possible.
 func (j *jsonEngine) PatchDocument(coll string, id uint64, updates map[string]*jsonNode) (bool, error) {
 	patched, _, err := j.PatchDocumentCAS(coll, id, updates, 0)
@@ -72,6 +139,9 @@ func (j *jsonEngine) patchDocLocked(c *jsonCollection, id uint64, updates map[st
 	}
 	if expectedVersion != 0 && ref.version != expectedVersion {
 		return false, false, nil
+	}
+	if ref.slab {
+		return j.patchSlabDocLocked(c, id, ref, updates)
 	}
 	compressed, err := j.pf.docHasCompressedChunk(ref.chunkRoot)
 	if err != nil {

@@ -40,6 +40,7 @@ func (j *jsonEngine) VacuumFull() error {
 	for _, name := range sortedKeys(j.collections) {
 		c := j.collections[name]
 		nc := &jsonCollection{Name: c.Name, Prototype: c.Prototype, NextDocID: c.NextDocID}
+		alloc := newJSONSlabAllocator(newPF, nil)
 		idxInputs := make([][]btreeBuildInput, len(c.Indexes))
 		err := j.forEachRef(c, func(id uint64, ref jsonDocRef) error {
 			payload, err := j.pf.readJSONDoc(id, ref)
@@ -50,14 +51,25 @@ func (j *jsonEngine) VacuumFull() error {
 			if err != nil {
 				return err
 			}
-			root, err := newPF.writeJSONDoc(id, payload)
+			newRef, handled, err := alloc.writeDocument(id, payload)
 			if err != nil {
 				return err
 			}
-			newRef := jsonDocRef{chunkRoot: root, version: ref.version, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
+			if !handled {
+				root, werr := newPF.writeJSONDoc(id, payload)
+				if werr != nil {
+					return werr
+				}
+				newRef = jsonDocRef{chunkRoot: root, totalLen: uint32(len(payload)), crc: jsonDocChecksum(payload)}
+			}
+			newRef.version = ref.version
 			newRoot, err := newPF.btreePutRaw(nc.DocRoot, jsonDocKey(id), newRef.encode(), true)
 			if err != nil {
-				_ = newPF.freeJSONDoc(root)
+				if newRef.slab {
+					_ = alloc.freeSlab(newRef)
+				} else {
+					_ = newPF.freeJSONDoc(newRef.chunkRoot)
+				}
 				return err
 			}
 			nc.DocRoot = newRoot
@@ -76,6 +88,7 @@ func (j *jsonEngine) VacuumFull() error {
 			cleanup()
 			return err
 		}
+		nc.SlabHeads = alloc.heads
 		for i := range c.Indexes {
 			root, _, err := newPF.btreeBuild(idxInputs[i])
 			if err != nil {

@@ -289,12 +289,12 @@ Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/col
 
 注意：NCT1 镜像**不携带**列长度/元素类型/默认值（这些在 NST1 里），只用于目录读取兼容。
 
-## 7. JSON 引擎编码（v1 已实现；v2 为设计）
+## 7. JSON 引擎编码（v1/v2 已实现；v3 共享页已实现）
 
 > 页大小按文件记录在 header 的 `PageSize` 字段：`main.nm` 默认 8192B、`main.jb` 默认 1536B；
-> 新建库可用连接字符串 `?NemoPageSize=8192&JsonPageSize=1536` 指定（仅创建时生效），
-> 旧的 8192B/2048B `main.jb` 仍可直接打开。读取端接受 512..65536 的页大小，
-> 分块/记录容量按各自页大小计算。
+> 新建库可用连接字符串 `?NemoPageSize=8192&JsonPageSize=1536` 指定（仅创建时生效）。
+> JSON 页大小必须是 **64B 的倍数**（512..65536），否则拒绝打开；旧的 8192B/2048B
+> `main.jb` 仍可直接打开。分块/记录容量按各自页大小计算。
 
 ### 7.1 文档节点 tag
 
@@ -362,6 +362,24 @@ payload: 8132B 可用（8192-36-8-4-4-8）
 - 释放/链遍历只看页头，不解压（`readJSONChunkMeta`）；
 - 同一文档的块类型一致：整条链要么全 7、要么全 8。
 
+### 7.3.1.1 共享 slab 页（PageType=9）
+
+小文档不再独占一页：一页按固定 block 切成多块，多篇文档共享同一页。
+
+```text
+PageHeader(36B)
+"JSLB" | bucket u32 | used u32 | prev u64 | next u64 | pad 4B   (32B)
+blocks: u64 docID(0=free) | u32 len | payload，每块大小 = bucket
+slot 数 = (pageSize - 36 - 32) / bucket
+```
+
+- 桶序列由 JSON 页大小**动态生成**：`pageSize/2` 起不断折半，直到 <64B，再补上 64B；
+  例如 1536B 页 → `64/96/192/384/768`。选能放下 encodedLen 的**最小桶**（块容量 = bucket-12）；
+- 每页只服务一种桶；同集合同桶的“未满页”用 prev/next 串成链表，链表头存在集合目录
+  `JSC1 v4`（bucket → head）。页满时摘链，块被释放时重新挂到表头；页空时整页归还 NFR1；
+- 文档块的尾部（`bucket - 12 - encodedLen`）就是这篇文档专属的增长余量：桶内 patch 不搬页；
+- 超过最大桶容量的文档继续走 chunk 链；会触发压缩的文档也走 chunk 链（压缩块不能原地补丁）。
+
 ### 7.3.2 空间回收
 
 删除文档时，chunk 链页与路径索引树的空页立即进入空闲位图（NFR1），位图随每次
@@ -376,13 +394,17 @@ flushHeader 持久化；重开数据库后空闲页表恢复，新文档优先�
 
 ### 7.4 DocRef（B+ 树 id → 文档）
 
-B+ 树 leaf 的 u64 列表承载 3 个 u64：
+B+ 树 leaf 的 u64 列表承载 3 个 u64（chunk 文档与 slab 文档共用同一格式）：
 
 ```text
-[ chunkRootPage, version, (totalLen << 32) | crc32 ]
+[ chunkRootPage, versionAndSlot, (totalLen << 32) | crc32 | slabFlag<<56 ]
 ```
 
-`version` 单调递增，用于 `UPDATE ... WHERE id=? AND version=?` 的乐观并发。
+- `slabFlag`（bit 56）= 0：`chunkRootPage` 是 chunk 链首，`versionAndSlot` 就是 version；
+- `slabFlag` = 1：`chunkRootPage` 是 slab 页，slot = `versionAndSlot >> 48`，
+  version = `versionAndSlot & (2^48-1)`；
+- `totalLen` 占 bit 32..55（单文档上限 16MB），crc32 占 bit 0..31；
+- `version` 单调递增，用于 `UPDATE ... WHERE id=? AND version=?` 的乐观并发。
 
 ### 7.5 路径索引键（建议）
 
@@ -393,16 +415,17 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64：
 | 项 | 状态 |
 | :-- | :-- |
 | 7.1 节点 tag、7.2 对象/数组布局 | ✅ v1 已实现（紧凑编码） |
-| 7.3 chunk 页（PageType=7） | ✅ 已实现，负载容量 8132B |
+| 7.3 chunk 页（PageType=7） | ✅ 已实现，容量按页大小计算 |
+| 7.3.1.1 共享 slab 页（PageType=9） | ✅ 已实现：动态桶、桶内原地 patch、空页回收、VACUUM 重建 |
 | 7.4 DocRef（3×u64） | ✅ 已实现 |
-| 集合目录 `JSC1` | ✅ v3：名字/原型/NextDocID/DocRoot/索引（含 UNIQUE），兼容 v1/v2 |
+| 集合目录 `JSC1` | ✅ v4：名字/原型/NextDocID/DocRoot/索引（含 UNIQUE）/slab bucket heads，兼容 v1-v3 |
 | 编码 v2（32B 标量槽、STRING 余量、原地 patch） | ✅ 已实现（v1 可读） |
 | 文档压缩（整文档 flate，PageType=8） | ✅ 已实现（压缩后不做原地补丁） |
 | 7.5 路径索引键 | ⏳ 设计，未实现 |
 
 ### 7.7 与 NEMO 的边界
 
-页容器、页缓存、WAL 页图、空闲页 bitmap、B+ 树页格式共享；文档记录、chunk 链、DocRef、catalog、路径索引维护、无 MVCC 的事务模型全部独立。详见 [JSON 引擎设计](json-engine.md) §3.5。
+页容器、页缓存、WAL 页图、空闲页 bitmap、B+ 树页格式共享；文档记录、共享 slab 页/chunk 链、DocRef、catalog、路径索引维护、无 MVCC 的事务模型全部独立。详见 [JSON 引擎设计](json-engine.md) §3.5。
 
 ## 8. 版本与兼容
 
