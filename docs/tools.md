@@ -123,8 +123,8 @@ driver/应用自己负责，改完用 `remount`（或重新打开数据库）刷
 
 | 用法 | 说明 |
 | --- | --- |
-| `dump <db> --ddl [-o file]` | 导出 schema、序列、表、索引与视图；自定义 space 的表带 `IN <engine> SPACE` |
-| `dump <db> --data --table T --format sql [-o file]` | 导出数据 SQL，`BEGIN`、每 128 行多值 INSERT、`COMMIT` |
+| `dump <db> --ddl [-o file]` | 导出自定义 space、schema、序列、表、索引与视图；支持 NEMO/JSON/FIFO/LOG 表；自定义 space 的表带 `IN <engine> SPACE` |
+| `dump <db> --data --table T --format sql [-o file]` | 导出数据 SQL，`BEGIN`、每 128 行多值 INSERT、`COMMIT`（LOG 表不带事务，且只保留可见列） |
 | `dump <db> --data --table T --format csv [--header] [-o file]` | 导出 CSV |
 | `-o -` | 输出到 stdout，也是默认值 |
 

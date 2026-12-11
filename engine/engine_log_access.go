@@ -73,10 +73,11 @@ func (d *DB) logFileForSpace(space string) (string, error) {
 
 // LogTableInfo is the management view of one LOG table.
 type LogTableInfo struct {
-	Name     string
-	Columns  []Column
-	Rows     int
-	Segments int
+	Name        string
+	Columns     []Column
+	Rows        int
+	Segments    int
+	SegmentRows int
 }
 
 func (d *DB) LogTables() ([]LogTableInfo, error) {
@@ -94,7 +95,7 @@ func (d *DB) LogTables() ([]LogTableInfo, error) {
 	out := make([]LogTableInfo, 0, len(names))
 	for _, name := range names {
 		t := eng.tables[name]
-		out = append(out, LogTableInfo{Name: name, Columns: append([]Column(nil), t.Columns...), Rows: len(t.Rows), Segments: len(t.Segments)})
+		out = append(out, LogTableInfo{Name: name, Columns: append([]Column(nil), t.Columns...), Rows: len(t.Rows), Segments: len(t.Segments), SegmentRows: t.SegmentRows})
 	}
 	return out, nil
 }

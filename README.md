@@ -24,7 +24,7 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 | JSON | 独立 JSON 引擎：`CREATE JSON TABLE` 原型、JSONB 二进制值、原型校验、`JSON_TABLE` 表函数、路径索引（等值/范围下推）、版本 CAS、批量写 |
 | 外部数据 | 只读 SQLite，简单 SELECT 下推；CSV 导入导出 |
 | 安全 | 16 位数据库密码盐、MD5/SHA1/PASSWD、口令生成/强度评估 |
-| 接入 | `database/sql`、CLI、本地 Web 控制台（CLI/Web 对 JSON 表的浏览能力仍在补齐，见文末说明） |
+| 接入 | `database/sql`、CLI、本地 Web 控制台（NEMO/JSON/FIFO/LOG 均可浏览，见 [Web 文档](docs/web.md)） |
 
 ## 快速开始
 

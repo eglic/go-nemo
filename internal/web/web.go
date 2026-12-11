@@ -132,6 +132,11 @@ type spaceView struct {
 }
 
 // humanBytes renders a byte count for the space table.
+// quoteSQLName quotes an identifier (table or column) for generated SQL.
+func quoteSQLName(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
 func humanBytes(n int64) string {
 	const unit = 1024
 	if n < unit {
@@ -295,6 +300,24 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 			q.Capacity, q.DelaySeconds, q.LeaseSeconds, q.Retry, q.FailAction)
 		v.Tables = append(v.Tables, tableSummary{Name: q.Name, FullName: q.Name, Columns: q.Columns, Engine: "fifo", Comment: comment})
 	}
+	// LOG 表（含归档表）同样挂在 main schema 下。
+	logTables, err := s.cfg.DB.LogTables()
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, l := range logTables {
+		schema, base := "main", l.Name
+		if i := strings.IndexByte(l.Name, '.'); i > 0 {
+			schema, base = l.Name[:i], l.Name[i+1:]
+		}
+		v := byName[schema]
+		if v == nil {
+			v = &schemaView{Name: schema}
+			byName[schema] = v
+		}
+		comment := fmt.Sprintf("LOG 表：%d 行 / %d 段，SEGMENT %d 行", l.Rows, l.Segments, l.SegmentRows)
+		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: l.Name, Columns: logColumnInfos(l.Columns), Engine: "log", Comment: comment})
+	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {
 		out = append(out, *v)
@@ -307,7 +330,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		}
 	}
 	sortSchemaList(out)
-	return out, len(cat.Tables) + len(jsonCols) + len(fifoQueues), nil
+	return out, len(cat.Tables) + len(jsonCols) + len(fifoQueues) + len(logTables), nil
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -402,7 +425,7 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 	}
 	var summary *tableSummary
 	for i := range schema.Tables {
-		if schema.Tables[i].FullName == lookupName {
+		if schema.Tables[i].FullName == lookupName || (schemaName == "main" && schema.Tables[i].Name == lookupName) {
 			summary = &schema.Tables[i]
 			break
 		}
@@ -450,6 +473,38 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 // LIMIT/OFFSET so a large collection is never materialised in full; NEMO tables
 // stay on the in-memory scanner.
 func (s *Server) tablePageRows(ctx context.Context, t *tableSummary, offset, limit int) ([][]string, int, error) {
+	if t.Engine == "log" {
+		cols := make([]string, len(t.Columns))
+		for i, c := range t.Columns {
+			cols[i] = quoteSQLName(c.Name)
+		}
+		sel := strings.Join(cols, ", ")
+		rs, err := s.cfg.DB.Query(ctx, fmt.Sprintf("SELECT %s FROM %s ORDER BY __seq LIMIT %d OFFSET %d", sel, quoteSQLName(t.FullName), limit, offset), nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		rows := make([][]string, 0, len(rs.Rows))
+		for _, row := range rs.Rows {
+			cells := make([]string, len(row))
+			for i, v := range row {
+				if v.IsNull() {
+					cells[i] = "NULL"
+				} else {
+					cells[i] = s.cfg.DB.DisplayString(v)
+				}
+			}
+			rows = append(rows, cells)
+		}
+		countRS, err := s.cfg.DB.Query(ctx, "SELECT count(*) FROM "+quoteSQLName(t.FullName), nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		var total int
+		if len(countRS.Rows) > 0 && len(countRS.Rows[0]) > 0 {
+			total = int(countRS.Rows[0][0].I)
+		}
+		return rows, total, nil
+	}
 	if t.Engine == "json" {
 		sc, total, err := s.cfg.DB.JSONTablePage(ctx, t.FullName, offset, limit)
 		if err != nil {
@@ -909,4 +964,23 @@ func jsonFieldColumn(f engine.JSONFieldDef) engine.ColumnInfo {
 		}
 	}
 	return engine.ColumnInfo{Name: f.Name, Type: typ, Nullable: !f.Required, PrimaryKey: f.Key}
+}
+
+// logColumnInfos converts LOG column metadata to the generic table view.
+func logColumnInfos(cols []engine.Column) []engine.ColumnInfo {
+	out := make([]engine.ColumnInfo, len(cols))
+	for i, c := range cols {
+		info := engine.ColumnInfo{
+			Name: c.Name, Type: c.Type.String(), Nullable: c.Nullable,
+			PrimaryKey: c.PrimaryKey, Unique: c.Unique,
+			AutoIncrement: c.AutoIncrement, HasDefault: c.HasDefault,
+			Length: c.Length, Comment: c.Comment, EnumName: c.EnumName,
+			CaseMode: c.CaseMode,
+		}
+		if c.HasDefault {
+			info.Default = c.Default.String()
+		}
+		out[i] = info
+	}
+	return out
 }

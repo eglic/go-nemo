@@ -451,3 +451,39 @@ func TestFIFOReadOnlyWeb(t *testing.T) {
 		t.Fatalf("readonly fifo table = %d", rec.Code)
 	}
 }
+
+func TestLogTablePage(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE demo_log (id BIGINT, level VARCHAR(8), message VARCHAR(64))", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO demo_log (id, level, message) VALUES (1, 'info', 'hello')", nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.routes()
+	for _, path := range []string{"/db/main", "/db/main/demo_log"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "demo_log") {
+			t.Fatalf("%s missing LOG table", path)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/demo_log", nil))
+	if !strings.Contains(rec.Body.String(), "hello") {
+		t.Fatalf("LOG page missing row: %s", rec.Body.String())
+	}
+}

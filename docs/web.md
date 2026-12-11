@@ -24,7 +24,7 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 W
 | --- | --- |
 | `/` | 首页：引擎、content version、全局变量、模式列表、本地/SQLite 图标 |
 | `/db/<schema>` | 模式页：表列表、表注释、ENUM/SEQUENCE |
-| `/db/<schema>/<table>` | 表页：表/字段注释、数据分页 |
+| `/db/<schema>/<table>` | 表页：表/字段注释、数据分页；NEMO/JSON/FIFO/LOG 表都可浏览；LOG 表另显示行数/段数/SEGMENT |
 | `/query` | 查询页：SQL、结果表格、笔记本 |
 | `/events` | error.log 最近 20/50/100/200 条 |
 | `/folder` | 数据库目录文件列表；`?path=wal` 可进入子目录 |
@@ -84,6 +84,7 @@ Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `h
 | 大集合分页 | ✅ | 表页对 JSON 集合走 `DB.JSONTablePage`：只读当前页文档，10 万文档 offset 5 万约 48ms；NEMO 表仍用内存扫描 |
 
 Web 对 JSON 集合的浏览能力已补齐：模式/表页、路径索引、pretty 折叠、只读模式。
+LOG 表也进入模式页与表页（数据按 `__seq` 分页，含归档链）。
 剩余主要是 CSV 回灌与超大集合的分页体验。
 
 ## 空间页

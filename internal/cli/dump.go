@@ -63,6 +63,10 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *ddl {
+		if err := writeSpacesDDL(db, out); err != nil {
+			printError(stderr, err)
+			return exitError
+		}
 		cat, err := db.Catalog(ctx)
 		if err != nil {
 			printError(stderr, err)
@@ -77,6 +81,10 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return exitError
 		}
 		if err := writeFIFODDL(ctx, db, out); err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		if err := writeLogDDL(ctx, db, out); err != nil {
 			printError(stderr, err)
 			return exitError
 		}
@@ -111,6 +119,27 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				}
 				return exitOK
 			}
+		}
+	}
+	logTables, err := db.LogTables()
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	for _, l := range logTables {
+		if strings.EqualFold(l.Name, *table) || strings.EqualFold(baseTableName(l.Name), *table) {
+			if strings.EqualFold(*format, "sql") {
+				err = writeLogDataSQL(ctx, db, l, out)
+			} else if strings.EqualFold(*format, "csv") {
+				err = writeLogDataCSV(ctx, db, l, *header, out)
+			} else {
+				err = fmt.Errorf("unsupported format %q", *format)
+			}
+			if err != nil {
+				printError(stderr, err)
+				return exitError
+			}
+			return exitOK
 		}
 	}
 	switch strings.ToLower(*format) {
@@ -553,5 +582,123 @@ func writeFIFODataSQL(ctx context.Context, db *engine.DB, q engine.FIFOQueueInfo
 		}
 	}
 	flush()
+	return nil
+}
+
+func baseTableName(name string) string {
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		return name[i+1:]
+	}
+	return name
+}
+
+func logColumnDDL(c engine.Column) string {
+	typ := c.Type.String()
+	if c.Length > 0 && (strings.EqualFold(typ, "VARCHAR") || strings.EqualFold(typ, "CHAR")) {
+		typ = fmt.Sprintf("%s(%d)", typ, c.Length)
+	}
+	return c.Name + " " + typ
+}
+
+func logTableDDL(l engine.LogTableInfo) string {
+	cols := make([]string, len(l.Columns))
+	for i, c := range l.Columns {
+		cols[i] = logColumnDDL(c)
+	}
+	segment := ""
+	if l.SegmentRows > 0 {
+		segment = fmt.Sprintf(" SEGMENT %d", l.SegmentRows)
+	}
+	return fmt.Sprintf("CREATE LOG TABLE %s (\n  %s\n)%s;", l.Name, strings.Join(cols, ",\n  "), segment)
+}
+
+func writeLogDDL(ctx context.Context, db *engine.DB, w io.Writer) error {
+	logs, err := db.LogTables()
+	if err != nil {
+		return err
+	}
+	for _, l := range logs {
+		fmt.Fprintln(w, logTableDDL(l))
+	}
+	return nil
+}
+
+func logSelectColumns(l engine.LogTableInfo) string {
+	cols := make([]string, len(l.Columns))
+	for i, c := range l.Columns {
+		cols[i] = c.Name
+	}
+	return strings.Join(cols, ", ")
+}
+
+func writeLogDataSQL(ctx context.Context, db *engine.DB, l engine.LogTableInfo, w io.Writer) error {
+	rs, err := db.Query(ctx, "SELECT "+logSelectColumns(l)+" FROM "+l.Name+" ORDER BY __seq", nil)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "-- LOG dump keeps visible columns only; __timestamp/__seq are reassigned on load.\n")
+	cols := make([]string, len(l.Columns))
+	for i, c := range l.Columns {
+		cols[i] = c.Name
+	}
+	var batch []string
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		fmt.Fprintf(w, "INSERT INTO %s (%s) VALUES %s;\n", l.Name, strings.Join(cols, ", "), strings.Join(batch, ",\n  "))
+		batch = batch[:0]
+	}
+	for _, row := range rs.Rows {
+		vals := make([]string, len(row))
+		for i, v := range row {
+			vals[i] = sqlLiteral(v)
+		}
+		batch = append(batch, "("+strings.Join(vals, ", ")+")")
+		if len(batch) >= dumpBatchRows {
+			flush()
+		}
+	}
+	flush()
+	return nil
+}
+
+func writeLogDataCSV(ctx context.Context, db *engine.DB, l engine.LogTableInfo, header bool, w io.Writer) error {
+	rs, err := db.Query(ctx, "SELECT "+logSelectColumns(l)+" FROM "+l.Name+" ORDER BY __seq", nil)
+	if err != nil {
+		return err
+	}
+	cw := csv.NewWriter(w)
+	defer cw.Flush()
+	if header {
+		names := make([]string, len(l.Columns))
+		for i, c := range l.Columns {
+			names[i] = c.Name
+		}
+		if err := cw.Write(names); err != nil {
+			return err
+		}
+	}
+	for _, row := range rs.Rows {
+		cells := make([]string, len(row))
+		for i, v := range row {
+			cells[i] = csvCell(v)
+		}
+		if err := cw.Write(cells); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeSpacesDDL emits custom (non-builtin) spaces before schemas/tables so a
+// dump can be replayed into an empty database.
+func writeSpacesDDL(db *engine.DB, w io.Writer) error {
+	for _, sp := range db.MasterSpaces() {
+		if sp.Builtin || sp.Name == "" || sp.Name == "main" {
+			continue
+		}
+		fmt.Fprintf(w, "CREATE %s SPACE %s PAGE %d;\n", strings.ToUpper(sp.Engine), sp.Name, sp.PageSize)
+	}
 	return nil
 }

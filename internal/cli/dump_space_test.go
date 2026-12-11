@@ -42,12 +42,6 @@ CREATE FIFO TABLE ft (id BIGINT) IN FIFO SPACE fs DELAY 0;`
 	if code := runCLIInput(ctx, []string{restored, "--create"}, ""); code != exitOK {
 		t.Fatalf("create restored = %d", code)
 	}
-	spaces := `CREATE NEMO SPACE ns PAGE 4096;
-CREATE JSON SPACE js PAGE 2048;
-CREATE FIFO SPACE fs PAGE 1024;`
-	if code := runCLI(ctx, []string{"-c", spaces, restored}); code != exitOK {
-		t.Fatalf("restored spaces = %d", code)
-	}
 	if code := runCLIInput(ctx, []string{restored}, ddl); code != exitOK {
 		t.Fatalf("restore DDL = %d", code)
 	}
