@@ -131,7 +131,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 ## P2 性能与测试
 - [x] 页缓存按引擎字节预算（NEMO_CACHE_SIZE/JSON_CACHE_SIZE/FIFO_CACHE_SIZE，LOG 不用页缓存）
 - [x] JSON 共享 slab 页（动态桶、桶内原地 patch、页回收、VACUUM）：100k 文档 154MiB→28.1MiB
-- [ ] JSON 紧凑编码 v3（32B 标量槽 → 8B/变长，配合共享页把 123B/doc 降到 60–80B）
+- [x] JSON 紧凑编码 v3（32B 标量槽 → 紧凑值；100k 文档 28.1MiB→16.9MiB，77B/doc）
 - [ ] NEMO 50 万行、32 字段、4 索引压测（已跑 2 列无索引版：672.8s / 58MB，见 performance.md）
 - [x] NEMO 多 space 事务回归
 - [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测（未跑）

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -247,5 +248,30 @@ func TestJSONSlabVacuum(t *testing.T) {
 	}
 	if st.Size() > beforeVacuum {
 		t.Fatalf("vacuum grew the file: %d -> %d", beforeVacuum, st.Size())
+	}
+}
+
+func TestJSONSlabCompressedFallsBackToChunks(t *testing.T) {
+	j, _ := openTestJSONEngine(t)
+	defer j.Close()
+	if err := j.CreateCollection("c", nil); err != nil {
+		t.Fatal(err)
+	}
+	payload := mustEncode(t, `{"s":"`+strings.Repeat("a", 600)+`"}`)
+	id, err := j.NewDocument("c", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := j.Collection("c")
+	ref, err := j.lookupRef(c, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref.slab {
+		t.Fatalf("compressible document took a slab block: %+v", ref)
+	}
+	got, _, err := j.GetDocument("c", id)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("compressed document read back: err=%v", err)
 	}
 }

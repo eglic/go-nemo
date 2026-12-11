@@ -289,7 +289,7 @@ Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/col
 
 注意：NCT1 镜像**不携带**列长度/元素类型/默认值（这些在 NST1 里），只用于目录读取兼容。
 
-## 7. JSON 引擎编码（v1/v2 已实现；v3 共享页已实现）
+## 7. JSON 引擎编码（v1/v2/v3 已实现）
 
 > 页大小按文件记录在 header 的 `PageSize` 字段：`main.nm` 默认 8192B、`main.jb` 默认 1536B；
 > 新建库可用连接字符串 `?NemoPageSize=8192&JsonPageSize=1536` 指定（仅创建时生效）。
@@ -318,30 +318,36 @@ Magic `NEMOCAT1`（8B），u32 version=1，随后 u32×5（next schema/table/col
 
 ### 7.2 编码版本与对象/数组
 
-文档首字节是**编码版本**：`1` = 紧凑编码（旧文档，只读兼容），`2` = 当前写入版本（32B 标量槽 + 字符串余量）。读取端同时支持 v1/v2。
+文档首字节是**编码版本**：`1` = 旧紧凑编码（只读兼容），`2` = 32B 标量槽编码（只读兼容），
+`3` = 当前写入版本（紧凑标量 + 字符串余量）。读取端支持 v1/v2/v3；v2 文档可读，但原地
+patch 只对 v3 生效，旧文档更新时整文档重写为 v3。
 
-v2 节点：
+v3 节点：
 
-| 类型 | 布局 |
-| :-- | :-- |
-| 标量（null/false/true/int/double/numeric/uuid/date/time/timestamp/timestampTZ） | 固定 **32B cell**：1B tag + payload + 0 填充 |
-| string/bytes | 1B tag + u32 len + u32 **cap** + bytes + 0 填充到 cap；cap = len + max(8, len/10) |
-| array/object | 与 v1 相同（count + ord/off 表 + 子节点，偏移为文档内绝对偏移） |
+| 类型 | 布局 | 额外长度 |
+| :-- | :-- | ---: |
+| null / false / true | 1B tag | 0 |
+| int64 / double / time / timestamp / timestampTZ | 1B tag + 8B | 8B |
+| numeric | 1B tag + i64 系数 + u8 scale | 9B |
+| date | 1B tag + i32 | 4B |
+| uuid | 1B tag + 16B | 16B |
+| string / bytes | 1B tag + u32 len + u32 cap + cap bytes（cap = len + max(8, len/10)） | cap 字节，尾部余量供原地更新 |
+| array | 1B tag + u32 count + offTable[count](u32) + values | — |
+| object | 1B tag + u32 count + ordTable[count](u16) + offTable[count](u32) + 排序后的 `u16 keyLen + key` + values | — |
 
-原地 patch 规则（`engine_json_patch.go`）：
-
-- 顶层字段；标量 → 覆盖原 32B cell（可换标量 tag）；
-- 字符串 → 新长度 ≤ 原 cap 时覆盖 len/数据，cap 不变；
-- 新字段、变长超余量、`$` 整文档替换、跨 chunk 边界 → 回退整文档重写；
-- 只重写受影响的 chunk 页 + id→DocRef（crc/version 更新）。
-
-- 对象键按字节序排序存储，`offTable[i]` 是第 i 个（排序后）字段相对负载起点的偏移；`ordTable[i]` 是该字段的原始插入序号，输出时按 `ord` 还原顺序（不存原文也能保序）。
-- 重复键在写入时拒绝（`duplicate JSON key`）；字段数 ≤ 65535。
-- JSON 文档里的数组**允许嵌套**（JSON 标准，深度上限 64）；"不支持嵌套数组"只针对 SQL 的 `ARRAY` 类型。
-- **标量槽 32B**：null/bool/int64/double/numeric/date/time/timestamp/uuid 等标量固定占 32B 槽（1B tag + 载荷 + 0 填充），编码 ≤31B 的小字符串也放槽内。
-- **STRING 余量**：变长字符串分配 `ceil(len×1.1)`（至少 +8B）容量，记录容量，用于原地更新。
-- 原地 patch：新值编码 ≤ 旧容量且不跨 chunk 时，只改该 chunk 字节区间；否则整文档重写。
+- 对象键按字节序排序存储，`ordTable` 还原原始顺序；重复键写入时拒绝，字段数 ≤ 65535。
+- 所有偏移都是**文档内绝对偏移**，因此标量/字符串不需要按固定槽或 8B 对齐；字符串的
+  `cap` 取 `len + max(8, len/10)`，这段尾部余量就是原地更新的空间。
+- v2 旧格式（32B 标量槽、字符串 len/cap 单元）仅保留读取路径；v1 同样只读。
 - 单文档上限 16MB；chunk 数上限 2048。
+
+原地 patch 规则（v3，`engine_json_patch.go`）：
+
+- 顶层字段；字符串新长度 ≤ 原 `cap` → 覆盖并保持 span 长度不变；
+- 标量只允许**同编码长度**替换（int↔double↔time 都是 9B；null↔bool 都是 1B）；
+  变长（如 int → true）会改变文档总长/末尾偏移，直接回退整文档重写；
+- 新字段、`$` 整文档替换、跨 chunk 边界 → 回退整文档重写；
+- slab 文档的单元格在块容量内时只重写 block bytes，DocRef 版本 +1。
 
 ### 7.3 chunk 页（PageType=7，规划）
 
@@ -377,6 +383,8 @@ slot 数 = (pageSize - 36 - 32) / bucket
   例如 1536B 页 → `64/96/192/384/768`。选能放下 encodedLen 的**最小桶**（块容量 = bucket-12）；
 - 每页只服务一种桶；同集合同桶的“未满页”用 prev/next 串成链表，链表头存在集合目录
   `JSC1 v4`（bucket → head）。页满时摘链，块被释放时重新挂到表头；页空时整页归还 NFR1；
+- 页内空闲状态由 block 头 `docID=0` 表示（等价于页内空闲位图），`used` 计数用于判满；
+  释放时清零 block 头，扫描第一个 `docID=0` 的 slot 复用。
 - 文档块的尾部（`bucket - 12 - encodedLen`）就是这篇文档专属的增长余量：桶内 patch 不搬页；
 - 超过最大桶容量的文档继续走 chunk 链；会触发压缩的文档也走 chunk 链（压缩块不能原地补丁）。
 
@@ -419,7 +427,8 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64（chunk 文档与 slab 文档共用�
 | 7.3.1.1 共享 slab 页（PageType=9） | ✅ 已实现：动态桶、桶内原地 patch、空页回收、VACUUM 重建 |
 | 7.4 DocRef（3×u64） | ✅ 已实现 |
 | 集合目录 `JSC1` | ✅ v4：名字/原型/NextDocID/DocRoot/索引（含 UNIQUE）/slab bucket heads，兼容 v1-v3 |
-| 编码 v2（32B 标量槽、STRING 余量、原地 patch） | ✅ 已实现（v1 可读） |
+| 编码 v2（32B 标量槽、STRING 余量） | ✅ 只读兼容 |
+| 编码 v3（紧凑标量、STRING 余量、同长标量原地 patch） | ✅ 当前写入版本（v1/v2 可读） |
 | 文档压缩（整文档 flate，PageType=8） | ✅ 已实现（压缩后不做原地补丁） |
 | 7.5 路径索引键 | ⏳ 设计，未实现 |
 

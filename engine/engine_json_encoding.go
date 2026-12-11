@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	jsonEncodingVersion   = 2 // writer default
+	jsonEncodingVersion   = 3 // writer default: compact values + slab-friendly
+	jsonEncodingVersionV2 = 2 // 32B scalar cells, read-only support
 	jsonEncodingVersionV1 = 1 // legacy compact docs, read-only support
 	jsonScalarCellSize    = 32
 	// maxJSONDocumentBytes caps one encoded document (16MB, MongoDB-like).
@@ -199,6 +200,9 @@ func encodeJSONDocumentVersion(node *jsonNode, version byte) ([]byte, error) {
 
 func encodeJSONNode(node *jsonNode, base int, version byte) ([]byte, error) {
 	if version >= jsonEncodingVersion {
+		return encodeJSONNodeV3(node, base, version)
+	}
+	if version == jsonEncodingVersionV2 {
 		switch node.tag {
 		case jsonTagNull, jsonTagFalse, jsonTagTrue, jsonTagInt, jsonTagDouble,
 			jsonTagNumeric, jsonTagUUID, jsonTagDate, jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
@@ -228,6 +232,44 @@ func encodeJSONNode(node *jsonNode, base int, version byte) ([]byte, error) {
 		b := []byte{node.tag}
 		b = binary.LittleEndian.AppendUint32(b, uint32(len(node.s)))
 		return append(b, node.s...), nil
+	case jsonTagArray:
+		return encodeJSONArray(node, base, version)
+	case jsonTagObject:
+		return encodeJSONObject(node, base, version)
+	}
+	return nil, fmt.Errorf("unsupported JSON node tag %d", node.tag)
+}
+
+// encodeJSONNodeV3 writes compact values: null/bool are one byte, numeric
+// scalars carry only their payload, strings keep the len/cap cell.
+func encodeJSONNodeV3(node *jsonNode, base int, version byte) ([]byte, error) {
+	switch node.tag {
+	case jsonTagNull, jsonTagFalse, jsonTagTrue:
+		return []byte{node.tag}, nil
+	case jsonTagInt:
+		b := []byte{node.tag}
+		return binary.LittleEndian.AppendUint64(b, uint64(node.i)), nil
+	case jsonTagDouble:
+		b := []byte{node.tag}
+		return binary.LittleEndian.AppendUint64(b, math.Float64bits(node.f)), nil
+	case jsonTagNumeric:
+		b := []byte{node.tag}
+		b = binary.LittleEndian.AppendUint64(b, uint64(node.i))
+		return append(b, byte(node.f)), nil
+	case jsonTagUUID:
+		raw := []byte(node.s)
+		if len(raw) != 16 {
+			return nil, fmt.Errorf("JSON uuid must be 16 bytes")
+		}
+		return append([]byte{node.tag}, raw...), nil
+	case jsonTagDate:
+		b := []byte{node.tag}
+		return binary.LittleEndian.AppendUint32(b, uint32(node.i)), nil
+	case jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
+		b := []byte{node.tag}
+		return binary.LittleEndian.AppendUint64(b, uint64(node.i)), nil
+	case jsonTagString, jsonTagBytes:
+		return encodeJSONStringCell(node, version)
 	case jsonTagArray:
 		return encodeJSONArray(node, base, version)
 	case jsonTagObject:
@@ -348,7 +390,7 @@ func decodeJSONDocument(b []byte) (*jsonNode, error) {
 		return nil, fmt.Errorf("JSON document too short")
 	}
 	version := b[0]
-	if version != jsonEncodingVersion && version != jsonEncodingVersionV1 {
+	if version < jsonEncodingVersionV1 || version > jsonEncodingVersion {
 		return nil, fmt.Errorf("unsupported JSON encoding version %d", version)
 	}
 	node, off, err := decodeJSONNode(b, 1, 0, version)
@@ -369,7 +411,10 @@ func decodeJSONNode(b []byte, off, depth int, version byte) (*jsonNode, int, err
 		return nil, off, fmt.Errorf("truncated JSON node")
 	}
 	tag := b[off]
-	if version >= jsonEncodingVersion {
+	if version == jsonEncodingVersion {
+		return decodeJSONNodeV3(b, off, depth)
+	}
+	if version == jsonEncodingVersionV2 {
 		return decodeJSONNodeV2(b, off, depth, version)
 	}
 	off++
@@ -402,6 +447,60 @@ func decodeJSONNode(b []byte, off, depth int, version byte) (*jsonNode, int, err
 		return decodeJSONArray(b, off, depth, version)
 	case jsonTagObject:
 		return decodeJSONObject(b, off, depth, version)
+	}
+	return nil, off, fmt.Errorf("unsupported JSON node tag %d", tag)
+}
+
+// decodeJSONNodeV3 handles compact scalars (payload only) and len/cap strings.
+func decodeJSONNodeV3(b []byte, off, depth int) (*jsonNode, int, error) {
+	tag := b[off]
+	switch tag {
+	case jsonTagNull, jsonTagFalse, jsonTagTrue:
+		return &jsonNode{tag: tag, depth: depth}, off + 1, nil
+	case jsonTagInt:
+		if off+9 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON int")
+		}
+		return &jsonNode{tag: tag, i: int64(binary.LittleEndian.Uint64(b[off+1:])), depth: depth}, off + 9, nil
+	case jsonTagDouble:
+		if off+9 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON double")
+		}
+		return &jsonNode{tag: tag, f: math.Float64frombits(binary.LittleEndian.Uint64(b[off+1:])), depth: depth}, off + 9, nil
+	case jsonTagNumeric:
+		if off+10 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON numeric")
+		}
+		return &jsonNode{tag: tag, i: int64(binary.LittleEndian.Uint64(b[off+1:])), f: float64(b[off+9]), depth: depth}, off + 10, nil
+	case jsonTagUUID:
+		if off+17 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON uuid")
+		}
+		return &jsonNode{tag: tag, s: string(b[off+1 : off+17]), depth: depth}, off + 17, nil
+	case jsonTagDate:
+		if off+5 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON date")
+		}
+		return &jsonNode{tag: tag, i: int64(int32(binary.LittleEndian.Uint32(b[off+1:]))), depth: depth}, off + 5, nil
+	case jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
+		if off+9 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON timestamp")
+		}
+		return &jsonNode{tag: tag, i: int64(binary.LittleEndian.Uint64(b[off+1:])), depth: depth}, off + 9, nil
+	case jsonTagString, jsonTagBytes:
+		if off+9 > len(b) {
+			return nil, off, fmt.Errorf("truncated JSON string cell")
+		}
+		n := int(binary.LittleEndian.Uint32(b[off+1:]))
+		capBytes := int(binary.LittleEndian.Uint32(b[off+5:]))
+		if n < 0 || capBytes < n || off+9+capBytes > len(b) {
+			return nil, off, fmt.Errorf("invalid JSON string cell")
+		}
+		return &jsonNode{tag: tag, s: string(b[off+9 : off+9+n]), depth: depth}, off + 9 + capBytes, nil
+	case jsonTagArray:
+		return decodeJSONArray(b, off+1, depth, jsonEncodingVersion)
+	case jsonTagObject:
+		return decodeJSONObject(b, off+1, depth, jsonEncodingVersion)
 	}
 	return nil, off, fmt.Errorf("unsupported JSON node tag %d", tag)
 }
@@ -587,6 +686,102 @@ func v2NodeEnd(payload []byte, off int) (int, error) {
 	return 0, fmt.Errorf("unsupported JSON node tag %d", tag)
 }
 
+// jsonNodeEnd dispatches to the layout of the document's encoding version.
+func jsonNodeEnd(payload []byte, off int, version byte) (int, error) {
+	if version >= jsonEncodingVersion {
+		return v3NodeEnd(payload, off)
+	}
+	return v2NodeEnd(payload, off)
+}
+
+func v3ScalarLength(tag byte) (int, bool) {
+	switch tag {
+	case jsonTagNull, jsonTagFalse, jsonTagTrue:
+		return 1, true
+	case jsonTagInt, jsonTagDouble, jsonTagTime, jsonTagTimestamp, jsonTagTimestampTZ:
+		return 9, true
+	case jsonTagNumeric:
+		return 10, true
+	case jsonTagUUID:
+		return 17, true
+	case jsonTagDate:
+		return 5, true
+	}
+	return 0, false
+}
+
+// v3NodeEnd returns the byte offset just past a compact v3 node.
+func v3NodeEnd(payload []byte, off int) (int, error) {
+	if off < 0 || off >= len(payload) {
+		return 0, fmt.Errorf("invalid JSON node offset")
+	}
+	tag := payload[off]
+	if n, ok := v3ScalarLength(tag); ok {
+		if off+n > len(payload) {
+			return 0, fmt.Errorf("truncated JSON scalar")
+		}
+		return off + n, nil
+	}
+	switch tag {
+	case jsonTagString, jsonTagBytes:
+		if off+9 > len(payload) {
+			return 0, fmt.Errorf("truncated JSON string cell")
+		}
+		capBytes := int(binary.LittleEndian.Uint32(payload[off+5:]))
+		if off+9+capBytes > len(payload) {
+			return 0, fmt.Errorf("invalid JSON string cell")
+		}
+		return off + 9 + capBytes, nil
+	case jsonTagArray:
+		return v3ContainerEnd(payload, off, false)
+	case jsonTagObject:
+		return v3ContainerEnd(payload, off, true)
+	}
+	return 0, fmt.Errorf("unsupported JSON node tag %d", tag)
+}
+
+func v3ContainerEnd(payload []byte, off int, object bool) (int, error) {
+	p := off + 1
+	if p+4 > len(payload) {
+		return 0, fmt.Errorf("truncated JSON container")
+	}
+	count := int(binary.LittleEndian.Uint32(payload[p:]))
+	p += 4
+	if count < 0 || count > maxJSONFields {
+		return 0, fmt.Errorf("invalid JSON container count")
+	}
+	if object {
+		p += 2 * count
+	}
+	if p+4*count > len(payload) {
+		return 0, fmt.Errorf("invalid JSON container tables")
+	}
+	table := p
+	p += 4 * count
+	end := p
+	for i := 0; i < count; i++ {
+		rel := int(binary.LittleEndian.Uint32(payload[table+4*i:]))
+		var childStart int
+		if object {
+			if rel+2 > len(payload) {
+				return 0, fmt.Errorf("invalid JSON field offset")
+			}
+			keyLen := int(binary.LittleEndian.Uint16(payload[rel:]))
+			childStart = rel + 2 + keyLen
+		} else {
+			childStart = rel
+		}
+		childEnd, err := v3NodeEnd(payload, childStart)
+		if err != nil {
+			return 0, err
+		}
+		if childEnd > end {
+			end = childEnd
+		}
+	}
+	return end, nil
+}
+
 func v2ContainerEnd(payload []byte, off int, object bool) (int, error) {
 	p := off + 1
 	if p+4 > len(payload) {
@@ -629,8 +824,9 @@ func v2ContainerEnd(payload []byte, off int, object bool) (int, error) {
 	return end, nil
 }
 
-// v2ObjectFieldOffset finds a top-level field value offset by key.
-func v2ObjectFieldOffset(payload []byte, off int, key string) (int, bool, error) {
+// jsonObjectFieldOffset finds a top-level field value offset by key (the
+// object/array layout is shared by v2 and v3).
+func jsonObjectFieldOffset(payload []byte, off int, key string) (int, bool, error) {
 	if off >= len(payload) || payload[off] != jsonTagObject {
 		return 0, false, nil
 	}
@@ -665,19 +861,19 @@ func v2ObjectFieldOffset(payload []byte, off int, key string) (int, bool, error)
 // grow up to their reserved capacity; scalars require an existing 32B cell.
 func jsonBuildPatchSpans(payload []byte, updates []jsonPatchUpdate) ([]byte, []jsonPatchSpan, error) {
 	if len(payload) < 2 || payload[0] != jsonEncodingVersion {
-		return nil, nil, fmt.Errorf("document is not encoding v2")
+		return nil, nil, fmt.Errorf("document is not encoding v3")
 	}
 	out := append([]byte(nil), payload...)
 	var spans []jsonPatchSpan
 	for _, up := range updates {
-		start, ok, err := v2ObjectFieldOffset(out, 1, up.field)
+		start, ok, err := jsonObjectFieldOffset(out, 1, up.field)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !ok {
 			return nil, nil, fmt.Errorf("field %q not found", up.field)
 		}
-		end, err := v2NodeEnd(out, start)
+		end, err := v3NodeEnd(out, start)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -685,14 +881,19 @@ func jsonBuildPatchSpans(payload []byte, updates []jsonPatchUpdate) ([]byte, []j
 		oldTag := out[start]
 		switch {
 		case jsonScalarTag(up.value.tag):
-			if oldSpan != jsonScalarCellSize {
-				return nil, nil, fmt.Errorf("field %q is not a scalar cell", up.field)
+			if !jsonScalarTag(oldTag) {
+				return nil, nil, fmt.Errorf("field %q is not a scalar", up.field)
 			}
-			cell, err := encodeJSONScalarCell(up.value)
+			encoded, err := encodeJSONNodeV3(up.value, 0, jsonEncodingVersion)
 			if err != nil {
 				return nil, nil, err
 			}
-			copy(out[start:end], cell)
+			// Keep the document length/offsets stable: a scalar may only be
+			// replaced by one with the same encoded size (int/double/time, etc.).
+			if len(encoded) != oldSpan {
+				return nil, nil, fmt.Errorf("scalar size change does not fit in place")
+			}
+			copy(out[start:end], encoded)
 		case up.value.tag == jsonTagString || up.value.tag == jsonTagBytes:
 			if oldTag != jsonTagString && oldTag != jsonTagBytes {
 				return nil, nil, fmt.Errorf("field %q is not a string cell", up.field)

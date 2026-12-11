@@ -82,6 +82,7 @@ NEMO 此前的 JSON sidecar 已并入 `main.nm`（JSON 引擎自己的数据在 
 | 2026-12-10 | 0.4 | JSON 引擎只读打开：只读页文件 + 读取目录/文档；WAL 待恢复时拒绝只读 |
 | 2026-12-10 | 0.4 | JSON 路径索引支持 UNIQUE（JSC1 v3）；字符串等值/范围下推；整文档 flate 压缩块（PageType=8） |
 | 2026-12-11 | 0.4 | JSON 共享 slab 页（PageType=9）：动态桶、多文档一页、桶内原地 patch；JSC1 v4 带 bucket heads |
+| 2026-12-11 | 0.4 | JSON 文档编码 v3：紧凑标量（null/bool 1B、int/double 8B），v1/v2 只读；同长标量原地 patch |
 | 2026-12-10 | 0.4 | 库级页大小：连接串 `NemoPageSize`/`JsonPageSize` 创建时生效；新增只读 `@@nemo_page_size`/`@@json_page_size` |
 | 2026-12-10 | 0.4 | 新增 FIFO 引擎（`main.mq` + `F*.wal`，默认 1KB 页，`FifoPageSize`、`@@fifo_page_size`）；归档格式 v4 |
 | 2026-12-10 | 0.4 | FIFO 表支持 `CAPACITY`（默认 10000）与 `DELAY`（默认 3s，0..3600），FSC1 升 v2 |

@@ -16,8 +16,8 @@ func jsonFieldFor(t *testing.T, doc *jsonNode, name string) *jsonNode {
 	return v
 }
 
-// TestJSONDocInPlacePatch pins the v2 patch rules: scalars rewrite their 32B
-// cell, strings may use their slack, anything longer or new falls back.
+// TestJSONDocInPlacePatch pins the v3 patch rules: strings may use their slack,
+// scalars may only be replaced by the same encoded size, anything else rewrites.
 func TestJSONDocInPlacePatch(t *testing.T) {
 	j, _ := openTestJSONEngine(t)
 	defer j.Close()
@@ -76,10 +76,15 @@ func TestJSONDocInPlacePatch(t *testing.T) {
 	if err != nil || patched {
 		t.Fatalf("new field patch = %v (err %v)", patched, err)
 	}
-	// 标量槽数量不变但类型仍是标量：允许（tag 换成 true）
+	// v3 值变长（int 9B → true 1B）不在原地改，走整文档重写。
 	patched, err = j.PatchDocument("c", id, map[string]*jsonNode{"n": {tag: jsonTagTrue}})
+	if err != nil || patched {
+		t.Fatalf("size-changing tag patch = %v (err %v)", patched, err)
+	}
+	// 同编码长度的标量替换（int → double）仍可原地改。
+	patched, err = j.PatchDocument("c", id, map[string]*jsonNode{"n": {tag: jsonTagDouble, f: 3.5}})
 	if err != nil || !patched {
-		t.Fatalf("tag change patch = %v (err %v)", patched, err)
+		t.Fatalf("same-size tag patch = %v (err %v)", patched, err)
 	}
 }
 
@@ -99,12 +104,12 @@ func TestJSONDocPatchCrossChunk(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		off, ok, err := v2ObjectFieldOffset(doc, 1, "n")
+		off, ok, err := jsonObjectFieldOffset(doc, 1, "n")
 		if err != nil || !ok {
 			t.Fatalf("locate n: %v", err)
 		}
 		cap := jsonChunkCapacityFor(jsonDefaultPageSize)
-		if m := off % cap; m < cap && m+jsonScalarCellSize > cap {
+		if m := off % cap; m < cap && m+9 > cap {
 			target = doc
 			found = true
 		}

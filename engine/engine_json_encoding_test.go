@@ -102,3 +102,52 @@ func TestJSONDocumentSizeLimit(t *testing.T) {
 		t.Fatalf("oversize document err = %v", err)
 	}
 }
+
+func TestJSONEncodingV3Compact(t *testing.T) {
+	src := `{"a":null,"b":true,"c":123456,"d":1.5,"e":"hello","f":1700000000000}`
+	node := jsonTestNode(t, src)
+	v3, err := encodeJSONDocument(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v3[0] != jsonEncodingVersion || jsonEncodingVersion != 3 {
+		t.Fatalf("version byte = %d", v3[0])
+	}
+	v2, err := encodeJSONDocumentVersion(node, jsonEncodingVersionV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v3) >= len(v2) {
+		t.Fatalf("v3 (%d B) is not smaller than v2 (%d B)", len(v3), len(v2))
+	}
+	for _, payload := range [][]byte{v3, v2, mustEncodeV1(t, node)} {
+		got, err := decodeJSONDocument(payload)
+		if err != nil {
+			t.Fatalf("decode v%d: %v", payload[0], err)
+		}
+		if f := jsonFieldFor(t, got, "c"); f.i != 123456 {
+			t.Fatalf("c = %+v", f)
+		}
+		if f := jsonFieldFor(t, got, "e"); f.s != "hello" {
+			t.Fatalf("e = %+v", f)
+		}
+	}
+	// null/bool cost one byte each; int/double/timestamp cost nine.
+	b, err := encodeJSONNodeV3(&jsonNode{tag: jsonTagNull}, 1, jsonEncodingVersion)
+	if err != nil || len(b) != 1 {
+		t.Fatalf("null cell = %d, %v", len(b), err)
+	}
+	b, err = encodeJSONNodeV3(&jsonNode{tag: jsonTagInt, i: 5}, 1, jsonEncodingVersion)
+	if err != nil || len(b) != 9 {
+		t.Fatalf("int cell = %d, %v", len(b), err)
+	}
+}
+
+func mustEncodeV1(t *testing.T, node *jsonNode) []byte {
+	t.Helper()
+	b, err := encodeJSONDocumentVersion(node, jsonEncodingVersionV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
