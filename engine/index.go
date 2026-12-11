@@ -123,22 +123,43 @@ func splitIndexKey(key string) ([]string, bool) {
 	return parts, true
 }
 
-// tailRangeMatch compares one decoded composite-key part against a range probe.
-func tailRangeMatch(part string, p *indexProbe) bool {
-	cmp := compareIndexKeys(part, indexValueKey(p.tailLo))
-	switch p.tailOp {
-	case ">":
-		return cmp > 0
-	case ">=":
-		return cmp >= 0
-	case "<":
-		return cmp < 0
-	case "<=":
-		return cmp <= 0
-	case "BETWEEN":
-		return cmp >= 0 && compareIndexKeys(part, indexValueKey(p.tailHi)) <= 0
+// filtersMatch applies equality/range filters to decoded composite-key parts.
+func filtersMatch(parts []string, filters []indexFilter) bool {
+	for _, f := range filters {
+		if f.pos < 0 || f.pos >= len(parts) {
+			return false
+		}
+		cmp := compareIndexKeys(parts[f.pos], indexValueKey(f.lo))
+		switch f.op {
+		case "=":
+			if cmp != 0 {
+				return false
+			}
+		case ">":
+			if cmp <= 0 {
+				return false
+			}
+		case ">=":
+			if cmp < 0 {
+				return false
+			}
+		case "<":
+			if cmp >= 0 {
+				return false
+			}
+		case "<=":
+			if cmp > 0 {
+				return false
+			}
+		case "BETWEEN":
+			if cmp < 0 || compareIndexKeys(parts[f.pos], indexValueKey(f.hi)) > 0 {
+				return false
+			}
+		default:
+			return false
+		}
 	}
-	return false
+	return true
 }
 
 // indexRowKey resolves idx's columns against a row; ok=false means the row is
@@ -401,15 +422,19 @@ type indexProbe struct {
 	// columns/values are set for a composite equality probe.
 	columns []string
 	values  []Value
-	// tailColumn/tailOp/tailLo/tailHi describe an optional range on the next
-	// column after the equality prefix ("a=? AND b>?" / "a=? AND b BETWEEN ..").
-	tailColumn string
-	tailOp     string
-	tailLo     Value
-	tailHi     Value
-	op         string
-	lo         Value
-	hi         Value
+	// filters apply to columns after the equality prefix, including skipped
+	// columns ("a=? AND c>?" over index (a,b,c)).
+	filters []indexFilter
+	op      string
+	lo      Value
+	hi      Value
+}
+
+type indexFilter struct {
+	pos int
+	op  string
+	lo  Value
+	hi  Value
 }
 
 func indexMatchesProbe(idx *IndexMeta, probe *indexProbe) bool {
@@ -604,9 +629,9 @@ func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
 	collectEqualityPredicates(s.Where, alias, s.From[0].Name, env, eq)
 	ranges := map[string]rangePred{}
 	collectRangePredicates(s.Where, alias, s.From[0].Name, env, ranges)
-	// Prefer the longest composite prefix covered by the WHERE equalities;
-	// when the next column has a range predicate, scan that prefix and filter.
-	bestLen := 0
+	// Prefer the longest composite equality prefix; remaining predicates on
+	// later columns (including skipped ones) become filters over the prefix scan.
+	bestLen, bestFilters := 0, -1
 	var best *indexProbe
 	for _, idx := range d.tableIndexes(s.From[0].Name) {
 		cols := idx.columns()
@@ -620,7 +645,7 @@ func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
 			}
 			k++
 		}
-		if k == 0 || k < bestLen {
+		if k == 0 {
 			continue
 		}
 		values := make([]Value, k)
@@ -628,17 +653,20 @@ func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
 			values[i] = eq[strings.ToLower(cols[i])]
 		}
 		probe := &indexProbe{table: s.From[0].Name, columns: append([]string(nil), cols[:k]...), values: values, op: "="}
-		if k < len(cols) {
-			if rp, ok := ranges[strings.ToLower(cols[k])]; ok {
-				probe.tailColumn = cols[k]
-				probe.tailOp = rp.op
-				probe.tailLo = rp.lo
-				probe.tailHi = rp.hi
-			} else if k == bestLen {
+		for j := k; j < len(cols); j++ {
+			name := strings.ToLower(cols[j])
+			if v, ok := eq[name]; ok {
+				probe.filters = append(probe.filters, indexFilter{pos: j, op: "=", lo: v})
 				continue
 			}
+			if rp, ok := ranges[name]; ok {
+				probe.filters = append(probe.filters, indexFilter{pos: j, op: rp.op, lo: rp.lo, hi: rp.hi})
+			}
 		}
-		bestLen = k
+		if k < bestLen || (k == bestLen && len(probe.filters) <= bestFilters) {
+			continue
+		}
+		bestLen, bestFilters = k, len(probe.filters)
 		best = probe
 	}
 	return best
@@ -809,15 +837,9 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 		} else if probe.op == "=" {
 			key = indexValueKey(probe.lo)
 		}
-		// Prefix equality + range on the next composite column: scan the prefix
-		// and filter the tail part (works for cache and B+ tree).
-		tailPos := -1
-		if probe.tailColumn != "" {
-			idxCols := idx.columns()
-			if len(idxCols) <= len(probe.columns) || !strings.EqualFold(idxCols[len(probe.columns)], probe.tailColumn) {
-				continue
-			}
-			tailPos = len(probe.columns)
+		// Equality prefix plus filters on later columns (range or skipped-column
+		// equality): scan the prefix and filter decoded composite-key parts.
+		if len(probe.filters) > 0 {
 			var ok bool
 			key, ok = encodeCompositeKey(probe.values)
 			if !ok {
@@ -825,10 +847,10 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 			}
 			prefix = true
 		}
-		if treeOK && validPageID(idx.RootPage) && tailPos >= 0 {
+		if treeOK && validPageID(idx.RootPage) && len(probe.filters) > 0 {
 			err := d.pagesOf(t).btreeScanPrefix(idx.RootPage, key, func(k string, ids []uint64) bool {
 				parts, ok := splitIndexKey(k)
-				if !ok || len(parts) <= tailPos || !tailRangeMatch(parts[tailPos], probe) {
+				if !ok || !filtersMatch(parts, probe.filters) {
 					return true
 				}
 				for _, id := range ids {
@@ -873,13 +895,13 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 		if !ok {
 			continue
 		}
-		if tailPos >= 0 {
+		if len(probe.filters) > 0 {
 			for k, ids := range keys {
 				if !strings.HasPrefix(k, key) {
 					continue
 				}
 				parts, ok := splitIndexKey(k)
-				if !ok || len(parts) <= tailPos || !tailRangeMatch(parts[tailPos], probe) {
+				if !ok || !filtersMatch(parts, probe.filters) {
 					continue
 				}
 				for _, id := range ids {

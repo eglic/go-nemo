@@ -400,3 +400,54 @@ func TestIncrementalIndexMaintenance(t *testing.T) {
 		t.Fatalf("after reopen: %v (err %v)", rs.Rows, err)
 	}
 }
+
+func TestCompositeSkippedColumnFilters(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE sk (a INTEGER, b INTEGER, c INTEGER, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE INDEX ix_sk ON sk(a,b,c)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for a := 0; a < 3; a++ {
+		for b := 0; b < 4; b++ {
+			for c := 0; c < 5; c++ {
+				if _, err := db.Exec(ctx, "INSERT INTO sk VALUES (?, ?, ?, ?)", []any{int64(a), int64(b), int64(c), int64(a*100 + b*10 + c)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	check := func(sql string, want int) {
+		t.Helper()
+		rs, err := db.Query(ctx, sql, nil)
+		if err != nil || len(rs.Rows) != 1 || int(rs.Rows[0][0].I) != want {
+			t.Fatalf("%s = %v (err %v), want %d", sql, rs.Rows, err, want)
+		}
+	}
+	check("SELECT count(*) FROM sk WHERE a = 1 AND c = 3", 4)
+	check("SELECT count(*) FROM sk WHERE a = 1 AND b = 1 AND c >= 3", 2)
+	// White-box: skipped-column equality/range must turn into index candidates.
+	stmt, _ := parseX("SELECT v FROM sk WHERE a = 1 AND c = 3")
+	cand, table := db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if table != "sk" || len(cand) != 4 {
+		t.Fatalf("cache skip candidates = %d for %q, want 4", len(cand), table)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	cand, table = db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if table != "sk" || len(cand) != 4 {
+		t.Fatalf("tree skip candidates = %d for %q, want 4", len(cand), table)
+	}
+	stmt, _ = parseX("SELECT v FROM sk WHERE a = 1 AND b = 1 AND c >= 3")
+	cand, _ = db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if len(cand) != 2 {
+		t.Fatalf("tree tail candidates = %d, want 2", len(cand))
+	}
+}
