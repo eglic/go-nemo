@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,11 +190,8 @@ func (d *DB) jsonEngineOpen() (*jsonEngine, error) {
 	if eng != nil {
 		return eng, nil
 	}
-	if _, err := os.Stat(jsonEnginePath(d.dir)); err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
+	if !d.fileExistsCached(jsonEnginePath(d.dir)) {
+		return nil, nil
 	}
 	return d.JSONEngine()
 }

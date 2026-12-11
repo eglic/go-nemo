@@ -130,6 +130,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 
 ## P2 性能与测试
 - [x] 页缓存按引擎字节预算（NEMO_CACHE_SIZE/JSON_CACHE_SIZE/FIFO_CACHE_SIZE，LOG 不用页缓存）
+- [x] 索引缓存/RowID 位置跨提交维护；引擎文件探测缓存（点查 112µs→4.7µs）
 - [x] JSON 共享 slab 页（动态桶、桶内原地 patch、页回收、VACUUM）：100k 文档 154MiB→28.1MiB
 - [x] JSON 紧凑编码 v3（32B 标量槽 → 紧凑值；100k 文档 28.1MiB→16.9MiB）
 - [x] JSON 字符串余量改为 8B 对齐（不再按 10% 预留长字符串）

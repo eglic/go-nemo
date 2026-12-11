@@ -5,7 +5,6 @@ package engine
 // DB-level access to standalone LOG engines (one .lg file per space).
 
 import (
-	"os"
 	"path/filepath"
 )
 
@@ -26,6 +25,7 @@ func (d *DB) logEngineAt(path string) (*logEngine, error) {
 		return nil, err
 	}
 	d.logEngs[path] = eng
+	d.markFileExists(path)
 	return eng, nil
 }
 
@@ -42,7 +42,7 @@ func (d *DB) LogEngine() (*logEngine, error) {
 
 func (d *DB) logEngineIfExists() *logEngine {
 	path := logEnginePath(d.dir)
-	if _, err := os.Stat(path); err != nil {
+	if !d.fileExistsCached(path) {
 		return nil
 	}
 	eng, err := d.logEngineAt(path)

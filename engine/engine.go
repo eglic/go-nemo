@@ -64,12 +64,13 @@ type Table struct {
 	JSON         *JSONTableDef
 	AutoColIdx   uint64
 	AutoSeqName  string
-	indexCache   map[string]map[string][]int
-	// rowPos caches RowID -> positions for index probes; rebuilt when the
-	// RowID slice length changes (insert/delete), so index lookups stop
-	// rebuilding an O(N) map on every query.
-	rowPos    map[uint64][]int
-	rowPosLen int
+	// indexCache maps index name -> key -> rowIDs. It is built once and then
+	// maintained incrementally by DML, so a point lookup never rebuilds it.
+	indexCache map[string]map[string][]uint64
+	// rowPos maps RowID -> slice position for index candidate materialization.
+	// It is maintained with the same deltas as indexCache.
+	rowPos      map[uint64]int
+	rowPosValid bool
 	// uniqueKeys caches each unique group's key set so batch INSERT stays O(1)
 	// per candidate row instead of rescanning every visible row (O(N²) imports).
 	uniqueKeys       map[string]map[string]struct{}
@@ -183,12 +184,16 @@ type DB struct {
 	schemas         map[string]uint32 // schema name -> catalog schema id
 	externalSchemas map[string]bool
 	externalSources []*sqliteSource
-	enums           map[string]*EnumDef
-	passwordSalt    string
-	secretsVisible  atomic.Bool
-	currentSchema   string
-	nextTx          uint64
-	closed          bool
+	// statCache memoizes engine-file existence probes used by every SELECT
+	// (os.Stat on Windows costs tens of microseconds). DDL invalidates it.
+	statMu         sync.Mutex
+	statCache      map[string]bool
+	enums          map[string]*EnumDef
+	passwordSalt   string
+	secretsVisible atomic.Bool
+	currentSchema  string
+	nextTx         uint64
+	closed         bool
 	// readHook is a test-only hook invoked at the start of readTable. It stays
 	// nil in production and lets a test inject a commit between a statement's
 	// FROM scan and a later index probe to verify snapshot consistency.

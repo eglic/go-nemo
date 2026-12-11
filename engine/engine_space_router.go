@@ -110,6 +110,7 @@ func (m *SpaceManager) ValidateTable(ref TableRef) error {
 // LOG files get a valid empty header; JSON/FIFO still rely on their engine open
 // path and are not created here yet.
 func (d *DB) EnsureSpaceFile(engine, name string) error {
+	defer d.invalidateFileCache()
 	sp, ok := d.Spaces().Get(engine, name)
 	if !ok {
 		return fmt.Errorf("space %s.%s does not exist", engine, name)

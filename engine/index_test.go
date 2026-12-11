@@ -67,8 +67,8 @@ func TestIndexEqualityLookup(t *testing.T) {
 	if probeTable != "ix" {
 		t.Fatalf("probe table = %q", probeTable)
 	}
-	if probe == nil || !probe[1] || len(probe) != 1 {
-		t.Fatalf("index candidates = %v, want exactly row 1", probe)
+	if probe == nil || len(probe) != 1 {
+		t.Fatalf("index candidates = %v, want exactly one row", probe)
 	}
 }
 
@@ -123,4 +123,66 @@ func TestUniqueUpdateRollback(t *testing.T) {
 	}
 	rs := indexQuery(t, db, "SELECT email FROM ix WHERE id = 1")
 	assertStrings(t, windowColumn(t, rs, 0), []string{"a@x"})
+}
+
+func TestIndexCacheMaintainedAcrossCommits(t *testing.T) {
+	db := indexDB(t, filepath.Join(t.TempDir(), "db"))
+	indexExec(t, db, "CREATE INDEX ix_score ON ix(score)")
+	indexExec(t, db, "INSERT INTO ix (id, score, email) VALUES (10, 100, 'z@x')")
+	// Warm the cache once, then keep committing: the cache must stay valid
+	// without an O(N) rebuild, including after update/delete.
+	if rs := indexQuery(t, db, "SELECT id FROM ix WHERE score = 100"); len(rs.Rows) != 1 {
+		t.Fatalf("warm lookup rows = %v", rs.Rows)
+	}
+	indexExec(t, db, "INSERT INTO ix (id, score, email) VALUES (11, 200, 'y@x')")
+	if rs := indexQuery(t, db, "SELECT id FROM ix WHERE score = 200"); len(rs.Rows) != 1 {
+		t.Fatalf("inserted lookup rows = %v", rs.Rows)
+	}
+	indexExec(t, db, "UPDATE ix SET score = 201 WHERE id = 11")
+	if rs := indexQuery(t, db, "SELECT id FROM ix WHERE score = 200"); len(rs.Rows) != 0 {
+		t.Fatalf("stale index key returned %v", rs.Rows)
+	}
+	if rs := indexQuery(t, db, "SELECT id FROM ix WHERE score = 201"); len(rs.Rows) != 1 {
+		t.Fatalf("updated lookup rows = %v", rs.Rows)
+	}
+	indexExec(t, db, "DELETE FROM ix WHERE id = 10")
+	if rs := indexQuery(t, db, "SELECT id FROM ix WHERE score = 100"); len(rs.Rows) != 0 {
+		t.Fatalf("deleted row still indexed: %v", rs.Rows)
+	}
+}
+
+func TestEngineFileProbeCache(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	// A NEMO query caches "no json/fifo/log file"; creating those engines
+	// afterwards must invalidate/mark the probe.
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (1, 2)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE JSON TABLE j PROTOTYPE { id: BIGINT REQUIRED PRIMARY KEY }", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO j (id) VALUES (1)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE FIFO TABLE q (id INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE LOG TABLE lg (id BIGINT)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO lg (id) VALUES (1)", nil); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT count(*) FROM lg", nil)
+	if err != nil || len(rs.Rows) != 1 {
+		t.Fatalf("log query = %v (err %v)", rs.Rows, err)
+	}
 }

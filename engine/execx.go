@@ -1082,6 +1082,8 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		t.RecordIDs = nil
 		t.dirty = nil
 		t.indexCache = nil
+		t.rowPos = nil
+		t.rowPosValid = false
 		t.RootPage = 0
 		t.versionStore().reset()
 		t.mu.Unlock()
@@ -2660,23 +2662,41 @@ func (d *DB) fromRows(refs []xtable, args []any, tx *Tx, jsonIDs map[string]map[
 			cc.Table = alias
 			cols = append(cols, cc)
 		}
-		for i := range t.Rows {
-			if keep != nil && !keep[i] {
-				continue
+		if keep == nil {
+			for i := range t.Rows {
+				if !rowVisibleForTx(first.Name, t.Flags, i, tx) {
+					continue
+				}
+				// Resolve through rowAt: private views and materialized rows return
+				// directly, shared tables load from the bounded row window. The
+				// execution layer treats row values as read-only, so sharing the
+				// stored slice avoids a deep clone per scanned row.
+				row, err := t.rowAt(i)
+				if err != nil {
+					t.mu.RUnlock()
+					return nil, nil, err
+				}
+				rows = append(rows, &rowCtx{values: row, names: names, scopes: scopes, rowIndex: i})
 			}
-			if !rowVisibleForTx(first.Name, t.Flags, i, tx) {
-				continue
+		} else {
+			// Index candidates are positions; materialize only the hits in table
+			// order instead of scanning every row.
+			positions := make([]int, 0, len(keep))
+			for pos := range keep {
+				positions = append(positions, pos)
 			}
-			// Resolve through rowAt: private views and materialized rows return
-			// directly, shared tables load from the bounded row window. The
-			// execution layer treats row values as read-only, so sharing the
-			// stored slice avoids a deep clone per scanned row.
-			row, err := t.rowAt(i)
-			if err != nil {
-				t.mu.RUnlock()
-				return nil, nil, err
+			sort.Ints(positions)
+			for _, i := range positions {
+				if i < 0 || i >= len(t.Rows) || !rowVisibleForTx(first.Name, t.Flags, i, tx) {
+					continue
+				}
+				row, err := t.rowAt(i)
+				if err != nil {
+					t.mu.RUnlock()
+					return nil, nil, err
+				}
+				rows = append(rows, &rowCtx{values: row, names: names, scopes: scopes, rowIndex: i})
 			}
-			rows = append(rows, &rowCtx{values: row, names: names, scopes: scopes, rowIndex: i})
 		}
 		t.mu.RUnlock()
 	}

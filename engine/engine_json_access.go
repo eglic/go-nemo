@@ -35,6 +35,7 @@ func (d *DB) JSONEngine() (*jsonEngine, error) {
 	}
 	eng.spaceID = d.masterSpaceID("json", "main")
 	d.jsonEng = eng
+	d.markFileExists(jsonEnginePath(d.dir))
 	return eng, nil
 }
 

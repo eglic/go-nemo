@@ -832,6 +832,7 @@ func (d *DB) CreateSpace(engine, name string, page int) error {
 	d.master.Spaces = append(d.master.Spaces, MasterSpace{
 		ID: d.nextSpaceIDLocked(), Engine: engine, Name: name, File: name + spaceExt(engine), PageSize: page, State: "empty",
 	})
+	d.invalidateFileCache()
 	return d.masterSaveLocked()
 }
 
@@ -861,6 +862,7 @@ func (d *DB) DropSpace(engine, name string) error {
 	if file != "" {
 		_ = os.Remove(filepath.Join(d.dir, file))
 	}
+	d.invalidateFileCache()
 	return nil
 }
 
@@ -935,6 +937,7 @@ func (d *DB) FormatSpace(engine, name, as string, page int) error {
 	if oldFile != "" {
 		_ = os.Remove(filepath.Join(d.dir, oldFile))
 	}
+	d.invalidateFileCache()
 	return nil
 }
 

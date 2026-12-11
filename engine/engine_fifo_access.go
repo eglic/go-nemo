@@ -35,6 +35,7 @@ func (d *DB) FIFOEngine() (*fifoEngine, error) {
 	}
 	f.spaceID = d.masterSpaceID("fifo", "main")
 	d.fifoEng = f
+	d.markFileExists(filepath.Join(d.dir, "main.mq"))
 	return f, nil
 }
 
@@ -102,7 +103,7 @@ func (d *DB) fifoEngineIfExists() *fifoEngine {
 	if eng != nil {
 		return eng
 	}
-	if _, err := os.Stat(filepath.Join(d.dir, "main.mq")); err != nil {
+	if !d.fileExistsCached(filepath.Join(d.dir, "main.mq")) {
 		return nil
 	}
 	eng, err := d.FIFOEngine()

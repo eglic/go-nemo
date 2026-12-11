@@ -100,9 +100,9 @@ func (d *DB) ensureIndexCache(t *Table) {
 			return
 		}
 	}
-	cache := make(map[string]map[string][]int, len(indexes))
+	cache := make(map[string]map[string][]uint64, len(indexes))
 	for _, idx := range indexes {
-		cache[idx.Name] = make(map[string][]int)
+		cache[idx.Name] = make(map[string][]uint64)
 	}
 	columns := make(map[string]int, len(t.Cols))
 	for i, c := range t.Cols {
@@ -122,7 +122,7 @@ func (d *DB) ensureIndexCache(t *Table) {
 				continue
 			}
 			key := indexValueKey(values[ci])
-			cache[idx.Name][key] = append(cache[idx.Name][key], row)
+			cache[idx.Name][key] = append(cache[idx.Name][key], t.RowIDs[row])
 		}
 	}
 	t.indexCache = cache
@@ -168,6 +168,8 @@ func invalidateIndexCache(t *Table) {
 	t.mu.Lock()
 	t.indexCache = nil
 	t.uniqueKeys = nil
+	t.rowPos = nil
+	t.rowPosValid = false
 	t.mu.Unlock()
 }
 
@@ -245,7 +247,10 @@ func (d *DB) addInsertedCaches(t *Table, pos int, row Row, groups [][]int, keys 
 			continue
 		}
 		key := indexValueKey(row[ci])
-		cache[key] = append(cache[key], pos)
+		cache[key] = append(cache[key], t.RowIDs[pos])
+	}
+	if t.rowPosValid && t.rowPos != nil {
+		t.rowPos[t.RowIDs[pos]] = pos
 	}
 }
 
@@ -406,24 +411,6 @@ func keyInRange(key string, p *indexProbe) bool {
 // indexCandidates returns the set of row positions matching the predicate, or
 // nil when the query cannot use an index. An empty (non-nil) set means the
 // index was used and no row matches.
-// rowPositions returns the RowID -> row positions map, rebuilding it only when
-// the table grew or shrank since the last build.
-func (t *Table) rowPositions() map[uint64][]int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.rowPos == nil || t.rowPosLen != len(t.RowIDs) {
-		m := make(map[uint64][]int, len(t.RowIDs))
-		for i, id := range t.RowIDs {
-			if id != 0 {
-				m[id] = append(m[id], i)
-			}
-		}
-		t.rowPos = m
-		t.rowPosLen = len(t.RowIDs)
-	}
-	return t.rowPos
-}
-
 func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[int]bool, string) {
 	probe := d.probeIndex(s, args, tx, env)
 	if probe == nil {
@@ -459,11 +446,9 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 	if !treeOK {
 		d.ensureIndexCache(t)
 	}
-	// Map logical row ids to positions in this view. The same id can appear
-	// in shared state and in a transaction view; tree lookups return ids, so
-	// converting through RowIDs keeps MVCC views consistent. The map is
-	// cached on the table; rebuilding it per query dominated point lookups.
-	positions := t.rowPositions()
+	t.mu.Lock()
+	rowPos := t.ensureRowPositionsLocked()
+	t.mu.Unlock()
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
@@ -484,8 +469,8 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 				continue
 			}
 			for _, id := range ids {
-				for _, row := range positions[id] {
-					out[row] = true
+				if pos, ok := rowPos[id]; ok {
+					out[pos] = true
 				}
 			}
 			continue
@@ -500,17 +485,21 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 			continue
 		}
 		if probe.op == "=" {
-			for _, row := range keys[indexValueKey(probe.lo)] {
-				out[row] = true
+			for _, id := range keys[indexValueKey(probe.lo)] {
+				if pos, ok := rowPos[id]; ok {
+					out[pos] = true
+				}
 			}
 			continue
 		}
-		for key, rows := range keys {
+		for key, ids := range keys {
 			if !keyInRange(key, probe) {
 				continue
 			}
-			for _, row := range rows {
-				out[row] = true
+			for _, id := range ids {
+				if pos, ok := rowPos[id]; ok {
+					out[pos] = true
+				}
 			}
 		}
 	}
@@ -642,4 +631,135 @@ func compositeKey(row Row, cols []int) (string, bool) {
 		b.WriteByte(0x1f)
 	}
 	return b.String(), true
+}
+
+// ensureRowPositionsLocked returns RowID -> position, rebuilding it from
+// RowIDs on first use. Callers hold t.mu (write).
+func (t *Table) ensureRowPositionsLocked() map[uint64]int {
+	if t.rowPosValid && t.rowPos != nil {
+		return t.rowPos
+	}
+	m := make(map[uint64]int, len(t.RowIDs))
+	for i, id := range t.RowIDs {
+		if id != 0 {
+			m[id] = i
+		}
+	}
+	t.rowPos = m
+	t.rowPosValid = true
+	return m
+}
+
+// maintainRowPositionsDeltas keeps the RowID -> position map valid across a
+// commit. Deletes splice the row slices, so following positions shift by one.
+// Callers hold d.mu and t.mu.
+func (d *DB) maintainRowPositionsDeltas(t *Table, ds []rowDelta, before bool, removed map[uint64]int) {
+	if !t.rowPosValid || t.rowPos == nil {
+		return
+	}
+	if before {
+		for _, delta := range ds {
+			if delta.op != 'd' {
+				continue
+			}
+			if pos, ok := t.rowPos[delta.rowID]; ok {
+				removed[delta.rowID] = pos
+			}
+		}
+		return
+	}
+	for _, delta := range ds {
+		switch delta.op {
+		case 'i':
+			t.rowPos[delta.rowID] = len(t.RowIDs) - 1
+		case 'd':
+			pos, ok := removed[delta.rowID]
+			if !ok {
+				continue
+			}
+			delete(t.rowPos, delta.rowID)
+			for id, p := range t.rowPos {
+				if p > pos {
+					t.rowPos[id] = p - 1
+				}
+			}
+		}
+	}
+}
+
+// maintainIndexCacheDeltas keeps an already-built index cache in sync with a
+// commit's row deltas. before=true runs before rows change (so old update/
+// delete keys can be removed); before=false runs after rows change and adds
+// insert/update keys. Callers hold d.mu and t.mu.
+func (d *DB) maintainIndexCacheDeltas(t *Table, ds []rowDelta, before bool) {
+	if t.indexCache == nil || len(ds) == 0 {
+		return
+	}
+	indexes := make([]*IndexMeta, 0)
+	for _, idx := range d.indexes {
+		if idx.Table == t.Name {
+			indexes = append(indexes, idx)
+		}
+	}
+	if len(indexes) == 0 {
+		return
+	}
+	cols := make(map[string]int, len(t.Cols))
+	for i, c := range t.Cols {
+		cols[strings.ToLower(c.Name)] = i
+	}
+	for _, delta := range ds {
+		switch {
+		case before && (delta.op == 'u' || delta.op == 'd'):
+			pos := -1
+			for i, id := range t.RowIDs {
+				if id == delta.rowID {
+					pos = i
+					break
+				}
+			}
+			if pos < 0 {
+				continue
+			}
+			row, err := t.rowAt(pos)
+			if err != nil {
+				continue
+			}
+			for _, idx := range indexes {
+				ci, ok := cols[strings.ToLower(idx.Column)]
+				if !ok || ci >= len(row) {
+					continue
+				}
+				key := indexValueKey(row[ci])
+				cache := t.indexCache[idx.Name]
+				if cache == nil {
+					continue
+				}
+				ids := cache[key][:0]
+				for _, id := range cache[key] {
+					if id != delta.rowID {
+						ids = append(ids, id)
+					}
+				}
+				if len(ids) == 0 {
+					delete(cache, key)
+				} else {
+					cache[key] = ids
+				}
+			}
+		case !before && (delta.op == 'i' || delta.op == 'u'):
+			for _, idx := range indexes {
+				ci, ok := cols[strings.ToLower(idx.Column)]
+				if !ok || ci >= len(delta.row) {
+					continue
+				}
+				key := indexValueKey(delta.row[ci])
+				cache := t.indexCache[idx.Name]
+				if cache == nil {
+					continue
+				}
+				cache[key] = append(cache[key], delta.rowID)
+			}
+		}
+	}
 }
