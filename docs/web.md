@@ -24,7 +24,7 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 W
 | --- | --- |
 | `/` | 首页：引擎、content version、全局变量（含三个页缓存预算）、模式列表、本地/SQLite 图标 |
 | `/db/<schema>` | 模式页：默认/其它 space、表列表（引擎 + space）、表注释、ENUM/SEQUENCE |
-| `/db/<schema>/<table>` | 表页：表/字段注释、数据分页；NEMO/JSON/FIFO/LOG 表都可浏览；LOG 表另显示行数/段数/SEGMENT |
+| `/db/<schema>/<table>` | 表页：字段名称/类型（含 VARCHAR/CHAR/ARRAY 长度）、长度、默认值、自增、唯一、NULL、主键、注释，数据分页；NEMO/JSON/FIFO/LOG 表都可浏览；LOG 表另显示行数/段数/SEGMENT |
 | `/query` | 查询页：SQL、结果表格、笔记本 |
 | `/events` | error.log 最近 20/50/100/200 条 |
 | `/folder` | 数据库目录文件列表；`?path=wal` 可进入子目录 |

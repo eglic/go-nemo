@@ -540,3 +540,31 @@ func TestSchemaPageListsDefaultAndOtherSpaces(t *testing.T) {
 		}
 	}
 }
+
+func TestTablePageShowsColumnDetails(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE cols (id BIGINT PRIMARY KEY AUTOINCREMENT, code VARCHAR(16) UNIQUE NOT NULL DEFAULT 'x', n INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/cols", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("table page = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"VARCHAR(16)", "长度", "默认", "自增", "唯一", "x"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("table page missing %q", want)
+		}
+	}
+}
