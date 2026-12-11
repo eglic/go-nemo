@@ -135,6 +135,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 复合索引最左前缀等值（缓存 HasPrefix + B+ 树 prefix 扫描）
 - [x] 复合索引“前缀等值 + 尾列范围”下推（`a=? AND b>?` / BETWEEN）
 - [x] 复合索引后续列过滤（含跳过中间列，如 `a=? AND c>?`；前缀扫描后解码过滤）
+- [x] UPDATE/DELETE 使用索引候选 + RowID 匹配（点 UPDATE 2383ms→22ms，DELETE 24.5→15.9ms）
+- [x] UPDATE 唯一性用 B+ 树快速校验（仅查改动行，支持唯一键互换）；空 delta 不再重写全表
 - [x] `CREATE INDEX` 多列组合索引 + 多列 UNIQUE + dump/restore 往返
 - [x] B+ 树小批量增量维护（≤32 行/提交；20k 行插入 +约 3%，树根保持有效；大批量退回失效+checkpoint 重建）
 - [x] JSON 共享 slab 页（动态桶、桶内原地 patch、页回收、VACUUM）：100k 文档 154MiB→28.1MiB

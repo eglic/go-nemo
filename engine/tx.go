@@ -271,7 +271,28 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	if err != nil {
 		return 0, err
 	}
+	// A statement can mark a row dirty without changing its values (e.g.
+	// UPDATE setting the same value). Drop empty write sets so a no-op commit
+	// does not rewrite the whole table.
+	for name, ds := range deltas {
+		if len(ds) == 0 {
+			delete(deltas, name)
+		}
+	}
 	ts := atomic.LoadUint64(&d.publishTS) + 1
+	if len(deltas) == 0 {
+		if implicit {
+			if _, err := d.wal.append(walTypeTxnBegin, txID, nil); err != nil {
+				return 0, err
+			}
+		}
+		if _, err := d.wal.append(walTypeTxnCommit, txID, nil); err != nil {
+			return 0, err
+		}
+		atomic.StoreUint64(&d.publishTS, ts)
+		advanceCommitTS(d, ts)
+		return ts, nil
+	}
 
 	// Materialize every superseded disk-backed version now, before persist
 	// rewrites the underlying pages. Otherwise an older snapshot would see

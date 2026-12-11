@@ -139,7 +139,7 @@ type DB struct {
 	pendingIndexRoots map[string]uint64
 	// pendingIndexOps are incremental B+ tree updates for the in-flight
 	// commit; applied when the delta is small enough to maintain the trees.
-	pendingIndexOps   map[string][]indexDeltaOp
+	pendingIndexOps    map[string][]indexDeltaOp
 	incrementalIndexes bool
 	// pendingVersionEntries holds encoded version deltas for the in-flight
 	// commit, written into the version page chain by persistPagesWith.

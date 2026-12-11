@@ -143,6 +143,19 @@ LOG 50 万/100 万行尚未跑。
 超过阈值（如批量 2000 行）则退回旧的“失效树根 + checkpoint 重建”，避免逐行线性成本。
 读路径在两种模式下都优先用有效树，否则用维护中的哈希缓存。
 
+**点 UPDATE / DELETE（20,000 行、单列主键，2026-12-11）**：
+
+| 指标 | 优化前 | 优化后 |
+| :-- | ---: | ---: |
+| 单点 `UPDATE ... WHERE id=?` | 2383.5 ms | **22.1 ms** |
+| 单点 `DELETE ... WHERE id=?` | 24.5 ms | **15.9 ms** |
+
+- UPDATE/DELETE 先用索引候选（共享表、有效树/缓存）得到位置，再转成 RowID 集合匹配快照视图，
+  不再对全表逐行求值 WHERE；
+- UPDATE 的唯一性校验优先用有效 B+ 树：只检查本语句改动的行，允许两行互换唯一键，
+  只有无索引的约束组才回退全表扫描；
+- 值未变化的 UPDATE（空 delta）直接提交事务，不再重写整张表（此前会触发一次全表页重写）。
+
 **多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
 默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
 磁盘口径看 `info` 的 `tablespace_bytes` 与每个 `space.<engine>.<name>: tables/bytes`。

@@ -1006,9 +1006,80 @@ func (d *DB) validateUnique(t *Table, changed map[int]bool) error {
 	if len(columns) == 0 && len(groups) == 0 {
 		return nil
 	}
+	d.mu.RLock()
+	indexes := make([]*IndexMeta, 0, len(d.indexes))
+	for _, idx := range d.indexes {
+		if idx.Table == t.Name && idx.Unique {
+			indexes = append(indexes, idx)
+		}
+	}
+	d.mu.RUnlock()
+
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+
+	findIndex := func(names []string) *IndexMeta {
+		for _, idx := range indexes {
+			if sameColumns(idx.columns(), names) && validPageID(idx.RootPage) {
+				return idx
+			}
+		}
+		return nil
+	}
+	// Fast path: a unique B+ tree exists for the group. Check only the changed
+	// rows, tolerating other changed rows that are moving away from the key.
+	treeUnique := func(idx *IndexMeta, names []string) (ok bool, conflict bool) {
+		pf := d.pagesOf(t)
+		newKeys := make(map[uint64]string, len(changed))
+		keyToRow := make(map[string]uint64, len(changed))
+		for i := range t.Flags {
+			if !changed[i] || !isRowVisible(t.Flags, i) {
+				continue
+			}
+			row, err := t.rowAt(i)
+			if err != nil {
+				return false, false
+			}
+			key, has := indexRowKey(idx, row, t.Cols)
+			if !has {
+				continue
+			}
+			rid := t.RowIDs[i]
+			if other, exists := keyToRow[key]; exists && other != rid {
+				return true, true
+			}
+			keyToRow[key] = rid
+			newKeys[rid] = key
+		}
+		for rid, key := range newKeys {
+			ids, err := pf.btreeLookup(idx.RootPage, key)
+			if err != nil {
+				return false, false
+			}
+			for _, id := range ids {
+				if id == rid {
+					continue
+				}
+				if nk, moving := newKeys[id]; moving && nk != key {
+					continue
+				}
+				return true, true
+			}
+		}
+		return true, false
+	}
+
 	for _, ci := range columns {
+		names := []string{t.Cols[ci].Name}
+		if idx := findIndex(names); idx != nil {
+			ok, conflict := treeUnique(idx, names)
+			if ok {
+				if conflict {
+					return wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s.%s", t.Name, t.Cols[ci].Name)
+				}
+				continue
+			}
+		}
 		seen := map[string]int{}
 		for i := range t.Rows {
 			if !isRowVisible(t.Flags, i) {
@@ -1029,6 +1100,15 @@ func (d *DB) validateUnique(t *Table, changed map[int]bool) error {
 		}
 	}
 	for _, names := range groups {
+		if idx := findIndex(names); idx != nil {
+			ok, conflict := treeUnique(idx, names)
+			if ok {
+				if conflict {
+					return wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s(%s)", t.Name, strings.Join(names, ", "))
+				}
+				continue
+			}
+		}
 		idx := make([]int, 0, len(names))
 		for _, name := range names {
 			for j, c := range t.Cols {
@@ -1295,4 +1375,26 @@ func (d *DB) applyIndexDeltaOps() (map[string]uint64, error) {
 		roots[name] = root
 	}
 	return roots, nil
+}
+
+// candidateRowIDSet converts index candidate positions into RowIDs so DML can
+// match them against a private snapshot view without assuming identical rows.
+func (d *DB) candidateRowIDSet(table string, positions map[int]bool) map[uint64]bool {
+	if positions == nil {
+		return nil
+	}
+	d.mu.RLock()
+	t := d.tables[table]
+	var ids []uint64
+	if t != nil {
+		ids = append(ids, t.RowIDs...)
+	}
+	d.mu.RUnlock()
+	out := make(map[uint64]bool, len(positions))
+	for pos := range positions {
+		if pos >= 0 && pos < len(ids) && ids[pos] != 0 {
+			out[ids[pos]] = true
+		}
+	}
+	return out
 }

@@ -451,3 +451,116 @@ func TestCompositeSkippedColumnFilters(t *testing.T) {
 		t.Fatalf("tree tail candidates = %d, want 2", len(cand))
 	}
 }
+
+func TestPointUpdateDeleteWithIndex(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE pd (id INTEGER PRIMARY KEY, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 200; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO pd VALUES (?, ?)", []any{int64(i), int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := db.Exec(ctx, "UPDATE pd SET v = 999 WHERE id = 42", nil)
+	if err != nil || res.RowsAffected != 1 {
+		t.Fatalf("point update = %+v (err %v)", res, err)
+	}
+	rs, err := db.Query(ctx, "SELECT v FROM pd WHERE id = 42", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 999 {
+		t.Fatalf("after update = %v (err %v)", rs.Rows, err)
+	}
+	res, err = db.Exec(ctx, "DELETE FROM pd WHERE id = 42", nil)
+	if err != nil || res.RowsAffected != 1 {
+		t.Fatalf("point delete = %+v (err %v)", res, err)
+	}
+	rs, err = db.Query(ctx, "SELECT v FROM pd WHERE id = 42", nil)
+	if err != nil || len(rs.Rows) != 0 {
+		t.Fatalf("after delete = %v (err %v)", rs.Rows, err)
+	}
+	if got := countRows(t, db, "SELECT v FROM pd"); got != 199 {
+		t.Fatalf("row count = %d", got)
+	}
+}
+
+func (d *DB) debugRoots(table string) (uint64, uint64) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	t := d.tables[table]
+	if t == nil {
+		return 0, 0
+	}
+	var idxRoot uint64
+	for _, idx := range d.indexes {
+		if idx.Table == table {
+			idxRoot = idx.RootPage
+			break
+		}
+	}
+	return t.RootPage, idxRoot
+}
+
+func TestUpdateNoOpSkipsRewrite(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE np (id INTEGER PRIMARY KEY, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 50; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO np VALUES (?, ?)", []any{int64(i), int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	tableRoot, indexRoot := db.debugRoots("np")
+	res, err := db.Exec(ctx, "UPDATE np SET v = v WHERE id = 7", nil)
+	if err != nil || res.RowsAffected != 1 {
+		t.Fatalf("no-op update = %+v (err %v)", res, err)
+	}
+	tableRoot2, indexRoot2 := db.debugRoots("np")
+	if tableRoot2 != tableRoot || indexRoot2 != indexRoot {
+		t.Fatalf("no-op update rewrote pages: table %d->%d index %d->%d", tableRoot, tableRoot2, indexRoot, indexRoot2)
+	}
+	rs, err := db.Query(ctx, "SELECT v FROM np WHERE id = 7", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 7 {
+		t.Fatalf("no-op row = %v (err %v)", rs.Rows, err)
+	}
+}
+
+func TestUniqueKeySwapUpdate(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE us (a INTEGER UNIQUE, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range [][2]int64{{1, 10}, {2, 20}} {
+		if _, err := db.Exec(ctx, "INSERT INTO us VALUES (?, ?)", []any{row[0], row[1]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(ctx, "UPDATE us SET a = 3 - a", nil); err != nil {
+		t.Fatalf("swap update: %v", err)
+	}
+	rs, err := db.Query(ctx, "SELECT a FROM us ORDER BY a", nil)
+	if err != nil || len(rs.Rows) != 2 || rs.Rows[0][0].I != 1 || rs.Rows[1][0].I != 2 {
+		t.Fatalf("after swap = %v (err %v)", rs.Rows, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE us SET a = 2 WHERE a = 1", nil); err == nil || !strings.Contains(err.Error(), "UNIQUE") {
+		t.Fatalf("duplicate update error = %v", err)
+	}
+}
