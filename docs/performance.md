@@ -156,6 +156,12 @@ LOG 50 万/100 万行尚未跑。
   只有无索引的约束组才回退全表扫描；
 - 值未变化的 UPDATE（空 delta）直接提交事务，不再重写整张表（此前会触发一次全表页重写）。
 
+**INSERT 唯一性校验（20,000 行、单列主键，2026-12-11）**：
+
+- 隐式事务且约束组都有有效唯一索引时，直接用 B+ 树查冲突键，不再为每条语句构建全表唯一键集合；
+- 单个 autocommit INSERT：27.4 ms → **21.6 ms**（20k 行表）；批量 2000 行一次提交约 332 ms。
+- 显式事务、ON CONFLICT、或约束组没有可用索引时仍走原来的全表唯一键集合路径。
+
 **多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
 默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
 磁盘口径看 `info` 的 `tablespace_bytes` 与每个 `space.<engine>.<name>: tables/bytes`。

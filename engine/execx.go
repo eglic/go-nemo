@@ -1581,7 +1581,6 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 	// Phase 2: validate all rows against a single view of the table, then
 	// append them together. A conflict in row N can no longer leave row 1..N-1
 	// behind.
-	t.mu.Lock()
 	// Each unique constraint is a separate group. Combining PRIMARY KEY and
 	// UNIQUE columns into one composite key would miss conflicts where only
 	// one of them matches.
@@ -1628,119 +1627,134 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 	for i := range candidateSeen {
 		candidateSeen[i] = map[string]int{}
 	}
-	uniqueKeys := d.ensureUniqueKeys(t, constraintGroups)
+	treeChecked := false
+	// Only implicit transactions may trust the shared tree: an explicit
+	// transaction's earlier uncommitted rows are not in it yet.
+	if s.Conflict == "" && len(constraintGroups) > 0 && tx != nil && tx.implicit {
+		var treeErr error
+		if treeChecked, treeErr = d.checkInsertUniqueTree(s.Table, candidates, cols, constraintGroups, candidateSeen); treeErr != nil {
+			return d.insertAbort(tx, treeErr)
+		}
+	}
+	t.mu.Lock()
+	var uniqueKeys map[string]map[string]struct{}
+	if !treeChecked {
+		uniqueKeys = d.ensureUniqueKeys(t, constraintGroups)
+	}
 	updates := make(map[int]Row)
 	indices := make([]int, 0, len(candidates))
 	skipped := make(map[int]bool)
-	for rowNum, row := range candidates {
-		if len(constraintGroups) > 0 {
-			found := -1
-			conflictCol := 0
-			for _, group := range constraintGroups {
-				set := uniqueKeys[uniqueGroupSignature(group)]
-				if set == nil {
-					continue
-				}
-				key, ok := compositeKey(row, group)
-				if !ok {
-					continue
-				}
-				if _, hit := set[key]; !hit {
-					continue
-				}
-				// 只有命中才回扫定位既有行：冲突是少数路径，O(N) 只在冲突时付。
-				for k := range t.Flags {
-					if !isRowVisible(t.Flags, k) {
+	if !treeChecked {
+		for rowNum, row := range candidates {
+			if len(constraintGroups) > 0 {
+				found := -1
+				conflictCol := 0
+				for _, group := range constraintGroups {
+					set := uniqueKeys[uniqueGroupSignature(group)]
+					if set == nil {
 						continue
 					}
-					existing, err := t.rowAt(k)
-					if err != nil {
-						t.mu.Unlock()
-						return d.insertAbort(tx, err)
+					key, ok := compositeKey(row, group)
+					if !ok {
+						continue
 					}
-					match := true
-					for _, ci := range group {
-						if ci >= len(existing) || existing[ci].IsNull() || row[ci].IsNull() || !equalValues(existing[ci], row[ci]) {
-							match = false
-							break
+					if _, hit := set[key]; !hit {
+						continue
+					}
+					// 只有命中才回扫定位既有行：冲突是少数路径，O(N) 只在冲突时付。
+					for k := range t.Flags {
+						if !isRowVisible(t.Flags, k) {
+							continue
 						}
-					}
-					if match {
-						found = k
-						conflictCol = group[0]
-						break
-					}
-				}
-				if found >= 0 {
-					break
-				}
-			}
-			if found >= 0 {
-				if s.Conflict == "NOTHING" {
-					skipped[rowNum] = true
-					continue
-				}
-				if s.Conflict == "UPDATE" {
-					skipped[rowNum] = true
-					foundRow, err := t.rowAt(found)
-					if err != nil {
-						t.mu.Unlock()
-						return d.insertAbort(tx, err)
-					}
-					values := append(append([]Value(nil), foundRow...), row...)
-					names := append(append([]string(nil), columnNames(cols)...), columnNames(cols)...)
-					c := &rowCtx{
-						values: values,
-						names:  names,
-						scopes: map[string]int{s.Table: 0, "excluded": len(cols)},
-					}
-					merged := cloneRow(foundRow)
-					for _, set := range s.ConflictSets {
-						idx := -1
-						for j, col := range cols {
-							if strings.EqualFold(col.Name, set.Col) {
-								idx = j
-								break
-							}
-						}
-						if idx < 0 {
-							t.mu.Unlock()
-							return d.insertAbort(tx, fmt.Errorf("unknown column %q", set.Col))
-						}
-						v, err := evalX(set.E, c, env)
+						existing, err := t.rowAt(k)
 						if err != nil {
 							t.mu.Unlock()
 							return d.insertAbort(tx, err)
 						}
-						merged[idx], _ = v.CastTo(cols[idx].Type)
+						match := true
+						for _, ci := range group {
+							if ci >= len(existing) || existing[ci].IsNull() || row[ci].IsNull() || !equalValues(existing[ci], row[ci]) {
+								match = false
+								break
+							}
+						}
+						if match {
+							found = k
+							conflictCol = group[0]
+							break
+						}
 					}
-					if err := checkNotNull(s.Table, cols, merged); err != nil {
-						t.mu.Unlock()
-						return d.insertAbort(tx, err)
+					if found >= 0 {
+						break
 					}
-					if err := prepared.validate(s.Table, cols, merged); err != nil {
-						t.mu.Unlock()
-						return d.insertAbort(tx, err)
+				}
+				if found >= 0 {
+					if s.Conflict == "NOTHING" {
+						skipped[rowNum] = true
+						continue
 					}
-					updates[found] = merged
-					t.markDirty(t.RowIDs[found])
-					indices = append(indices, found)
+					if s.Conflict == "UPDATE" {
+						skipped[rowNum] = true
+						foundRow, err := t.rowAt(found)
+						if err != nil {
+							t.mu.Unlock()
+							return d.insertAbort(tx, err)
+						}
+						values := append(append([]Value(nil), foundRow...), row...)
+						names := append(append([]string(nil), columnNames(cols)...), columnNames(cols)...)
+						c := &rowCtx{
+							values: values,
+							names:  names,
+							scopes: map[string]int{s.Table: 0, "excluded": len(cols)},
+						}
+						merged := cloneRow(foundRow)
+						for _, set := range s.ConflictSets {
+							idx := -1
+							for j, col := range cols {
+								if strings.EqualFold(col.Name, set.Col) {
+									idx = j
+									break
+								}
+							}
+							if idx < 0 {
+								t.mu.Unlock()
+								return d.insertAbort(tx, fmt.Errorf("unknown column %q", set.Col))
+							}
+							v, err := evalX(set.E, c, env)
+							if err != nil {
+								t.mu.Unlock()
+								return d.insertAbort(tx, err)
+							}
+							merged[idx], _ = v.CastTo(cols[idx].Type)
+						}
+						if err := checkNotNull(s.Table, cols, merged); err != nil {
+							t.mu.Unlock()
+							return d.insertAbort(tx, err)
+						}
+						if err := prepared.validate(s.Table, cols, merged); err != nil {
+							t.mu.Unlock()
+							return d.insertAbort(tx, err)
+						}
+						updates[found] = merged
+						t.markDirty(t.RowIDs[found])
+						indices = append(indices, found)
+						continue
+					}
+					t.mu.Unlock()
+					return d.insertAbort(tx, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s.%s", s.Table, cols[conflictCol].Name))
+				}
+			}
+			for gi, group := range constraintGroups {
+				key, ok := compositeKey(row, group)
+				if !ok {
 					continue
 				}
-				t.mu.Unlock()
-				return d.insertAbort(tx, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s.%s", s.Table, cols[conflictCol].Name))
+				if prev, exists := candidateSeen[gi][key]; exists {
+					t.mu.Unlock()
+					return d.insertAbort(tx, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed on rows %d and %d", prev+1, rowNum+1))
+				}
+				candidateSeen[gi][key] = rowNum
 			}
-		}
-		for gi, group := range constraintGroups {
-			key, ok := compositeKey(row, group)
-			if !ok {
-				continue
-			}
-			if prev, exists := candidateSeen[gi][key]; exists {
-				t.mu.Unlock()
-				return d.insertAbort(tx, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed on rows %d and %d", prev+1, rowNum+1))
-			}
-			candidateSeen[gi][key] = rowNum
 		}
 	}
 

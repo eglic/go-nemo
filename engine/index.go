@@ -1398,3 +1398,81 @@ func (d *DB) candidateRowIDSet(table string, positions map[int]bool) map[uint64]
 	}
 	return out
 }
+
+// checkInsertUniqueTree validates a batch of INSERT rows against valid unique
+// B+ trees, filling candidateSeen for intra-batch duplicates. ok=false means
+// at least one constraint group has no usable tree, so the caller must fall
+// back to the row-scan/uniqueKeys path.
+func (d *DB) checkInsertUniqueTree(table string, rows []Row, cols []Column, groups [][]int, seen []map[string]int) (bool, error) {
+	if len(groups) == 0 {
+		return true, nil
+	}
+	d.mu.RLock()
+	shared := d.tables[table]
+	if shared == nil {
+		d.mu.RUnlock()
+		return false, nil
+	}
+	indexes := make([]*IndexMeta, len(groups))
+	for gi, group := range groups {
+		names := make([]string, len(group))
+		for i, ci := range group {
+			if ci < 0 || ci >= len(cols) {
+				d.mu.RUnlock()
+				return false, nil
+			}
+			names[i] = cols[ci].Name
+		}
+		var found *IndexMeta
+		for _, idx := range d.indexes {
+			if idx.Table == table && idx.Unique && sameColumns(idx.columns(), names) && validPageID(idx.RootPage) {
+				found = idx
+				break
+			}
+		}
+		if found == nil {
+			d.mu.RUnlock()
+			return false, nil
+		}
+		indexes[gi] = found
+	}
+	pf := d.pagesOf(shared)
+	for rowNum, row := range rows {
+		for gi, group := range groups {
+			skip := false
+			for _, ci := range group {
+				if ci < 0 || ci >= len(row) || row[ci].IsNull() {
+					skip = true
+					break
+				}
+			}
+			if skip {
+				continue
+			}
+			key, ok := indexRowKey(indexes[gi], row, cols)
+			if !ok {
+				continue
+			}
+			if prev, exists := seen[gi][key]; exists {
+				d.mu.RUnlock()
+				return true, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed on rows %d and %d", prev+1, rowNum+1)
+			}
+			seen[gi][key] = rowNum
+			ids, err := pf.btreeLookup(indexes[gi].RootPage, key)
+			if err != nil {
+				d.mu.RUnlock()
+				return false, nil
+			}
+			if len(ids) > 0 {
+				d.mu.RUnlock()
+				names := make([]string, len(group))
+				for i, ci := range group {
+					names[i] = cols[ci].Name
+				}
+				return true, wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s(%s)", table, strings.Join(names, ", "))
+			}
+		}
+	}
+	d.mu.RUnlock()
+	return true, nil
+}
