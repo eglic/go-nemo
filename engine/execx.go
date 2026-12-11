@@ -2094,16 +2094,16 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 	updated := 0
 	changed := map[int]bool{}
 	var candidates map[uint64]bool
-	if s.Where != nil && (tx == nil || tx.implicit) {
-		// Probe the shared table (the view is a fresh copy of it): using the
-		// private view would force an O(N) cache build for every statement.
+	if s.Where != nil {
+		// Probe the shared table: committed rows come from the tree, while
+		// rows changed by this transaction are always re-evaluated.
 		sel := &xselect{From: []xtable{{Name: s.Table}}, Where: s.Where}
 		positions, _ := d.indexCandidates(sel, args, nil, env)
 		candidates = d.candidateRowIDSet(s.Table, positions)
 	}
 	t.mu.Lock()
 	for i := range t.Rows {
-		if candidates != nil && !candidates[t.RowIDs[i]] {
+		if candidates != nil && !candidates[t.RowIDs[i]] && !t.dirty[t.RowIDs[i]] {
 			continue
 		}
 		if !isRowVisible(t.Flags, i) {
@@ -2285,14 +2285,14 @@ func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
 	env := &evalEnv{db: d, args: args, tx: tx}
 	deleted := 0
 	var candidates map[uint64]bool
-	if s.Where != nil && (tx == nil || tx.implicit) {
+	if s.Where != nil {
 		sel := &xselect{From: []xtable{{Name: s.Table}}, Where: s.Where}
 		positions, _ := d.indexCandidates(sel, args, nil, env)
 		candidates = d.candidateRowIDSet(s.Table, positions)
 	}
 	t.mu.Lock()
 	for i := range t.Flags {
-		if candidates != nil && !candidates[t.RowIDs[i]] {
+		if candidates != nil && !candidates[t.RowIDs[i]] && !t.dirty[t.RowIDs[i]] {
 			continue
 		}
 		if !isRowVisible(t.Flags, i) {

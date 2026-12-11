@@ -564,3 +564,55 @@ func TestUniqueKeySwapUpdate(t *testing.T) {
 		t.Fatalf("duplicate update error = %v", err)
 	}
 }
+
+func TestExplicitTxDMLCandidates(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE et (id INTEGER PRIMARY KEY, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 100; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO et VALUES (?, ?)", []any{int64(i), int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two updates in one transaction: the second WHERE matches only the value
+	// written by the first (the shared tree still holds the old value).
+	if _, err := tx.Exec(ctx, "UPDATE et SET v = 555 WHERE id = 1", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tx.Exec(ctx, "UPDATE et SET v = 777 WHERE v = 555", nil)
+	if err != nil || res.RowsAffected != 1 {
+		t.Fatalf("chained update = %+v (err %v)", res, err)
+	}
+	// Inserted-in-transaction rows are dirty and must be reachable by WHERE.
+	if _, err := tx.Exec(ctx, "INSERT INTO et VALUES (999, 999)", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err = tx.Exec(ctx, "UPDATE et SET v = 1000 WHERE id = 999", nil)
+	if err != nil || res.RowsAffected != 1 {
+		t.Fatalf("update inserted row = %+v (err %v)", res, err)
+	}
+	res, err = tx.Exec(ctx, "DELETE FROM et WHERE id = 999", nil)
+	if err != nil || res.RowsAffected != 1 {
+		t.Fatalf("delete inserted row = %+v (err %v)", res, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := db.Query(ctx, "SELECT v FROM et WHERE id = 1", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 777 {
+		t.Fatalf("after chained update = %v (err %v)", rs.Rows, err)
+	}
+	if rs, err := db.Query(ctx, "SELECT v FROM et WHERE id = 999", nil); err != nil || len(rs.Rows) != 0 {
+		t.Fatalf("inserted row survived delete: %v (err %v)", rs.Rows, err)
+	}
+}

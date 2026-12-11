@@ -359,6 +359,10 @@ func diffRows(shared, view *Table) []rowDelta {
 		delete(remaining, id)
 		si, inShared := sharedPos[id]
 		if view.Flags[vi]&flagDeleted != 0 {
+			// Inserted and deleted in the same transaction: net no change.
+			if !inShared {
+				continue
+			}
 			out = append(out, rowDelta{rowID: id, op: 'd'})
 			continue
 		}
@@ -374,6 +378,9 @@ func diffRows(shared, view *Table) []rowDelta {
 		}
 	}
 	for id := range remaining {
+		if _, inShared := sharedPos[id]; !inShared {
+			continue
+		}
 		out = append(out, rowDelta{rowID: id, op: 'd'})
 	}
 	return out
