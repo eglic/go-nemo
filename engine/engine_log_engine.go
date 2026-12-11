@@ -33,6 +33,14 @@ const (
 	logOpPrune    = uint8(6)
 	logOpSegStart = uint8(7)
 	logOpSegEnd   = uint8(8)
+	// Chunked rotate/archive copy: rows go in bounded frames and the last
+	// chunk prunes the source, so a crash leaves a resumable partial archive.
+	logOpRotateChunk = uint8(9)
+	logOpAppendRows  = uint8(10)
+	// logRotateChunkRows/bytes bound one rotate or archive-copy frame well
+	// under logMaxFrame.
+	logRotateChunkRows  = 65536
+	logRotateChunkBytes = 32 << 20
 )
 
 type logRow struct {
@@ -473,6 +481,38 @@ func (e *logEngine) applyFrameLocked(op uint8, p []byte) error {
 			e.addRowLocked(archive, r)
 		}
 		e.tables[archive.Name] = archive
+	case logOpRotateChunk:
+		chunk, err := decodeLogRotateChunk(p, e.tables)
+		if err != nil {
+			return err
+		}
+		src := e.tables[chunk.Source]
+		if src == nil {
+			return fmt.Errorf("LOG rotate source %q missing", chunk.Source)
+		}
+		arch := e.tables[chunk.Archive]
+		if arch == nil {
+			arch = &logTable{Name: chunk.Archive, Parent: chunk.Source, Columns: append([]Column(nil), src.Columns...), NextSeq: 1, SegmentRows: chunk.SegmentRows}
+			e.tables[chunk.Archive] = arch
+		}
+		for _, r := range chunk.Rows {
+			e.addRowLocked(arch, r)
+		}
+		if chunk.Last {
+			e.pruneBeforeLocked(src, chunk.Cutoff)
+		}
+	case logOpAppendRows:
+		name, rows, err := decodeLogAppendRows(p, e.tables)
+		if err != nil {
+			return err
+		}
+		t := e.tables[name]
+		if t == nil {
+			return fmt.Errorf("LOG archive table %q missing", name)
+		}
+		for _, r := range rows {
+			e.addRowLocked(t, r)
+		}
 	}
 	return nil
 }
@@ -743,6 +783,147 @@ func encodeLogRotate(src *logTable, archive string, cutoff int64, rows []logRow)
 	return w.b, nil
 }
 
+// logRotateChunk is one bounded rotate/archive-copy frame.
+type logRotateChunk struct {
+	Source      string
+	Archive     string
+	Cutoff      int64
+	SegmentRows int
+	Index       uint32
+	Last        bool
+	Rows        []logRow
+}
+
+func writeLogRotateRow(w *logWriter, row logRow) error {
+	w.i64(row.Timestamp)
+	w.i64(row.Seq)
+	w.u32(uint32(len(row.Vals)))
+	for _, v := range row.Vals {
+		if v.IsNull() {
+			w.u8(0)
+			continue
+		}
+		w.u8(1)
+		p, err := serializeValue(v)
+		if err != nil {
+			return err
+		}
+		w.bytes(p)
+	}
+	return nil
+}
+
+func encodeLogRotateChunk(source, archive string, cutoff int64, segRows int, index uint32, last bool, rows []logRow) ([]byte, error) {
+	w := &logWriter{}
+	w.str(source)
+	w.str(archive)
+	w.i64(cutoff)
+	w.u32(uint32(segRows))
+	w.u32(index)
+	if last {
+		w.u8(1)
+	} else {
+		w.u8(0)
+	}
+	w.u32(uint32(len(rows)))
+	for _, row := range rows {
+		if err := writeLogRotateRow(w, row); err != nil {
+			return nil, err
+		}
+	}
+	return w.b, nil
+}
+
+func decodeLogRotateChunk(p []byte, tables map[string]*logTable) (logRotateChunk, error) {
+	var c logRotateChunk
+	r := &logReader{b: p}
+	c.Source = r.str()
+	c.Archive = r.str()
+	c.Cutoff = r.i64()
+	c.SegmentRows = int(r.u32())
+	c.Index = r.u32()
+	c.Last = r.u8() != 0
+	src := tables[c.Source]
+	if r.err != nil || src == nil || c.Archive == "" {
+		return c, fmt.Errorf("invalid LOG rotate chunk")
+	}
+	n := int(r.u32())
+	c.Rows = make([]logRow, 0, n)
+	for i := 0; i < n; i++ {
+		row := logRow{Timestamp: r.i64(), Seq: r.i64()}
+		cols := int(r.u32())
+		if r.err != nil || cols != len(src.Columns) {
+			return c, fmt.Errorf("LOG rotate column mismatch")
+		}
+		row.Vals = make([]Value, 0, cols)
+		for j := 0; j < cols; j++ {
+			if r.u8() == 0 {
+				row.Vals = append(row.Vals, NullValue())
+				continue
+			}
+			b := r.bytes()
+			if r.err != nil {
+				return c, r.err
+			}
+			v, err := deserializeValue(b, src.Columns[j].Type)
+			if err != nil {
+				return c, err
+			}
+			row.Vals = append(row.Vals, v)
+		}
+		c.Rows = append(c.Rows, row)
+	}
+	return c, r.err
+}
+
+func encodeLogAppendRows(t *logTable, rows []logRow) ([]byte, error) {
+	w := &logWriter{}
+	w.str(t.Name)
+	w.u32(uint32(len(rows)))
+	for _, row := range rows {
+		if err := writeLogRotateRow(w, row); err != nil {
+			return nil, err
+		}
+	}
+	return w.b, nil
+}
+
+func decodeLogAppendRows(p []byte, tables map[string]*logTable) (string, []logRow, error) {
+	r := &logReader{b: p}
+	name := r.str()
+	t := tables[name]
+	if r.err != nil || t == nil {
+		return name, nil, fmt.Errorf("invalid LOG append-rows frame")
+	}
+	n := int(r.u32())
+	rows := make([]logRow, 0, n)
+	for i := 0; i < n; i++ {
+		row := logRow{Timestamp: r.i64(), Seq: r.i64()}
+		cols := int(r.u32())
+		if r.err != nil || cols != len(t.Columns) {
+			return name, nil, fmt.Errorf("LOG append-rows column mismatch")
+		}
+		row.Vals = make([]Value, 0, cols)
+		for j := 0; j < cols; j++ {
+			if r.u8() == 0 {
+				row.Vals = append(row.Vals, NullValue())
+				continue
+			}
+			b := r.bytes()
+			if r.err != nil {
+				return name, nil, r.err
+			}
+			v, err := deserializeValue(b, t.Columns[j].Type)
+			if err != nil {
+				return name, nil, err
+			}
+			row.Vals = append(row.Vals, v)
+		}
+		rows = append(rows, row)
+	}
+	return name, rows, r.err
+}
+
 func decodeLogRotate(p []byte, tables map[string]*logTable) (string, *logTable, int64, []logRow, error) {
 	r := &logReader{b: p}
 	source := r.str()
@@ -807,7 +988,10 @@ func (e *logEngine) Archives(source string) []string {
 	return out
 }
 
-// Rotate moves rows older than cutoff into a new archive table.
+// Rotate moves rows older than cutoff into a date-suffixed archive table. The
+// copy is split into bounded frames (row/byte budget) so a large rotate never
+// builds one oversized frame; resuming after a crash skips rows already present
+// in the archive and finishes with the last chunk's source prune.
 func (e *logEngine) Rotate(name string, cutoff int64) (string, int64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -820,8 +1004,12 @@ func (e *logEngine) Rotate(name string, cutoff int64) (string, int64, error) {
 	}
 	suffix := time.Unix(0, cutoff).In(time.Local).Format("20060102")
 	archive := name + "_" + suffix
-	if _, ok := e.tables[archive]; ok {
-		return "", 0, fmt.Errorf("LOG archive %q already exists", archive)
+	var arch *logTable
+	if t := e.tables[archive]; t != nil {
+		if t.Parent != name {
+			return "", 0, fmt.Errorf("LOG archive %q already exists", archive)
+		}
+		arch = t
 	}
 	var moved []logRow
 	for _, r := range src.Rows {
@@ -830,29 +1018,121 @@ func (e *logEngine) Rotate(name string, cutoff int64) (string, int64, error) {
 		}
 	}
 	if len(moved) == 0 {
+		if arch != nil {
+			e.pruneBeforeLocked(src, cutoff)
+			return archive, 0, nil
+		}
 		return "", 0, fmt.Errorf("nothing to rotate before cutoff")
 	}
-	payload, err := encodeLogRotate(src, archive, cutoff, moved)
-	if err != nil {
-		return "", 0, err
-	}
-	if err := e.appendFrameLocked(logOpRotate, payload); err != nil {
-		return "", 0, err
-	}
-	var kept []logRow
-	for _, r := range src.Rows {
-		if r.Timestamp >= cutoff {
-			kept = append(kept, r)
+	have := make(map[int64]struct{}, len(moved))
+	if arch != nil {
+		for _, r := range arch.Rows {
+			have[r.Seq] = struct{}{}
 		}
 	}
-	src.Rows = kept
-	e.rebuildSegments(src)
-	arch := &logTable{Name: archive, Parent: name, Columns: append([]Column(nil), src.Columns...), NextSeq: 1, SegmentRows: src.SegmentRows}
+	var remaining []logRow
 	for _, r := range moved {
-		e.addRowLocked(arch, r)
+		if _, ok := have[r.Seq]; !ok {
+			remaining = append(remaining, r)
+		}
 	}
-	e.tables[archive] = arch
+	chunks := rotateRowChunks(remaining)
+	if len(chunks) == 0 {
+		// Everything was copied before the crash; only the prune is missing.
+		chunks = [][]logRow{{}}
+	}
+	for i, chunk := range chunks {
+		last := i == len(chunks)-1
+		payload, err := encodeLogRotateChunk(src.Name, archive, cutoff, src.SegmentRows, uint32(i), last, chunk)
+		if err != nil {
+			return "", 0, err
+		}
+		if err := e.appendFrameLocked(logOpRotateChunk, payload); err != nil {
+			return "", 0, err
+		}
+		if arch == nil {
+			arch = &logTable{Name: archive, Parent: name, Columns: append([]Column(nil), src.Columns...), NextSeq: 1, SegmentRows: src.SegmentRows}
+			e.tables[archive] = arch
+		}
+		for _, r := range chunk {
+			e.addRowLocked(arch, r)
+		}
+	}
+	e.pruneBeforeLocked(src, cutoff)
 	return archive, int64(len(moved)), nil
+}
+
+// AppendRows copies already-timestamped rows into an archive table in bounded
+// frames. Cross-space rotation uses it so a large archive does not append one
+// frame per row.
+func (e *logEngine) AppendRows(name string, rows []logRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return fmt.Errorf("LOG engine is closed")
+	}
+	t := e.tables[name]
+	if t == nil {
+		return fmt.Errorf("LOG table %q does not exist", name)
+	}
+	for _, r := range rows {
+		if len(r.Vals) != len(t.Columns) {
+			return fmt.Errorf("LOG table %q expects %d values", name, len(t.Columns))
+		}
+	}
+	for _, chunk := range rotateRowChunks(rows) {
+		payload, err := encodeLogAppendRows(t, chunk)
+		if err != nil {
+			return err
+		}
+		if err := e.appendFrameLocked(logOpAppendRows, payload); err != nil {
+			return err
+		}
+		for _, r := range chunk {
+			e.addRowLocked(t, r)
+		}
+	}
+	return nil
+}
+
+func (e *logEngine) pruneBeforeLocked(t *logTable, cutoff int64) {
+	var kept []logRow
+	for _, r := range t.Rows {
+		if r.Timestamp < cutoff {
+			continue
+		}
+		kept = append(kept, r)
+	}
+	t.Rows = kept
+	e.rebuildSegments(t)
+}
+
+// rotateRowChunks splits rows so each encoded frame stays under the rotate
+// budget (row count and approximate bytes).
+func rotateRowChunks(rows []logRow) [][]logRow {
+	if len(rows) == 0 {
+		return nil
+	}
+	var chunks [][]logRow
+	start := 0
+	bytes := 0
+	for i, r := range rows {
+		size := 32
+		for _, v := range r.Vals {
+			size += 9 + len(v.String())
+		}
+		if i > start && (i-start >= logRotateChunkRows || bytes+size > logRotateChunkBytes) {
+			chunks = append(chunks, rows[start:i])
+			start = i
+			bytes = 0
+		}
+		bytes += size
+	}
+	chunks = append(chunks, rows[start:])
+	return chunks
 }
 
 // TruncateChain removes a source table and its archives, then recreates the

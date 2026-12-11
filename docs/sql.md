@@ -215,6 +215,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | `DESCRIBE table` / `DESC table` | 列出字段、类型、NULL、键、默认值和 Extra |
 | `CHECKPOINT` | 落盘 state/header/master 并截断旧 WAL 段 |
 | `COMMENT ON TABLE/COLUMN` | 持久化表/列注释，并递增表 version |
+| `ROTATE LOG TABLE` | `ROTATE LOG TABLE name BEFORE 'YYYY-MM-DD' [IN LOG SPACE x]`；按日期把更早的行复制到 `<name>_<YYYYMMDD>` 归档，再剪掉源表对应行。归档复制按行数/字节分块（受 64MB 帧上限约束），跨 space 也分批写；中途崩溃后重跑会跳过已复制的行并补完，最后一步才剪源表 |
 | `DROP TYPE` | `DROP TYPE [IF EXISTS] name`；被表列引用时拒绝 |
 | `VACUUM [FULL] [NEMO|JSON|FIFO|ALL]` | 在线整理；FIFO 只允许离线，选引擎只整理该引擎 |
 

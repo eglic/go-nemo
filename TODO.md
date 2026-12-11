@@ -73,7 +73,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 复杂 SELECT 维持物化（只做简单时间/分页 pushdown，已定）
 - [ ] segment bitmap / 前缀索引
 - [ ] 50 万 / 100 万行压测
-- [ ] 大批量 ROTATE 分块（单帧 64MB 上限）
+- [x] 大批量 ROTATE 分块（行/字节预算，同文件与跨 space 都分批，可重入）
 - [x] 部分复制检测：`check` 命令 + 开库检查/全局变量（repair 工具仍不做）
 - [x] DROP LOG TABLE 跨文件清理完整回归
 - [x] TRUNCATE LOG 不保留归档（语义写进 sql.md）
