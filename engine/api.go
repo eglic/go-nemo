@@ -90,6 +90,9 @@ type JSONCollectionInfo struct {
 	Indexes   []JSONIndexInfo
 }
 
+// Path returns the database directory.
+func (d *DB) Path() string { return d.dir }
+
 // Catalog returns a deep snapshot of all metadata. Callers may freely mutate
 // the returned value without affecting the database.
 func (d *DB) Catalog(ctx context.Context) (Catalog, error) {

@@ -12,8 +12,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 ### Phase 1 路由骨架（已完成）
 - [x] SpaceRef / TableRef / SpaceManager
 - [x] ResolveTable / ResolveQualifiedTable
-- [ ] LocalID 仍是 object_id 占位，需要 space 内真实物理 ID
-- [ ] read/write/DDL 全部切到 router
+- [x] 取消 LocalID：路由由 Table.pf 承载，TableRef 只做逻辑视图
+- [x] read/write/DDL 路由到所属 space 文件（Table.pf），不逐次 ResolveTable
 
 ### Phase 2 NEMO 单 space 拆分（已完成）
 - [x] DB.pf 移入 nemoSpace.pf
@@ -70,13 +70,13 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] archive 链 + master 记录
 - [x] LOG SCAN segment 裁剪
 - [x] 简单 SELECT 时间/分页 pushdown
-- [ ] 复杂 SELECT（JOIN/GROUP/非时间条件）仍物化
+- [x] 复杂 SELECT 维持物化（只做简单时间/分页 pushdown，已定）
 - [ ] segment bitmap / 前缀索引
 - [ ] 50 万 / 100 万行压测
 - [ ] 大批量 ROTATE 分块（单帧 64MB 上限）
 - [ ] 部分复制后的自动修复工具
 - [x] DROP LOG TABLE 跨文件清理完整回归
-- [ ] TRUNCATE LOG TABLE 是否保留归档的策略确认
+- [x] TRUNCATE LOG 不保留归档（语义写进 sql.md）
 - [x] master log archive 与本地 archive 表一致性校验（LogArchiveIssues + info）
 - [x] Web/CLI 的 LOG archive 展示（.archives + /spaces 面板；操作未做）
 
@@ -87,11 +87,11 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] types/sequences/functions 元数据
 - [x] 完整注册表 payload v2：tables/types/sequences/functions + id 计数器持久化
 - [x] 表 DDL 自动递增 version
-- [ ] 逐操作 WAL（当前是完整快照 WAL）
+- [x] master.ms 维持完整快照 WAL（已定）
 - [x] DROP INDEX / COMMENT 的 version 递增
 - [x] DROP TYPE
 - [ ] 函数定义执行（当前只有元数据）
-- [ ] sequence 当前值存放位置冻结
+- [x] sequence 当前值留在引擎 state（master 只存结构，已定）
 - [ ] master 与 space 文件的 DDL 原子性/崩溃测试
 - [x] docs/master.md 随实现更新
 
@@ -123,7 +123,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] archive 恢复后 master/local catalog 校验（打开时校验/修复）
 - [x] 跨 space LOG archive 恢复扩展测试
 - [x] 外部 SQLite 文件部署说明
-- [ ] 旧库格式检测/提示
+- [x] 旧库只报 unsupported version，不做引导（已定）
 - [ ] 空间改名/迁移（是否加入待定）
 - [x] 磁盘空间/文件大小统计按 space
 

@@ -255,8 +255,9 @@ archive 必须：
 - 仍只有默认 space，行为不变；
 - 全量回归通过。
 
-当前：`ResolveTable` / `ResolveQualifiedTable` / `Spaces()` 已实现，read/write 已按表所属
-space 路由；`TableRef.LocalID` 是过渡占位字段（等于 object_id），待删除。
+当前：`ResolveTable` / `ResolveQualifiedTable` / `Spaces()` 已实现；read/write/DDL 的路由
+由表对象携带的 `Table.pf`（所属 space 的文件）承载，`TableRef` 只做逻辑查询视图，不再有
+`LocalID`。
 
 ### Phase 2：NEMO 单 space 拆分
 

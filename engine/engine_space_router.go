@@ -33,7 +33,6 @@ type TableRef struct {
 	Name     string
 	Engine   string
 	Space    string
-	LocalID  uint64
 	Version  uint64
 	State    string
 }
@@ -81,7 +80,7 @@ func (d *DB) ResolveTable(schema, name string) (TableRef, bool) {
 	name = strings.ToLower(name)
 	for _, t := range d.MasterTables() {
 		if t.Schema == schema && t.Name == name {
-			return TableRef{ObjectID: t.ObjectID, Schema: t.Schema, Name: t.Name, Engine: t.Engine, Space: t.Space, LocalID: t.ObjectID, Version: t.Version, State: t.State}, true
+			return TableRef{ObjectID: t.ObjectID, Schema: t.Schema, Name: t.Name, Engine: t.Engine, Space: t.Space, Version: t.Version, State: t.State}, true
 		}
 	}
 	return TableRef{}, false

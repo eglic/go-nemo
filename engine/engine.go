@@ -191,6 +191,8 @@ type DB struct {
 	// orphanObjects lists local catalog object ids that master does not
 	// know about. They are skipped with a warning, never deleted.
 	orphanObjects []uint64
+	// healthIssues is the startup consistency check snapshot.
+	healthIssues []string
 }
 
 // OpenOptions controls how a database is opened.
@@ -393,6 +395,8 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if n := len(d.orphanObjects); n > 0 {
 		d.logError(nil, "orphan", fmt.Errorf("%d local object(s) not registered in master; left untouched", n))
 	}
+	d.healthIssues = d.HealthIssues()
+	lastStartupHealth.Store(HealthRecord{Path: dir, Issues: append([]string(nil), d.healthIssues...)})
 	// Sidecars load after NST1 has populated tables and indexes. Logical row
 	// ids must be restored before index roots, otherwise a B+ tree would
 	// resolve to different rows after reopen.

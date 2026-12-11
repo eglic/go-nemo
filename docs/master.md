@@ -109,7 +109,7 @@ DDL 频率低，当前以简单和可恢复为优先。
 master 还登记：
 
 - `types`：枚举定义；
-- `sequences`：StartWith/Increment/Min/Max/Cycle（当前值仍在引擎本地）；
+- `sequences`：StartWith/Increment/Min/Max/Cycle（当前值冻结在引擎 state，master 不存）；
 - `functions`：name/signature/definition（仅元数据，尚未接到执行器）。
 
 `CREATE TYPE ... AS ENUM`、`CREATE SEQUENCE`、`CREATE FUNCTION ... AS '...'` 会写入

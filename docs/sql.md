@@ -209,7 +209,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | `DROP VIEW` | `DROP VIEW [IF EXISTS] name` |
 | `CREATE SEQUENCE` | `START WITH`、`INCREMENT BY`、`MINVALUE`、`MAXVALUE`、`CYCLE` |
 | `DROP SEQUENCE` | `DROP SEQUENCE [IF EXISTS] name` |
-| `TRUNCATE` | `TRUNCATE [TABLE] name`；存在活跃事务时拒绝 |
+| `TRUNCATE` | `TRUNCATE [TABLE] name`；存在活跃事务时拒绝。LOG 表的 TRUNCATE 会同时删除该表的全部归档（归档是历史副本，需要保留时不要 TRUNCATE） |
 | `ANALYZE` | 接受可选表名，实际执行刷新 |
 | `SHOW TABLES [FROM schema]` | 列出当前/指定模式中的表 |
 | `DESCRIBE table` / `DESC table` | 列出字段、类型、NULL、键、默认值和 Extra |
