@@ -56,7 +56,7 @@ func TestJSONDocInPlacePatch(t *testing.T) {
 	if ref1.chunkRoot != ref0.chunkRoot {
 		t.Fatalf("patch rewrote chunk chain: %d -> %d", ref0.chunkRoot, ref1.chunkRoot)
 	}
-	// 字符串余量内原地改（cap = 5 + max(8,0) = 13）
+	// 字符串余量内原地改（cap = roundUp8(5) = 8）
 	patched, err = j.PatchDocument("c", id, map[string]*jsonNode{"s": jsonStrNode("hi")})
 	if err != nil || !patched {
 		t.Fatalf("string patch = %v (err %v)", patched, err)

@@ -331,13 +331,14 @@ v3 节点：
 | numeric | 1B tag + i64 系数 + u8 scale | 9B |
 | date | 1B tag + i32 | 4B |
 | uuid | 1B tag + 16B | 16B |
-| string / bytes | 1B tag + u32 len + u32 cap + cap bytes（cap = len + max(8, len/10)） | cap 字节，尾部余量供原地更新 |
+| string / bytes | 1B tag + u32 len + u32 cap + cap bytes（cap = roundUp8(len)） | cap 字节，0–7B 尾部余量供原地更新 |
 | array | 1B tag + u32 count + offTable[count](u32) + values | — |
 | object | 1B tag + u32 count + ordTable[count](u16) + offTable[count](u32) + 排序后的 `u16 keyLen + key` + values | — |
 
 - 对象键按字节序排序存储，`ordTable` 还原原始顺序；重复键写入时拒绝，字段数 ≤ 65535。
-- 所有偏移都是**文档内绝对偏移**，因此标量/字符串不需要按固定槽或 8B 对齐；字符串的
-  `cap` 取 `len + max(8, len/10)`，这段尾部余量就是原地更新的空间。
+- 所有偏移都是**文档内绝对偏移**，因此标量/字符串不需要按固定槽对齐；字符串的
+  `cap` 取 `roundUp8(len)`（8B 对齐，最多 7B 余量），这段尾部余量就是原地更新的空间。
+  长字符串不再按 10% 预留，避免大文档浪费；短状态值仍可覆盖 `active`→`inactive` 这类同槽更新。
 - v2 旧格式（32B 标量槽、字符串 len/cap 单元）仅保留读取路径；v1 同样只读。
 - 单文档上限 16MB；chunk 数上限 2048。
 

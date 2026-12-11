@@ -323,12 +323,11 @@ func encodeJSONStringCell(node *jsonNode, version byte) ([]byte, error) {
 	return b, nil
 }
 
+// stringCellCapacity reserves only the bytes needed to round the string up to
+// the next 8-byte boundary. Long strings rarely grow, so the old 10% slack
+// wasted space; short status-like strings still get 0-7 bytes of headroom.
 func stringCellCapacity(n int) int {
-	slack := n / 10
-	if slack < 8 {
-		slack = 8
-	}
-	return n + slack
+	return (n + 7) &^ 7
 }
 
 func encodeJSONArray(node *jsonNode, base int, version byte) ([]byte, error) {
