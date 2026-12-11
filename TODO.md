@@ -17,7 +17,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 
 ### Phase 2 NEMO 单 space 拆分（已完成）
 - [x] DB.pf 移入 nemoSpace.pf
-- [ ] WAL / checkpoint / page cache 继续下沉
+- [ ] WAL / checkpoint / page cache 继续下沉（0.5 backlog，不阻塞 0.4）
 
 ### Phase 3 NEMO 多 space（已完成，VACUUM 与恢复均按 space）
 - [x] WAL 页图带 SpaceID（仍只写默认 1）
@@ -71,7 +71,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] LOG SCAN segment 裁剪
 - [x] 简单 SELECT 时间/分页 pushdown
 - [x] 复杂 SELECT 维持物化（只做简单时间/分页 pushdown，已定）
-- [ ] segment bitmap / 前缀索引
+- [ ] segment bitmap / 前缀索引（0.5 backlog）
 - [ ] 50 万 / 100 万行压测
 - [x] 大批量 ROTATE 分块（行/字节预算，同文件与跨 space 都分批，可重入）
 - [x] 部分复制检测：`check` 命令 + 开库检查/全局变量（repair 工具仍不做）
@@ -125,8 +125,18 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 跨 space LOG archive 恢复扩展测试
 - [x] 外部 SQLite 文件部署说明
 - [x] 旧库只报 unsupported version，不做引导（已定）
-- [ ] 空间改名/迁移（是否加入待定）
+- [ ] 空间改名/迁移（0.5 待定）
 - [x] 磁盘空间/文件大小统计按 space
+
+## 0.4 收口验收（A 类）
+
+- [ ] 文档/TODO 清理，验收清单与命令固定（本提交）
+- [ ] NEMO 50 万行 ×32 字段 ×4 索引压测
+- [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测
+- [ ] 崩溃注入：多 space commit、DDL 原子性、ROTATE 中途
+- [ ] 并发 reader/writer + checkpoint
+- [ ] fuzz SQL DDL / metadata 解码
+- [ ] performance.md 回填、0.4 边界复核、v0.4.0 标签
 
 ## P2 性能与测试
 - [x] 页缓存按引擎字节预算（NEMO_CACHE_SIZE/JSON_CACHE_SIZE/FIFO_CACHE_SIZE，LOG 不用页缓存）
@@ -161,21 +171,20 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] docs/encoding.md：MST1、WAL SpaceID
 - [x] docs/performance.md：多 space 口径
 
-## 已知边界
-- LocalID 仍是 object_id 占位。
-- NEMO 仍单 space；自定义 NEMO space 只能打开空文件。
-- JSON/FIFO 仍单实例，自定义 space 只登记 master。
-- 自定义 space 物理文件只对 NEMO/LOG 物化。
-- WAL 有 SpaceID，但 recovery 仍只处理默认 NEMO 文件。
-- LOG 复杂 SELECT 仍物化；简单 SELECT 才走 Scan。
-- master.ms 是完整快照 WAL，不是逐操作 WAL。
-- 函数 DDL 只有元数据，不能执行。
-- archive 按扩展名扫描，可能误收同目录引擎测试文件。
-- 跨文件 ROTATE 已做幂等，但崩溃窗口仍需故障注入。
-- 不同引擎不共用文件；跨引擎移动明确不支持。
+## 已知边界（0.4 冻结）
 
-## 建议下一步
-1. Phase 3：自定义 NEMO space 表路由 + checkpoint/WAL/recovery。
-2. 同阶段补 CREATE NEMO TABLE ... IN SPACE。
-3. 然后 JSON/FIFO 多 space。
-4. 最后统一 archive/Web/CLI/冲突校验。
+- master.ms 是完整快照 WAL，不是逐操作 WAL。
+- LOG 复杂 SELECT 仍物化；简单 SELECT 才走时间/分页 pushdown。
+- 函数 DDL 只有元数据，SQL 函数不执行；全局 Go builtin 已登记 master。
+- archive 按扩展名扫描，可能误收同目录同名测试文件；跨文件 ROTATE 的崩溃窗口本轮做注入验证。
+- 跨引擎移动明确不支持；FIFO 表仍限 main schema；NEMO 不同 schema 的同名裸表仍受旧格式守卫限制。
+- WAL/checkpoint/page cache 尚未进一步下沉；LOG segment bitmap/前缀索引未做。
+- 复合索引至少需要最左等值前缀；无前缀范围仍走扫描。
+- 显式事务 INSERT 唯一性仍是全表键集路径；批量 INSERT 的树查找未批量化（0.5 优化项）。
+
+## 0.5 backlog（不阻塞 0.4）
+
+- WAL/checkpoint/page cache 下沉、LOG segment bitmap/前缀索引。
+- 空间改名/迁移。
+- 显式事务 INSERT 唯一性 pending 键集、批量 INSERT 树查找批量化、DELETE/大批量提交成本。
+- 索引-only 扫描、复合索引无前缀范围、缓存内存上限。
