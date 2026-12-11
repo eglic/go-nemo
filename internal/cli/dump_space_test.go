@@ -70,3 +70,36 @@ CREATE FIFO SPACE fs PAGE 1024;`
 		t.Fatalf("restored fifo space missing: %v", err)
 	}
 }
+
+func TestDumpCompositeIndexRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	if code := runCLIInput(ctx, []string{src, "--create"}, ""); code != exitOK {
+		t.Fatalf("create = %d", code)
+	}
+	seed := `CREATE TABLE ci (a INTEGER, b INTEGER, c INTEGER);
+CREATE INDEX ix_ab ON ci(a,b);
+INSERT INTO ci VALUES (1,2,3);`
+	if code := runCLI(ctx, []string{"-c", seed, src}); code != exitOK {
+		t.Fatalf("seed = %d", code)
+	}
+	var out bytes.Buffer
+	if code := runCLIWith(ctx, []string{"dump", src, "--ddl"}, &out); code != exitOK {
+		t.Fatalf("dump = %d", code)
+	}
+	ddl := out.String()
+	if !strings.Contains(ddl, "ix_ab ON ci(a,b)") {
+		t.Fatalf("dump DDL missing composite index: %s", ddl)
+	}
+	dst := filepath.Join(dir, "dst")
+	if code := runCLIInput(ctx, []string{dst, "--create"}, ""); code != exitOK {
+		t.Fatalf("create restored = %d", code)
+	}
+	if code := runCLIInput(ctx, []string{dst}, ddl); code != exitOK {
+		t.Fatalf("restore DDL = %d", code)
+	}
+	if code := runCLI(ctx, []string{"-c", "SELECT c FROM ci WHERE a = 1 AND b = 2", dst}); code != exitOK {
+		t.Fatalf("restored query = %d", code)
+	}
+}

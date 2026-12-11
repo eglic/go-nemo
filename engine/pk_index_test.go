@@ -148,3 +148,93 @@ func TestJSONPrototypeKeyAutoUniqueIndex(t *testing.T) {
 	}
 	t.Fatal("JSON prototype key index missing")
 }
+
+func TestCompositePrimaryKeyPrefix(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE cp (a INTEGER, b INTEGER, v INTEGER, PRIMARY KEY (a, b))", nil); err != nil {
+		t.Fatal(err)
+	}
+	for a := 0; a < 5; a++ {
+		for b := 0; b < 10; b++ {
+			if _, err := db.Exec(ctx, "INSERT INTO cp VALUES (?, ?, ?)", []any{int64(a), int64(b), int64(a*10 + b)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Prefix WHERE a=? must use the composite index (10 rows for a=3).
+	rs, err := db.Query(ctx, "SELECT count(*) FROM cp WHERE a = 3", nil)
+	if err != nil || rs.Rows[0][0].I != 10 {
+		t.Fatalf("prefix count = %v (err %v)", rs.Rows, err)
+	}
+	stmt, err := parseX("SELECT v FROM cp WHERE a = 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand, table := db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if table != "cp" || len(cand) != 10 {
+		t.Fatalf("prefix candidates = %d for %q, want 10", len(cand), table)
+	}
+	// Checkpoint publishes the B+ tree; the same prefix must scan the tree.
+	if err := db.Checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	cand, table = db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if table != "cp" || len(cand) != 10 {
+		t.Fatalf("tree prefix candidates = %d for %q, want 10", len(cand), table)
+	}
+	// Full key still resolves exactly one row.
+	rs, err = db.Query(ctx, "SELECT v FROM cp WHERE a = 3 AND b = 4", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 34 {
+		t.Fatalf("full key = %v (err %v)", rs.Rows, err)
+	}
+}
+
+func TestCreateCompositeIndex(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE ci (a INTEGER, b INTEGER, c INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE INDEX ix_ab ON ci(a,b)", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO ci VALUES (?, ?, ?)", []any{int64(i % 4), int64(i / 4), int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := db.Query(ctx, "SELECT count(*) FROM ci WHERE a = 2 AND b = 1", nil)
+	if err != nil || rs.Rows[0][0].I != 1 {
+		t.Fatalf("multi-column index lookup = %v (err %v)", rs.Rows, err)
+	}
+	stmt, _ := parseX("SELECT c FROM ci WHERE a = 2")
+	cand, table := db.indexCandidates(stmt.(*xselect), nil, nil, &evalEnv{db: db})
+	if table != "ci" || len(cand) != 5 {
+		t.Fatalf("prefix candidates = %d for %q, want 5", len(cand), table)
+	}
+	cat, err := db.Catalog(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, idx := range cat.Indexes {
+		if idx.Name == "ix_ab" {
+			found = len(idx.Columns) == 2 && idx.Columns[0] == "a" && idx.Columns[1] == "b"
+		}
+	}
+	if !found {
+		t.Fatalf("catalog index columns = %+v", cat.Indexes)
+	}
+	if _, err := db.Exec(ctx, "CREATE UNIQUE INDEX ux_ab ON ci(a,b)", nil); err == nil {
+		t.Fatal("composite UNIQUE index accepted")
+	}
+}

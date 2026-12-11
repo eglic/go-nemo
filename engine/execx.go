@@ -1281,6 +1281,9 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		return Result{}, d.Flush()
 	case "CREATE_INDEX":
 		if eng, c, ok := d.jsonCollection(s.Extra); ok {
+			if len(s.IndexCols) > 1 {
+				return Result{}, fmt.Errorf("JSON path indexes are single-column")
+			}
 			return Result{}, eng.CreateIndex(c.Name, s.Name, s.NewName, s.Unique)
 		}
 		d.mu.Lock()
@@ -1301,11 +1304,28 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			d.mu.Unlock()
 			return Result{}, wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", s.Extra)
 		}
-		if err := validateIndexColumn(t, s.NewName, s.Unique); err != nil {
-			d.mu.Unlock()
-			return Result{}, err
+		cols := s.IndexCols
+		if len(cols) == 0 {
+			cols = []string{s.NewName}
 		}
-		d.indexes[s.Name] = &IndexMeta{Name: s.Name, Table: s.Extra, Column: s.NewName, Unique: s.Unique}
+		if len(cols) > 1 && s.Unique {
+			d.mu.Unlock()
+			return Result{}, fmt.Errorf("composite UNIQUE indexes are not supported")
+		}
+		for _, col := range cols {
+			unique := s.Unique && len(cols) == 1
+			if err := validateIndexColumn(t, col, unique); err != nil {
+				d.mu.Unlock()
+				return Result{}, err
+			}
+		}
+		meta := &IndexMeta{Name: s.Name, Table: s.Extra, Unique: s.Unique}
+		if len(cols) == 1 {
+			meta.Column = cols[0]
+		} else {
+			meta.Columns = append([]string(nil), cols...)
+		}
+		d.indexes[s.Name] = meta
 		invalidateIndexCache(t)
 		d.mu.Unlock()
 		return Result{}, d.Flush()

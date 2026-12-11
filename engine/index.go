@@ -87,6 +87,12 @@ func indexKey(values []Value) (string, bool) {
 	if len(values) == 1 {
 		return indexValueKey(values[0]), true
 	}
+	return encodeCompositeKey(values)
+}
+
+// encodeCompositeKey always length-prefixes each part; prefix probes reuse it
+// for a leading subset of an index's columns.
+func encodeCompositeKey(values []Value) (string, bool) {
 	var b strings.Builder
 	for _, v := range values {
 		if v.IsNull() {
@@ -316,7 +322,11 @@ type indexProbe struct {
 
 func indexMatchesProbe(idx *IndexMeta, probe *indexProbe) bool {
 	if len(probe.columns) > 0 {
-		return sameColumns(idx.columns(), probe.columns)
+		cols := idx.columns()
+		if len(cols) < len(probe.columns) {
+			return false
+		}
+		return sameColumns(cols[:len(probe.columns)], probe.columns)
 	}
 	return strings.EqualFold(idx.Column, probe.column)
 }
@@ -421,29 +431,32 @@ func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
 	}
 	eq := map[string]Value{}
 	collectEqualityPredicates(s.Where, alias, s.From[0].Name, env, eq)
-	if len(eq) < 2 {
-		return nil
-	}
+	// Prefer the longest composite prefix covered by the WHERE equalities.
+	bestLen := 0
+	var best *indexProbe
 	for _, idx := range d.tableIndexes(s.From[0].Name) {
 		cols := idx.columns()
 		if len(cols) < 2 {
 			continue
 		}
-		values := make([]Value, len(cols))
-		ok := true
-		for i, c := range cols {
-			v, found := eq[strings.ToLower(c)]
-			if !found {
-				ok = false
+		k := 0
+		for k < len(cols) {
+			if _, found := eq[strings.ToLower(cols[k])]; !found {
 				break
 			}
-			values[i] = v
+			k++
 		}
-		if ok {
-			return &indexProbe{table: s.From[0].Name, columns: cols, values: values, op: "="}
+		if k == 0 || k <= bestLen {
+			continue
 		}
+		values := make([]Value, k)
+		for i := 0; i < k; i++ {
+			values[i] = eq[strings.ToLower(cols[i])]
+		}
+		bestLen = k
+		best = &indexProbe{table: s.From[0].Name, columns: append([]string(nil), cols[:k]...), values: values, op: "="}
 	}
-	return nil
+	return best
 }
 
 func (d *DB) probeIndex(s *xselect, args []any, tx *Tx, env *evalEnv) *indexProbe {
@@ -592,9 +605,19 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 			continue
 		}
 		key := ""
+		prefix := false
 		if len(probe.columns) > 0 {
+			idxCols := idx.columns()
 			var ok bool
-			key, ok = indexKey(probe.values)
+			if len(probe.columns) == 1 && len(idxCols) == 1 {
+				key = indexValueKey(probe.values[0])
+				ok = true
+			} else if len(probe.columns) == len(idxCols) {
+				key, ok = encodeCompositeKey(probe.values)
+			} else {
+				key, ok = encodeCompositeKey(probe.values)
+				prefix = true
+			}
 			if !ok {
 				continue
 			}
@@ -604,9 +627,12 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 		if treeOK && validPageID(idx.RootPage) {
 			var ids []uint64
 			var err error
-			if key != "" {
+			switch {
+			case prefix:
+				ids, err = d.pagesOf(t).btreePrefix(idx.RootPage, []byte(key))
+			case key != "":
 				ids, err = d.pagesOf(t).btreeLookup(idx.RootPage, key)
-			} else {
+			default:
 				ids, err = d.pagesOf(t).btreeRange(idx.RootPage, probe)
 			}
 			if err != nil {
@@ -629,6 +655,19 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 			continue
 		}
 		if key != "" {
+			if prefix {
+				for k, ids := range keys {
+					if !strings.HasPrefix(k, key) {
+						continue
+					}
+					for _, id := range ids {
+						if pos, ok := rowPos[id]; ok {
+							out[pos] = true
+						}
+					}
+				}
+				continue
+			}
 			for _, id := range keys[key] {
 				if pos, ok := rowPos[id]; ok {
 					out[pos] = true

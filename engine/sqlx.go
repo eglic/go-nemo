@@ -201,6 +201,7 @@ type xddl struct {
 	IfExists        bool
 	Columns         []Column
 	UniqueCols      []string
+	IndexCols       []string
 	Unique          bool
 	TableComment    string
 	HasTableComment bool
@@ -2102,7 +2103,16 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		}
 		s.NewName = path
 	} else {
-		s.NewName = strings.ToLower(col)
+		cols := []string{strings.ToLower(col)}
+		for p.acceptSym(",") {
+			c, err := p.ident()
+			if err != nil {
+				return nil, err
+			}
+			cols = append(cols, strings.ToLower(c))
+		}
+		s.IndexCols = cols
+		s.NewName = cols[0]
 	}
 	p.acceptSym(")")
 	return s, nil

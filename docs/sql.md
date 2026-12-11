@@ -203,7 +203,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | `CREATE JSON/FIFO TABLE ... IN SPACE` | `CREATE JSON TABLE ... IN JSON SPACE x`、`CREATE FIFO TABLE (...) IN FIFO SPACE x`；space 引擎必须匹配 |
 | `DROP TABLE` | `DROP TABLE [IF EXISTS] name`；不写引擎，按元数据里的 engine 处理 |
 | `ALTER TABLE` | `ADD [COLUMN]`、`DROP [COLUMN]`、`RENAME COLUMN`、`RENAME TO`、`COMMENT='...'` |
-| `CREATE INDEX` | `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table(col)`；单列 |
+| `CREATE INDEX` | `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table(col[, col...])`；支持多列组合索引，`WHERE a=? AND b=?` 走全键、`WHERE a=?` 走最左前缀；多列 `UNIQUE` 暂不支持（复合唯一仍靠约束校验） |
 | `DROP INDEX` | `DROP INDEX [IF EXISTS] name` |
 | `CREATE VIEW` | `CREATE [OR REPLACE] VIEW name AS <select>`；视图 SQL 以 token 拼接，字符串字面量可能丢失 |
 | `DROP VIEW` | `DROP VIEW [IF EXISTS] name` |
@@ -224,7 +224,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 
 列级约束说明：
 
-- 列级/表级 `PRIMARY KEY`（含复合）自动建隐藏唯一索引，`WHERE a=? AND b=?` 等值查询走该索引；复合 `UNIQUE` 约束仍通过全行校验实现，不建复合 B+ 树索引。
+- 列级/表级 `PRIMARY KEY`（含复合）自动建隐藏唯一索引，`WHERE a=? AND b=?` 等值、`WHERE a=?` 最左前缀都走该索引；复合 `UNIQUE` 约束仍通过全行校验实现，`CREATE UNIQUE INDEX` 暂只支持单列。
 - 列级 `CHECK` 会执行；表级 `CHECK` 目前只解析、不执行。
 - `UNIQUE` 的 NULL 语义按当前实现处理：含 NULL 的复合键不参与冲突。
 - `VARCHAR(n)`/`CHAR(n)` 的 `n` 会持久化并在 INSERT/UPDATE 时按字符数校验。

@@ -132,6 +132,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 页缓存按引擎字节预算（NEMO_CACHE_SIZE/JSON_CACHE_SIZE/FIFO_CACHE_SIZE，LOG 不用页缓存）
 - [x] 索引缓存/RowID 位置跨提交维护；引擎文件探测缓存（点查 112µs→4.7µs）
 - [x] 复合主键索引（隐藏唯一索引 + 等值规划下推，支持 update/delete/重开）
+- [x] 复合索引最左前缀等值（缓存 HasPrefix + B+ 树 prefix 扫描）
+- [x] `CREATE INDEX` 多列组合索引 + dump/restore 往返（多列 UNIQUE 暂不支持）
 - [x] JSON 共享 slab 页（动态桶、桶内原地 patch、页回收、VACUUM）：100k 文档 154MiB→28.1MiB
 - [x] JSON 紧凑编码 v3（32B 标量槽 → 紧凑值；100k 文档 28.1MiB→16.9MiB）
 - [x] JSON 字符串余量改为 8B 对齐（不再按 10% 预留长字符串）
