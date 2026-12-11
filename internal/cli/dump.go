@@ -450,6 +450,9 @@ func writeJSONDDL(ctx context.Context, db *engine.DB, w io.Writer, onlyTable str
 		}
 		fmt.Fprintln(w, jsonTableDDL(c))
 		for _, idx := range c.Indexes {
+			if strings.HasPrefix(idx.Name, "__json_key__") {
+				continue
+			}
 			fmt.Fprintf(w, "CREATE INDEX %s ON %s (%s);\n", idx.Name, c.Name, idx.Path)
 		}
 	}
