@@ -16,29 +16,22 @@ import (
 
 const hiddenUniquePrefix = "__nemo_unique__"
 
-// singlePrimaryKeyColumn returns the table's single PRIMARY KEY column, or ""
-// for composite keys (those stay validation-only for now).
-func singlePrimaryKeyColumn(t *Table) string {
+// primaryKeyColumns returns the PRIMARY KEY columns in declaration order,
+// including composite table-level keys.
+func primaryKeyColumns(t *Table) []string {
 	if t == nil {
-		return ""
+		return nil
 	}
-	if len(t.PrimaryKey) == 1 {
-		return t.PrimaryKey[0]
+	if len(t.PrimaryKey) > 0 {
+		return append([]string(nil), t.PrimaryKey...)
 	}
-	if len(t.PrimaryKey) > 1 {
-		return ""
-	}
-	name := ""
+	var out []string
 	for _, c := range t.Cols {
-		if !c.PrimaryKey {
-			continue
+		if c.PrimaryKey {
+			out = append(out, c.Name)
 		}
-		if name != "" {
-			return ""
-		}
-		name = c.Name
 	}
-	return name
+	return out
 }
 
 func hiddenUniqueIndexName(table, column string) string {
@@ -62,6 +55,71 @@ func indexValueKey(v Value) string {
 		}
 	}
 	return fmt.Sprintf("%d:%s", uint16(v.Kind), v.String())
+}
+
+// columns returns the index key columns in order.
+func (idx *IndexMeta) columns() []string {
+	if len(idx.Columns) > 0 {
+		return idx.Columns
+	}
+	if idx.Column != "" {
+		return []string{idx.Column}
+	}
+	return nil
+}
+
+func sameColumns(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// indexKey encodes one row's values for an index. A single column keeps the
+// historic normalised key; composite keys length-prefix each part so adjacent
+// values cannot run together.
+func indexKey(values []Value) (string, bool) {
+	if len(values) == 1 {
+		return indexValueKey(values[0]), true
+	}
+	var b strings.Builder
+	for _, v := range values {
+		if v.IsNull() {
+			return "", false
+		}
+		k := indexValueKey(v)
+		fmt.Fprintf(&b, "%d:%s", len(k), k)
+	}
+	return b.String(), true
+}
+
+// indexRowKey resolves idx's columns against a row; ok=false means the row is
+// not indexable (missing column or a NULL part in a composite key).
+func indexRowKey(idx *IndexMeta, row Row, cols []Column) (string, bool) {
+	names := idx.columns()
+	if len(names) == 0 {
+		return "", false
+	}
+	values := make([]Value, len(names))
+	for i, name := range names {
+		ci := -1
+		for j := range cols {
+			if strings.EqualFold(cols[j].Name, name) {
+				ci = j
+				break
+			}
+		}
+		if ci < 0 || ci >= len(row) {
+			return "", false
+		}
+		values[i] = row[ci]
+	}
+	return indexKey(values)
 }
 
 func (d *DB) tableIndexes(table string) []*IndexMeta {
@@ -104,10 +162,6 @@ func (d *DB) ensureIndexCache(t *Table) {
 	for _, idx := range indexes {
 		cache[idx.Name] = make(map[string][]uint64)
 	}
-	columns := make(map[string]int, len(t.Cols))
-	for i, c := range t.Cols {
-		columns[c.Name] = i
-	}
 	for row := range t.Rows {
 		if !isRowVisible(t.Flags, row) {
 			continue
@@ -117,11 +171,10 @@ func (d *DB) ensureIndexCache(t *Table) {
 			continue
 		}
 		for _, idx := range indexes {
-			ci, ok := columns[strings.ToLower(idx.Column)]
-			if !ok || ci >= len(values) {
+			key, ok := indexRowKey(idx, values, t.Cols)
+			if !ok {
 				continue
 			}
-			key := indexValueKey(values[ci])
 			cache[idx.Name][key] = append(cache[idx.Name][key], t.RowIDs[row])
 		}
 	}
@@ -236,17 +289,10 @@ func (d *DB) addInsertedCaches(t *Table, pos int, row Row, groups [][]int, keys 
 		if cache == nil {
 			continue
 		}
-		ci := -1
-		for j, c := range t.Cols {
-			if strings.EqualFold(c.Name, idx.Column) {
-				ci = j
-				break
-			}
-		}
-		if ci < 0 || ci >= len(row) {
+		key, ok := indexRowKey(idx, row, t.Cols)
+		if !ok {
 			continue
 		}
-		key := indexValueKey(row[ci])
 		cache[key] = append(cache[key], t.RowIDs[pos])
 	}
 	if t.rowPosValid && t.rowPos != nil {
@@ -260,9 +306,19 @@ func (d *DB) addInsertedCaches(t *Table, pos int, row Row, groups [][]int, keys 
 type indexProbe struct {
 	table  string
 	column string
-	op     string
-	lo     Value
-	hi     Value
+	// columns/values are set for a composite equality probe.
+	columns []string
+	values  []Value
+	op      string
+	lo      Value
+	hi      Value
+}
+
+func indexMatchesProbe(idx *IndexMeta, probe *indexProbe) bool {
+	if len(probe.columns) > 0 {
+		return sameColumns(idx.columns(), probe.columns)
+	}
+	return strings.EqualFold(idx.Column, probe.column)
 }
 
 // probeSimple extracts a column-vs-literal comparison and normalises it so the
@@ -315,9 +371,87 @@ func (d *DB) probeSimple(s *xselect, e xexpr, env *evalEnv) (*indexProbe, bool) 
 	return nil, false
 }
 
+// collectEqualityPredicates flattens AND-ed col = literal predicates.
+func collectEqualityPredicates(e xexpr, alias, table string, env *evalEnv, out map[string]Value) {
+	b, ok := e.(*binaryExpr)
+	if !ok {
+		return
+	}
+	if b.Op == "AND" {
+		collectEqualityPredicates(b.L, alias, table, env, out)
+		collectEqualityPredicates(b.R, alias, table, env, out)
+		return
+	}
+	if b.Op != "=" {
+		return
+	}
+	var col *colExpr
+	var valueExpr xexpr
+	if c, ok := b.L.(*colExpr); ok {
+		col, valueExpr = c, b.R
+	} else if c, ok := b.R.(*colExpr); ok {
+		col, valueExpr = c, b.L
+	} else {
+		return
+	}
+	switch valueExpr.(type) {
+	case *litExpr, *paramExpr:
+	default:
+		return
+	}
+	if col.Table != "" && !strings.EqualFold(col.Table, alias) && !strings.EqualFold(col.Table, table) {
+		return
+	}
+	v, err := evalX(valueExpr, &rowCtx{}, env)
+	if err != nil || v.IsNull() {
+		return
+	}
+	out[strings.ToLower(col.Name)] = v
+}
+
+// probeComposite matches an AND of equalities covering every column of a
+// composite index (the common "WHERE a = ? AND b = ?" primary-key lookup).
+func (d *DB) probeComposite(s *xselect, env *evalEnv) *indexProbe {
+	if len(s.From) != 1 || s.From[0].Sub != nil {
+		return nil
+	}
+	alias := s.From[0].Name
+	if s.From[0].Alias != "" {
+		alias = s.From[0].Alias
+	}
+	eq := map[string]Value{}
+	collectEqualityPredicates(s.Where, alias, s.From[0].Name, env, eq)
+	if len(eq) < 2 {
+		return nil
+	}
+	for _, idx := range d.tableIndexes(s.From[0].Name) {
+		cols := idx.columns()
+		if len(cols) < 2 {
+			continue
+		}
+		values := make([]Value, len(cols))
+		ok := true
+		for i, c := range cols {
+			v, found := eq[strings.ToLower(c)]
+			if !found {
+				ok = false
+				break
+			}
+			values[i] = v
+		}
+		if ok {
+			return &indexProbe{table: s.From[0].Name, columns: cols, values: values, op: "="}
+		}
+	}
+	return nil
+}
+
 func (d *DB) probeIndex(s *xselect, args []any, tx *Tx, env *evalEnv) *indexProbe {
 	if s.Where == nil || len(s.From) != 1 || s.From[0].Sub != nil {
 		return nil
+	}
+	if p := d.probeComposite(s, env); p != nil {
+		return p
 	}
 	// Equality / range comparisons.
 	if p, ok := d.probeSimple(s, s.Where, env); ok {
@@ -437,7 +571,7 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 	}
 	if treeOK {
 		for _, idx := range indexes {
-			if strings.EqualFold(idx.Column, probe.column) && !validPageID(idx.RootPage) {
+			if indexMatchesProbe(idx, probe) && !validPageID(idx.RootPage) {
 				treeOK = false
 				break
 			}
@@ -454,14 +588,24 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 
 	out := map[int]bool{}
 	for _, idx := range indexes {
-		if !strings.EqualFold(idx.Column, probe.column) {
+		if !indexMatchesProbe(idx, probe) {
 			continue
+		}
+		key := ""
+		if len(probe.columns) > 0 {
+			var ok bool
+			key, ok = indexKey(probe.values)
+			if !ok {
+				continue
+			}
+		} else if probe.op == "=" {
+			key = indexValueKey(probe.lo)
 		}
 		if treeOK && validPageID(idx.RootPage) {
 			var ids []uint64
 			var err error
-			if probe.op == "=" {
-				ids, err = d.pagesOf(t).btreeLookup(idx.RootPage, indexValueKey(probe.lo))
+			if key != "" {
+				ids, err = d.pagesOf(t).btreeLookup(idx.RootPage, key)
 			} else {
 				ids, err = d.pagesOf(t).btreeRange(idx.RootPage, probe)
 			}
@@ -484,8 +628,8 @@ func (d *DB) indexCandidates(s *xselect, args []any, tx *Tx, env *evalEnv) (map[
 		if !ok {
 			continue
 		}
-		if probe.op == "=" {
-			for _, id := range keys[indexValueKey(probe.lo)] {
+		if key != "" {
+			for _, id := range keys[key] {
 				if pos, ok := rowPos[id]; ok {
 					out[pos] = true
 				}
@@ -704,10 +848,6 @@ func (d *DB) maintainIndexCacheDeltas(t *Table, ds []rowDelta, before bool) {
 	if len(indexes) == 0 {
 		return
 	}
-	cols := make(map[string]int, len(t.Cols))
-	for i, c := range t.Cols {
-		cols[strings.ToLower(c.Name)] = i
-	}
 	for _, delta := range ds {
 		switch {
 		case before && (delta.op == 'u' || delta.op == 'd'):
@@ -726,11 +866,10 @@ func (d *DB) maintainIndexCacheDeltas(t *Table, ds []rowDelta, before bool) {
 				continue
 			}
 			for _, idx := range indexes {
-				ci, ok := cols[strings.ToLower(idx.Column)]
-				if !ok || ci >= len(row) {
+				key, ok := indexRowKey(idx, row, t.Cols)
+				if !ok {
 					continue
 				}
-				key := indexValueKey(row[ci])
 				cache := t.indexCache[idx.Name]
 				if cache == nil {
 					continue
@@ -749,11 +888,10 @@ func (d *DB) maintainIndexCacheDeltas(t *Table, ds []rowDelta, before bool) {
 			}
 		case !before && (delta.op == 'i' || delta.op == 'u'):
 			for _, idx := range indexes {
-				ci, ok := cols[strings.ToLower(idx.Column)]
-				if !ok || ci >= len(delta.row) {
+				key, ok := indexRowKey(idx, delta.row, t.Cols)
+				if !ok {
 					continue
 				}
-				key := indexValueKey(delta.row[ci])
 				cache := t.indexCache[idx.Name]
 				if cache == nil {
 					continue

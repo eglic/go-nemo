@@ -1007,12 +1007,16 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 				d.indexes[name] = &IndexMeta{Name: name, Table: s.Name, Column: c.Name, Unique: true}
 			}
 		}
-		// A single-column PRIMARY KEY gets a real B+ tree so point lookups stop
-		// scanning the table; composite keys remain validation-only for now.
-		if pk := singlePrimaryKeyColumn(t); pk != "" {
-			name := hiddenUniqueIndexName(s.Name, pk)
+		// Every PRIMARY KEY (single or composite) gets a hidden B+ tree so
+		// equality lookups use the index instead of scanning the table.
+		if pkCols := primaryKeyColumns(t); len(pkCols) > 0 {
+			name := hiddenUniqueIndexName(s.Name, strings.Join(pkCols, "_"))
 			if d.indexes[name] == nil {
-				d.indexes[name] = &IndexMeta{Name: name, Table: s.Name, Column: pk, Unique: true}
+				idx := &IndexMeta{Name: name, Table: s.Name, Unique: true, Columns: pkCols}
+				if len(pkCols) == 1 {
+					idx.Column = pkCols[0]
+				}
+				d.indexes[name] = idx
 			}
 		}
 		d.mu.Unlock()

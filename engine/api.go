@@ -41,10 +41,11 @@ type TableInfo struct {
 
 // IndexInfo describes a declared index.
 type IndexInfo struct {
-	Name   string
-	Table  string
-	Column string
-	Unique bool
+	Name    string
+	Table   string
+	Column  string
+	Columns []string
+	Unique  bool
 }
 
 // SequenceInfo describes a sequence.
@@ -124,7 +125,8 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 		if strings.HasPrefix(name, hiddenUniquePrefix) {
 			continue
 		}
-		c.Indexes = append(c.Indexes, IndexInfo{Name: idx.Name, Table: idx.Table, Column: idx.Column, Unique: idx.Unique})
+		cols := idx.columns()
+		c.Indexes = append(c.Indexes, IndexInfo{Name: idx.Name, Table: idx.Table, Column: idx.Column, Columns: append([]string(nil), cols...), Unique: idx.Unique})
 	}
 	for _, seq := range d.sequences {
 		c.Sequences = append(c.Sequences, SequenceInfo{

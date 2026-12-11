@@ -117,7 +117,7 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 		add(addText("index_name"), addText("table_schema"), addText("table_name"), addText("column_name"), addBool("is_unique"))
 		for _, idx := range cat.Indexes {
 			schema, base := splitQualified(idx.Table)
-			addRow(StringValue(idx.Name), StringValue(schema), StringValue(base), StringValue(idx.Column), BoolValue(idx.Unique))
+			addRow(StringValue(idx.Name), StringValue(schema), StringValue(base), StringValue(strings.Join(idx.Columns, ",")), BoolValue(idx.Unique))
 		}
 	case "views":
 		add(addText("table_schema"), addText("table_name"), addText("view_definition"))

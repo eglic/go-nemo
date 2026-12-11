@@ -27,8 +27,8 @@ var (
 )
 
 const (
-	stateFormatVersion = 9
-	catalogVersion     = 1
+	stateFormatVersion = 10
+	catalogVersion     = 2
 )
 
 // binWriter mirrors state_storage::Writer.
@@ -175,7 +175,8 @@ type Sequence struct {
 type IndexMeta struct {
 	Name   string
 	Table  string
-	Column string
+	Column string   // single-column spelling (kept for compatibility)
+	Columns []string // composite index columns in key order
 	Unique bool
 	// RootPage is the on-disk B+ tree root. It is serialized in the state
 	// payload with the index metadata.
@@ -408,6 +409,11 @@ func serializeSpaceState(d *DB, ns *nemoSpace, overrides map[string]*Table) ([]b
 		w.str(idx.Name)
 		w.u64(d.tables[idx.Table].ObjectID)
 		w.str(idx.Column)
+		cols := idx.columns()
+		w.u32(uint32(len(cols)))
+		for _, c := range cols {
+			w.str(c)
+		}
 		if idx.Unique {
 			w.u8(1)
 		} else {
@@ -682,6 +688,17 @@ func (d *DB) deserializeSpaceState(b []byte, ns *nemoSpace) (map[string]*Sequenc
 		if idx.Column, err = r.str(); err != nil {
 			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
+		colCount := int(r.u32())
+		for i := 0; i < colCount; i++ {
+			c, cerr := r.str()
+			if cerr != nil {
+				return nil, nil, nil, nil, nil, nil, nil, "", cerr
+			}
+			idx.Columns = append(idx.Columns, c)
+		}
+		if idx.Column == "" && len(idx.Columns) == 1 {
+			idx.Column = idx.Columns[0]
+		}
 		idx.Unique = r.u8() != 0
 		if version >= 4 {
 			idx.RootPage = r.u64()
@@ -879,20 +896,26 @@ func serializeCatalogPayload(tables map[string]*Table, indexes map[string]*Index
 		w.u32(1)
 		w.u64(uint64(tableIDs[idx.Table]))
 		w.str(name)
-		colIdx := -1
-		if t, ok := tables[idx.Table]; ok {
-			for j, c := range t.Cols {
-				if c.Name == idx.Column {
-					colIdx = j
-					break
+		cols := idx.columns()
+		colIdx := make([]int, len(cols))
+		for k, col := range cols {
+			colIdx[k] = -1
+			if t, ok := tables[idx.Table]; ok {
+				for j, c := range t.Cols {
+					if c.Name == col {
+						colIdx[k] = j
+						break
+					}
 				}
 			}
+			if colIdx[k] < 0 {
+				return nil, fmt.Errorf("index %s refers to unknown column", name)
+			}
 		}
-		if colIdx < 0 {
-			return nil, fmt.Errorf("index %s refers to unknown column", name)
+		w.u32(uint32(len(cols)))
+		for _, ci := range colIdx {
+			w.u32(columnIDs[idx.Table][ci])
 		}
-		w.u32(1)
-		w.u32(columnIDs[idx.Table][colIdx])
 		w.u64(0) // root page
 		w.u32(0) // tree height
 		if idx.Unique {

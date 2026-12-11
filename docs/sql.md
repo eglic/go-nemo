@@ -198,7 +198,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | --- | --- |
 | `CREATE SCHEMA` | `CREATE SCHEMA [IF NOT EXISTS] name` |
 | `DROP SCHEMA` | `DROP SCHEMA [IF EXISTS] name`；非空 schema 拒绝 |
-| `CREATE TABLE` | 列定义、列级/表级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY`、`COMMENT`；单列 `PRIMARY KEY` 自动建隐藏唯一索引；`CREATE NEMO TABLE` 是默认引擎的显式写法，与 `CREATE TABLE` 同义；`IN [NEMO] SPACE <name>` 把表建到指定 tablespace（表与 space 引擎必须一致）；单列 `PRIMARY KEY` 自动建隐藏唯一索引，复合主键暂为校验-only。列类型不接受 `TEXT`/`BLOB`/`JSON`/`JSONB`（报 `NEMO 引擎不支持列类型 …`） |
+| `CREATE TABLE` | 列定义、列级/表级 `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT` 字面量、`AUTOINCREMENT`、`IDENTITY`、`COMMENT`；单列或复合 `PRIMARY KEY`（表级/列级）都自动建隐藏唯一索引；`CREATE NEMO TABLE` 是默认引擎的显式写法，与 `CREATE TABLE` 同义；`IN [NEMO] SPACE <name>` 把表建到指定 tablespace（表与 space 引擎必须一致）。列类型不接受 `TEXT`/`BLOB`/`JSON`/`JSONB`（报 `NEMO 引擎不支持列类型 …`） |
 | `CREATE/DROP/ALTER/FORMAT SPACE` | `CREATE [NEMO|JSON|FIFO|LOG] SPACE name [PAGE n]`、`DROP ... SPACE`、`ALTER ... SPACE name PAGE n`、`FORMAT ... SPACE name AS engine [PAGE n]`；DROP、ALTER PAGE、FORMAT 只允许空 space，FORMAT 删旧文件后按新引擎/页大小重建；schema 默认 space 需先 `ALTER SCHEMA ... DETACH` |
 | `CREATE JSON/FIFO TABLE ... IN SPACE` | `CREATE JSON TABLE ... IN JSON SPACE x`、`CREATE FIFO TABLE (...) IN FIFO SPACE x`；space 引擎必须匹配 |
 | `DROP TABLE` | `DROP TABLE [IF EXISTS] name`；不写引擎，按元数据里的 engine 处理 |
@@ -224,7 +224,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 
 列级约束说明：
 
-- 列级 `PRIMARY KEY`/`UNIQUE` 走单列唯一索引；表级复合 `PRIMARY KEY`/`UNIQUE` 通过全行校验实现 CHECK 语义，不建复合 B+ 树索引。
+- 列级/表级 `PRIMARY KEY`（含复合）自动建隐藏唯一索引，`WHERE a=? AND b=?` 等值查询走该索引；复合 `UNIQUE` 约束仍通过全行校验实现，不建复合 B+ 树索引。
 - 列级 `CHECK` 会执行；表级 `CHECK` 目前只解析、不执行。
 - `UNIQUE` 的 NULL 语义按当前实现处理：含 NULL 的复合键不参与冲突。
 - `VARCHAR(n)`/`CHAR(n)` 的 `n` 会持久化并在 INSERT/UPDATE 时按字符数校验。
@@ -232,7 +232,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 - 当前 state 版本为 v6；旧库按重建处理。
 - 列注释可内联 `COMMENT '...'`，表/列也支持 `COMMENT ON` 和 `ALTER TABLE ... COMMENT='...'`。
 - `NOT NULL` 可解析，但当前 INSERT/UPDATE 不强制执行。
-- `CHECK`、`REFERENCES` 可出现在列定义中，但解析后不建立约束；表级 `PRIMARY KEY`、`UNIQUE`、`FOREIGN KEY`、`CHECK` 不支持，可能直接解析失败。
+- `CHECK`、`REFERENCES` 可出现在列定义中，但解析后不建立约束；表级 `PRIMARY KEY`/`UNIQUE` 已支持，表级 `FOREIGN KEY`/`CHECK` 不支持，可能直接解析失败。
 - `DEFAULT` 支持字面量；`DEFAULT nextval('seq')` 会映射为自增列，插入省略或 NULL 时取下一个序列值。其它表达式默认值仍忽略。
 - `ALTER TABLE ... ALTER COLUMN ... TYPE` 可解析，但当前不改变列类型。
 - `VARCHAR(64)` 校验长度；`NUMERIC(10,2)` 的精度修饰符仍未作为约束执行，NUMERIC 使用 scaled int64。

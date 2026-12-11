@@ -168,7 +168,7 @@ func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
 		if idx.Unique {
 			unique = "UNIQUE "
 		}
-		fmt.Fprintf(w, "CREATE %sINDEX %s ON %s(%s);\n", unique, idx.Name, idx.Table, idx.Column)
+		fmt.Fprintf(w, "CREATE %sINDEX %s ON %s(%s);\n", unique, idx.Name, idx.Table, strings.Join(idx.Columns, ","))
 	}
 	if onlyTable == "" {
 		views := make([]string, 0, len(cat.Views))

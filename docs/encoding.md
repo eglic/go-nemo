@@ -268,13 +268,13 @@ Magic `NEMOSTA1`（8B），随后：
 
 | 段 | 布局 |
 | :-- | :-- |
-| version | u32 = **9** |
+| version | u32 = **10** |
 | 序列/伪序列 | u32 count；每项：str name、i64 current、i64 start、i64 increment、i64 min、i64 max、u8 cycle、u8 called。schema 注册用保留名 `__nemo_schema__` 编码；只在默认 space 出现 |
 | 视图 | u32 count；每项：str name、str sql |
 | 表 | u32 count；每表：**u64 object_id**（v9 起；logical 名与 schema 只在 master）、u64 autoColIdx、str autoSeqName、u32 列数 |
 | 列 | str name、u32 type、u8 nullable、str 表名（历史重复字段）、u8 autoIncrement、str seqName、u8 primaryKey、u8 unique、u8 hasDefault（+ 带标签值：u16 kind + u8 isNull；非空再 u32 len + 值字节）、u32 length、u32 **elemType**（v8 新增）、str comment、str enumName、str caseMode |
 | 表尾 | u64 rootPage、u32 0（历史行数）、str table comment、u32 uniqueGroups（每组 u32 列数 + 列名）、u32 primaryKey（列名）、str JSON 原型（JSON 文本或空串） |
-| 索引 | u32 count；每项：str name、**u64 table object_id**、str column、u8 unique、u64 root |
+| 索引 | u32 count；每项：str name、**u64 table object_id**、str column（单列拼写）、u32 列数 + 列名列表（复合索引按 key 顺序）、u8 unique、u64 root |
 | 约束 | u32 表数；每表：**u64 table object_id**、u32 列数；每列：str column、str check、str refTable、str refColumn |
 | 枚举 | u32 count；每项：str name、u32 值数、值 str 列表 |
 | 密码盐 | str passwordSalt |
@@ -439,7 +439,7 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64（chunk 文档与 slab 文档共用�
 
 ## 8. 版本与兼容
 
-- state 负载当前 **v9**（本地 catalog 以 `object_id` 为键、每 space 一条链）；NEMO 读取端要求版本精确匹配，旧库按重建处理。
+- state 负载当前 **v10**（在 v9 基础上给索引增加复合列列表）；NEMO 读取端要求版本精确匹配，旧库按重建处理。
 - JSON 引擎格式尚未冻结（v1/v2 已实现，仍可能随版本改动）。
 - 项目 0.x：不承诺磁盘格式兼容；升级以 `dump --ddl` + 重灌为路径。
 

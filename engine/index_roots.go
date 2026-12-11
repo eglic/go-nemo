@@ -6,10 +6,6 @@ package engine
 // before the state is serialized and publishes the roots only after the WAL
 // commit record is durable.
 
-import (
-	"strings"
-)
-
 // rebuildIndexTrees builds a fresh B+ tree for every declared index from the
 // given table views, releases the old trees, and returns the new roots.
 // Callers hold d.mu; trees must be rebuilt before the commit is durable so a
@@ -34,14 +30,7 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 		if t == nil {
 			continue
 		}
-		ci := -1
-		for i, c := range t.Cols {
-			if strings.EqualFold(c.Name, idx.Column) {
-				ci = i
-				break
-			}
-		}
-		if ci < 0 {
+		if len(idx.columns()) == 0 {
 			continue
 		}
 		inputs := make([]btreeBuildInput, 0)
@@ -55,10 +44,14 @@ func (d *DB) rebuildIndexTrees(overrides map[string]*Table) (map[string]uint64, 
 				continue
 			}
 			values, err := t.rowAt(row)
-			if err != nil || ci >= len(values) || values[ci].IsNull() {
+			if err != nil {
 				continue
 			}
-			inputs = append(inputs, btreeBuildInput{key: indexValueKey(values[ci]), rowID: id})
+			key, ok := indexRowKey(idx, values, t.Cols)
+			if !ok {
+				continue
+			}
+			inputs = append(inputs, btreeBuildInput{key: key, rowID: id})
 		}
 		t.mu.RUnlock()
 		pf := d.pagesOf(t)
