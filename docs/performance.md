@@ -164,6 +164,14 @@ LOG 50 万/100 万行尚未跑。
 - 单个 autocommit INSERT：27.4 ms → **21.6 ms**（20k 行表）；批量 2000 行一次提交约 332 ms。
 - 显式事务、ON CONFLICT、或约束组没有可用索引时仍走原来的全表唯一键集合路径。
 
+## WAL 检查点回收（2026-12-11）
+
+- 此前 checkpoint 只在段满 256MiB 时轮转，当前段保留全部历史；重建 demo 库后 WAL 达
+  106,543,965 B，而主数据只有 1.4MB。
+- 现在 checkpoint 在无活动事务时轮转到新空段并删除旧段；demo 库执行一次 checkpoint 后
+  WAL 从 805,829 B 降到 24 B，重建全库也不再累积百 MB 日志。
+- 有活动事务时仍保留旧段（undo 需要）；JSON/FIFO 的 checkpoint 回收路径未改。
+
 ## 0.4 收口验收结果（2026-12-11）
 
 同机单进程，Windows amd64 / Go 1.27.x / 本地 SSD。

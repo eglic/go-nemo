@@ -205,6 +205,11 @@ func readWALRecordsFor(dir, prefix string) ([]walRecord, map[uint64][2]uint64, u
 		if got := getU64(b, 8); got != id {
 			return nil, nil, 0, fmt.Errorf("WAL segment %d: segment id mismatch %d", id, got)
 		}
+		// A segment created by checkpoint rotation is empty; its header still
+		// carries the next LSN, so keep future LSNs monotonic across the gap.
+		if start := getU64(b, 16); start > 0 && start-1 > last {
+			last = start - 1
+		}
 		var first uint64
 		for off := walSegHeaderSize; off < len(b); {
 			r, size, err := parseWalRecord(b[off:])
@@ -469,6 +474,46 @@ func (w *walManager) rollSegmentLocked() error {
 	return nil
 }
 
+func (w *walManager) hasActiveLocked() bool {
+	return len(w.active) > 0
+}
+
+// rotateAfterCheckpoint starts a fresh empty segment and removes every older
+// segment. The caller must have made the data file and checkpoint master
+// durable and must not have active transactions (their undo records would be
+// in the deleted segments).
+func (w *walManager) rotateAfterCheckpoint() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.hasActiveLocked() {
+		return nil
+	}
+	if err := w.rollSegmentLocked(); err != nil {
+		return err
+	}
+	// Make the new segment header durable before dropping the old segments.
+	if err := w.file.Sync(); err != nil {
+		return err
+	}
+	// Delete oldest-first: the checkpoint begin/end marker lives in the newest
+	// old segment, so a crash mid-delete never leaves older records with the
+	// marker already gone (recovery would not find its checkpoint state).
+	ids := make([]uint64, 0, len(w.segments))
+	for id := range w.segments {
+		if id != w.segmentID {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if err := os.Remove(walSegmentPathFor(w.dir, w.prefix, id)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		delete(w.segments, id)
+	}
+	return nil
+}
+
 func (w *walManager) flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -529,24 +574,6 @@ func (w *walManager) truncateCheckpointed() error {
 		if id != w.segmentID {
 			delete(w.segments, id)
 		}
-	}
-	return nil
-}
-
-func (w *walManager) truncateBefore(firstRequired uint64) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if err := w.file.Sync(); err != nil {
-		return err
-	}
-	for id, rng := range w.segments {
-		if id == w.segmentID || (rng[1] != 0 && rng[1] >= firstRequired) {
-			continue
-		}
-		if err := os.Remove(walSegmentPathFor(w.dir, w.prefix, id)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		delete(w.segments, id)
 	}
 	return nil
 }
@@ -790,19 +817,28 @@ func recoverWAL(w *walManager, resolve walSpaceResolver) error {
 		return err
 	}
 	if master != nil {
-		st, err := checkpointStateAt(records, master.CheckpointLSN)
-		if err != nil {
-			return err
-		}
-		analysisStart = master.CheckpointLSN
-		redoStart = master.CheckpointLSN
-		for _, t := range st.Txns {
-			txns[t.ID] = &recoveryTxn{first: t.First, last: t.Last}
-		}
-		for _, p := range st.Dirty {
-			dirty[pageKey{p.SpaceID, p.PageID}] = p.RecLSN
-			if redoStart == master.CheckpointLSN || p.RecLSN < redoStart {
-				redoStart = p.RecLSN
+		if records[0].LSN > master.CheckpointLSN {
+			// Checkpoint rotation removed the segment holding the master
+			// checkpoint marker (safe only when no transactions were active).
+			// The data file already reflects that checkpoint, so analysis and
+			// redo can start at the first surviving record.
+			analysisStart = records[0].LSN
+			redoStart = records[0].LSN
+		} else {
+			st, err := checkpointStateAt(records, master.CheckpointLSN)
+			if err != nil {
+				return err
+			}
+			analysisStart = master.CheckpointLSN
+			redoStart = master.CheckpointLSN
+			for _, t := range st.Txns {
+				txns[t.ID] = &recoveryTxn{first: t.First, last: t.Last}
+			}
+			for _, p := range st.Dirty {
+				dirty[pageKey{p.SpaceID, p.PageID}] = p.RecLSN
+				if redoStart == master.CheckpointLSN || p.RecLSN < redoStart {
+					redoStart = p.RecLSN
+				}
 			}
 		}
 	}

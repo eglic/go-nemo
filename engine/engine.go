@@ -1057,7 +1057,10 @@ func (d *DB) checkpointLocked(compact bool) error {
 	if err := writeMasterRecord(filepath.Join(d.dir, "master.nm"), beginLSN); err != nil {
 		return err
 	}
-	if err := d.wal.truncateBefore(beginLSN); err != nil {
+	// With no active transactions the checkpoint is the only durable state
+	// needed: rotate to a fresh segment so the WAL shrinks immediately instead
+	// of retaining history until the next 256 MiB roll.
+	if err := d.wal.rotateAfterCheckpoint(); err != nil {
 		return err
 	}
 	// The state payload already contains the pending roots; publish them to

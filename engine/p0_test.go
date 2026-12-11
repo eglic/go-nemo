@@ -229,7 +229,7 @@ func TestP0TruncatedWALTailTolerated(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	seg := filepath.Join(dir, "wal", "N00000001.wal")
+	seg := activeNemoWAL(t, dir)
 	b, err := os.ReadFile(seg)
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +258,7 @@ func TestP0HeaderPageIsWALLogged(t *testing.T) {
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	seg := filepath.Join(dir, "wal", "N00000001.wal")
+	seg := activeNemoWAL(t, dir)
 	b, err := os.ReadFile(seg)
 	if err != nil {
 		t.Fatal(err)

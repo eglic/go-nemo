@@ -98,7 +98,8 @@ Checksum = CRC32C(整页)，计算前 Checksum 字段置 0。
 | 8 | u64 | SegmentID |
 | 16 | u64 | 起始 LSN |
 
-段最大 256MB，超过后轮转新段；checkpoint 时删除可回收的旧段，当前段不截断。
+段最大 256MB，超过后轮转新段；checkpoint 在没有活动事务时会轮转到新的空段并删除旧段，
+因此 checkpoint 后 WAL 只剩一个空段（有活动事务时因 undo 需要仍保留旧段）。
 
 ### 3.2 记录头（41B）
 

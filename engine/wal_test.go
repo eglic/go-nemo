@@ -46,7 +46,7 @@ func TestWALSegmentStartsAtOne(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	if _, err := os.Stat(filepath.Join(dir, "wal", "N00000001.wal")); err != nil {
+	if _, err := os.Stat(activeNemoWAL(t, dir)); err != nil {
 		t.Fatalf("legacy-style WAL segment missing: %v", err)
 	}
 }
@@ -170,10 +170,7 @@ func TestCorruptWALRecordRejectedOnOpen(t *testing.T) {
 	if _, err := db.exec(context.Background(), "CREATE TABLE t (id INTEGER)", nil, nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	seg := filepath.Join(dir, "wal", "N00000001.wal")
+	seg := activeNemoWAL(t, dir)
 	b, err := os.ReadFile(seg)
 	if err != nil {
 		t.Fatalf("read WAL: %v", err)
@@ -181,11 +178,23 @@ func TestCorruptWALRecordRejectedOnOpen(t *testing.T) {
 	if len(b) <= walSegHeaderSize+walRecHeaderSize {
 		t.Fatalf("WAL too short: %d", len(b))
 	}
+	// Copy while the WAL still has records: Close checkpoints and rotates the
+	// segment, leaving only an empty one behind.
+	copyDir := t.TempDir()
+	copyTree(t, dir, copyDir)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	seg = activeNemoWAL(t, copyDir)
+	b, err = os.ReadFile(seg)
+	if err != nil {
+		t.Fatalf("read copied WAL: %v", err)
+	}
 	b[walSegHeaderSize+10] ^= 0xff
 	if err := os.WriteFile(seg, b, 0o644); err != nil {
 		t.Fatalf("corrupt WAL: %v", err)
 	}
-	if _, err := Open(dir); err == nil {
+	if _, err := Open(copyDir); err == nil {
 		t.Fatal("corrupt WAL record was accepted")
 	}
 }
