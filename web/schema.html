@@ -21,13 +21,14 @@
 {{if .Schema.Tables}}
 <div class="table-wrap">
 <table class="data-table">
-<thead><tr><th scope="col">表</th><th scope="col">说明</th><th scope="col">列数</th><th scope="col">类型</th></tr></thead>
+<thead><tr><th scope="col">表</th><th scope="col">说明</th><th scope="col">列数</th><th scope="col">引擎</th><th scope="col">Space</th></tr></thead>
 <tbody>
 {{range .Schema.Tables}}<tr>
 <td><a class="table-link" href="{{$.Prefix}}/db/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table" aria-hidden="true"></i><span>{{.Name}}</span></a></td>
 <td class="wrap">{{if .Comment}}{{.Comment}}{{else}}<span class="muted">—</span>{{end}}</td>
 <td><span class="num">{{len .Columns}}</span></td>
-<td>{{if eq .Engine "json"}}<span class="tag">JSON 引擎</span>{{else if eq .Engine "fifo"}}<span class="tag">FIFO 引擎</span>{{else if .External}}<span class="tag ext">外部</span>{{else}}<span class="tag local">本地</span>{{end}}</td>
+<td>{{if eq .Engine "json"}}<span class="tag">JSON</span>{{else if eq .Engine "fifo"}}<span class="tag">FIFO</span>{{else if eq .Engine "log"}}<span class="tag">LOG</span>{{else if .External}}<span class="tag ext">SQLite 外部</span>{{else}}<span class="tag local">NEMO</span>{{end}}</td>
+<td><span class="tag">{{.Space}}</span></td>
 </tr>{{end}}
 </tbody>
 </table>
@@ -36,6 +37,21 @@
 <div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>没有表</strong><span>当前模式下还没有可显示的表。</span></div>
 {{end}}
 </section>
+
+{{if .Schema.Spaces}}
+<section class="panel">
+<div class="panel-head"><div><h2>空间</h2><p class="panel-sub">该模式的默认 space 与表实际所在 space</p></div><span class="count">{{len .Schema.Spaces}}</span></div>
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">引擎</th><th scope="col">Space</th><th scope="col">角色</th><th scope="col">表数</th></tr></thead>
+<tbody>{{range .Schema.Spaces}}<tr>
+<td><span class="mono">{{.Engine}}</span></td>
+<td><span class="tag">{{.Space}}</span></td>
+<td>{{if .Default}}<span class="tag local">默认</span>{{else}}<span class="tag">其它</span>{{end}}</td>
+<td><span class="num">{{.Tables}}</span></td>
+</tr>{{end}}</tbody>
+</table></div>
+</section>
+{{end}}
 
 {{if .Schema.Enums}}
 <section class="panel">

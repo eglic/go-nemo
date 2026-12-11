@@ -113,6 +113,15 @@ func TestLengthOverflowModes(t *testing.T) {
 	if !found {
 		t.Fatal("@@length_strict missing from SystemVariables")
 	}
+	names := map[string]bool{}
+	for _, v := range db.SystemVariables() {
+		names[v.Name] = true
+	}
+	for _, name := range []string{"@@nemo_cache_size", "@@json_cache_size", "@@fifo_cache_size"} {
+		if !names[name] {
+			t.Fatalf("%s missing from SystemVariables", name)
+		}
+	}
 }
 
 // TestAlterColumnLengthApplied checks ALTER COLUMN TYPE keeps the declared

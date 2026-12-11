@@ -261,3 +261,13 @@ func xmlAttr(s string) string {
 func escapeCDATA(s string) string {
 	return strings.ReplaceAll(s, "]]>", "]]]]><![CDATA[>")
 }
+
+// ShortSQL is the one-line preview shown in the notebook/template.
+func (e HistoryEntry) ShortSQL() string {
+	s := strings.Join(strings.Fields(e.SQL), " ")
+	r := []rune(s)
+	if len(r) > 80 {
+		return string(r[:79]) + "…"
+	}
+	return s
+}

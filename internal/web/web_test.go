@@ -76,6 +76,28 @@ func TestPagesAndAPIQuery(t *testing.T) {
 	if !got.OK || len(got.Rows) != 2 || got.Columns[0] != "id" {
 		t.Fatalf("api result = %+v", got)
 	}
+	// The query above is recorded; /query must render the notebook without a
+	// template error (ShortSQL preview).
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/query", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SELECT * FROM t") {
+		t.Fatalf("query page = %d: %s", rec.Code, rec.Body.String())
+	}
+	// Schema page shows default/used spaces; index shows page-cache globals.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	for _, want := range []string{"空间", "nemo", "main"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("schema page missing %q", want)
+		}
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, want := range []string{"@@nemo_cache_size", "@@json_cache_size", "@@fifo_cache_size"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("index missing %q", want)
+		}
+	}
 }
 
 func TestHistoryOrderingPinDelete(t *testing.T) {
@@ -234,7 +256,7 @@ func TestJSONCollectionPages(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("schema page = %d: %s", rec.Code, rec.Body.String())
 	}
-	for _, want := range []string{"c", "JSON 引擎"} {
+	for _, want := range []string{"c", "JSON"} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("schema page missing %q", want)
 		}
@@ -403,12 +425,12 @@ func TestFIFOCollectionPages(t *testing.T) {
 	h := srv.routes()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") || !strings.Contains(rec.Body.String(), "q") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") || !strings.Contains(rec.Body.String(), "q") {
 		t.Fatalf("schema page = %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/q", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") || !strings.Contains(rec.Body.String(), "容量") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") || !strings.Contains(rec.Body.String(), "容量") {
 		t.Fatalf("fifo table page = %d: %s", rec.Code, rec.Body.String())
 	}
 }
@@ -442,12 +464,12 @@ func TestFIFOReadOnlyWeb(t *testing.T) {
 	h := srv.routes()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") {
 		t.Fatalf("readonly schema = %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/q", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO 引擎") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") {
 		t.Fatalf("readonly fifo table = %d", rec.Code)
 	}
 }
@@ -485,5 +507,36 @@ func TestLogTablePage(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/demo_log", nil))
 	if !strings.Contains(rec.Body.String(), "hello") {
 		t.Fatalf("LOG page missing row: %s", rec.Body.String())
+	}
+}
+
+func TestSchemaPageListsDefaultAndOtherSpaces(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE NEMO SPACE ns PAGE 4096", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE c (id INTEGER) IN NEMO SPACE ns", nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("schema page = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"空间", "ns", "其它"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("schema page missing %q", want)
+		}
 	}
 }

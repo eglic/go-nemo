@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +51,16 @@ type schemaView struct {
 	Tables    []tableSummary
 	Enums     []engine.EnumInfo
 	Sequences []engine.SequenceInfo
+	Spaces    []spaceUseView
+}
+
+// spaceUseView is one engine/space pair relevant to a schema: a configured
+// default and/or a space that already holds tables.
+type spaceUseView struct {
+	Engine  string
+	Space   string
+	Default bool
+	Tables  int
 }
 
 type tableSummary struct {
@@ -58,6 +69,7 @@ type tableSummary struct {
 	Columns     []engine.ColumnInfo
 	External    bool
 	Engine      string
+	Space       string
 	Comment     string
 	JSONIndexes []engine.JSONIndexInfo
 }
@@ -265,7 +277,11 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		if i := strings.IndexByte(base, '.'); i > 0 {
 			base = base[i+1:]
 		}
-		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: t.Name, Columns: t.Columns, External: t.External, Engine: "nemo", Comment: t.Comment})
+		space := t.Space
+		if space == "" {
+			space = schema
+		}
+		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: t.Name, Columns: t.Columns, External: t.External, Engine: "nemo", Space: space, Comment: t.Comment})
 	}
 	// JSON 集合都属于 main schema；原型字段作为列展示，`$` 是完整文档。
 	jsonCols, err := s.cfg.DB.JSONCollections()
@@ -283,7 +299,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 			cols = append(cols, jsonFieldColumn(f))
 		}
 		cols = append(cols, engine.ColumnInfo{Name: "$", Type: "JSONB", Nullable: true})
-		v.Tables = append(v.Tables, tableSummary{Name: c.Name, FullName: c.Name, Columns: cols, Engine: "json", JSONIndexes: c.Indexes})
+		v.Tables = append(v.Tables, tableSummary{Name: c.Name, FullName: c.Name, Columns: cols, Engine: "json", Space: c.Space, JSONIndexes: c.Indexes})
 	}
 	// FIFO 队列也属于 main schema。
 	fifoQueues, err := s.cfg.DB.FIFOQueues()
@@ -298,7 +314,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		}
 		comment := fmt.Sprintf("FIFO 容量 %d 条，delay %d 秒，lease %d 秒，retry %d，%s",
 			q.Capacity, q.DelaySeconds, q.LeaseSeconds, q.Retry, q.FailAction)
-		v.Tables = append(v.Tables, tableSummary{Name: q.Name, FullName: q.Name, Columns: q.Columns, Engine: "fifo", Comment: comment})
+		v.Tables = append(v.Tables, tableSummary{Name: q.Name, FullName: q.Name, Columns: q.Columns, Engine: "fifo", Space: q.Space, Comment: comment})
 	}
 	// LOG 表（含归档表）同样挂在 main schema 下。
 	logTables, err := s.cfg.DB.LogTables()
@@ -316,13 +332,18 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 			byName[schema] = v
 		}
 		comment := fmt.Sprintf("LOG 表：%d 行 / %d 段，SEGMENT %d 行", l.Rows, l.Segments, l.SegmentRows)
-		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: l.Name, Columns: logColumnInfos(l.Columns), Engine: "log", Comment: comment})
+		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: l.Name, Columns: logColumnInfos(l.Columns), Engine: "log", Space: "main", Comment: comment})
 	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {
 		out = append(out, *v)
 	}
+	defaults := make(map[string]map[string]string)
+	for _, ms := range s.cfg.DB.MasterSchemas() {
+		defaults[ms.Name] = ms.Defaults
+	}
 	for i := range out {
+		out[i].Spaces = schemaSpaces(out[i], defaults[out[i].Name])
 		sortSchemas(&out[i])
 		if out[i].Name == "main" {
 			out[i].Enums = cat.Enums
@@ -982,5 +1003,46 @@ func logColumnInfos(cols []engine.Column) []engine.ColumnInfo {
 		}
 		out[i] = info
 	}
+	return out
+}
+
+// schemaSpaces combines configured engine defaults with the spaces actually
+// used by the schema's tables. Defaults without tables are still listed.
+func schemaSpaces(v schemaView, defaults map[string]string) []spaceUseView {
+	type key struct{ engine, space string }
+	counts := map[key]int{}
+	for _, t := range v.Tables {
+		engine := t.Engine
+		if t.External {
+			engine = "sqlite"
+		}
+		space := t.Space
+		if space == "" {
+			space = v.Name
+		}
+		counts[key{engine, space}]++
+	}
+	seen := map[key]bool{}
+	var out []spaceUseView
+	for engine, space := range defaults {
+		if space == "" {
+			continue
+		}
+		k := key{engine, space}
+		seen[k] = true
+		out = append(out, spaceUseView{Engine: engine, Space: space, Default: true, Tables: counts[k]})
+	}
+	for k, n := range counts {
+		if seen[k] || n == 0 {
+			continue
+		}
+		out = append(out, spaceUseView{Engine: k.engine, Space: k.space, Tables: n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Engine != out[j].Engine {
+			return out[i].Engine < out[j].Engine
+		}
+		return out[i].Space < out[j].Space
+	})
 	return out
 }

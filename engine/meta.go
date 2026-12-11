@@ -52,6 +52,12 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 		return IntValue(int64(d.jsonPageSize())), true
 	case "@@fifo_page_size":
 		return IntValue(int64(d.fifoPageSize())), true
+	case "@@nemo_cache_size":
+		return IntValue(int64(NemoCacheBytes)), true
+	case "@@json_cache_size":
+		return IntValue(int64(JSONCacheBytes)), true
+	case "@@fifo_cache_size":
+		return IntValue(int64(FIFOCacheBytes)), true
 	case "@@auto_mount_sqlite":
 		return IntValue(int64(d.AutoMountSQLite())), true
 	case "@@engine_version":
@@ -93,7 +99,7 @@ type SystemVariable struct {
 // SystemVariables returns the current database-level variables. The order is
 // stable so web pages and tooling can render it directly.
 func (d *DB) SystemVariables() []SystemVariable {
-	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_strict", "nemo_page_size", "json_page_size", "fifo_page_size", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
+	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_strict", "nemo_page_size", "json_page_size", "fifo_page_size", "nemo_cache_size", "json_cache_size", "fifo_cache_size", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
 	out := make([]SystemVariable, 0, len(names))
 	for _, name := range names {
 		v, ok := d.systemVariable("@@" + name)

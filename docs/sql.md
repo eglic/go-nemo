@@ -84,6 +84,9 @@ SELECT __id, __version FROM c;
 | `@@nemo_page_size` | 只读 | `main.nm` 的页大小（字节） |
 | `@@json_page_size` | 只读 | `main.jb` 的页大小（字节）；未创建时返回创建默认值 |
 | `@@fifo_page_size` | 只读 | `main.mq` 的页大小（字节）；未创建时返回创建默认值 |
+| `@@nemo_cache_size` | 只读 | NEMO 页缓存字节预算（`NEMO_CACHE_SIZE`，进程启动时读取） |
+| `@@json_cache_size` | 只读 | JSON 页缓存字节预算（`JSON_CACHE_SIZE`） |
+| `@@fifo_cache_size` | 只读 | FIFO 页缓存字节预算（`FIFO_CACHE_SIZE`） |
 | `@@password_salt` | 只读 | 16 位密码盐；Web/database/sql 返回 16 个星号，CLI 返回明文 |
 
 ## FIFO 表
