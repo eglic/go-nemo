@@ -392,6 +392,11 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if err := d.repairMasterStates(); err != nil {
 		return cleanup(err)
 	}
+	if !d.readOnly {
+		if err := d.syncBuiltinFunctions(); err != nil {
+			return cleanup(err)
+		}
+	}
 	if n := len(d.orphanObjects); n > 0 {
 		d.logError(nil, "orphan", fmt.Errorf("%d local object(s) not registered in master; left untouched", n))
 	}

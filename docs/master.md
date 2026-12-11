@@ -1,4 +1,4 @@
-# master.ms 格式（MST1 v2）
+# master.ms 格式（MST1 v3）
 
 状态：已实现二进制 MST1 注册表与 M*.wal；spaces（含 id）、schemas、tables、types、
 sequences、functions 与两个 id 计数器都在快照里。v1 与旧 JSON `master.ms` 均不兼容，
@@ -17,7 +17,7 @@ master.ms
 | 偏移 | 大小 | 字段 |
 | :-- | :-- | :-- |
 | 0 | 4 | magic `MST1` |
-| 4 | 2 | version = 2 |
+| 4 | 2 | version = 3 |
 | 6 | 2 | flags（0） |
 | 8 | 8 | created_at（UnixNano） |
 | 16 | 4 | payloadLen |
@@ -62,7 +62,8 @@ sequences:
   min i64, max i64, cycle u8, version u64
 functions:
   count u32
-  object_id u64, name str, signature str, definition str, version u64
+  object_id u64, name str, signature str, definition str, version u64,
+  category str, builtin u8
 ```
 
 `str` 是 `u32 len + bytes`。所有 count/长度上限由解码器校验。
@@ -110,7 +111,10 @@ master 还登记：
 
 - `types`：枚举定义；
 - `sequences`：StartWith/Increment/Min/Max/Cycle（当前值冻结在引擎 state，master 不存）；
-- `functions`：name/signature/definition（仅元数据，尚未接到执行器）。
+- `functions`：name/signature/definition/`category`/`builtin`。全局 Go builtin 在每次写模式打开时
+  增量同步进 master（新增插入、分类变化递增 version、删除的 builtin 记录清掉）；分类为
+  `type` / `nemo_row` / `json_row` / `fifo_row` / `log_row` / `system`，用户 `CREATE FUNCTION`
+  记 `user`，且不能覆盖或删除 builtin。SQL 函数执行暂不实现。
 
 `CREATE TYPE ... AS ENUM`、`CREATE SEQUENCE`、`CREATE FUNCTION ... AS '...'` 会写入
 master；同名的重复登记会递增 version。`DROP SEQUENCE`/`DROP FUNCTION`/`DROP TYPE` 会删除记录

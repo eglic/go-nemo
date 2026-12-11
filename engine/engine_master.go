@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	masterFormatVersion = 2
+	masterFormatVersion = 3
 	masterMagic         = "MST1"
 	masterHeaderLen     = 32
 )
@@ -82,6 +82,10 @@ type MasterFunction struct {
 	Signature  string
 	Definition string
 	Version    uint64
+	// Category classifies native functions: type, nemo_row, json_row,
+	// fifo_row, log_row, system, or user for CREATE FUNCTION records.
+	Category string
+	Builtin  bool
 }
 
 type MasterLogArchive struct {
@@ -289,6 +293,12 @@ func encodeMaster(m *masterCatalog) ([]byte, error) {
 		w.str(x.Signature)
 		w.str(x.Definition)
 		w.u64(x.Version)
+		w.str(x.Category)
+		if x.Builtin {
+			w.u8(1)
+		} else {
+			w.u8(0)
+		}
 	}
 	payload := w.b
 	header := make([]byte, masterHeaderLen)
@@ -482,6 +492,10 @@ func decodeMaster(raw []byte) (*masterCatalog, error) {
 			return nil, err
 		}
 		x.Version = r.u64()
+		if x.Category, err = r.str(); err != nil {
+			return nil, err
+		}
+		x.Builtin = r.u8() != 0
 		m.Functions = append(m.Functions, x)
 	}
 	m.normalizeCounters()
@@ -1532,19 +1546,28 @@ func (d *DB) RegisterMasterFunction(name, signature, definition string) (uint64,
 	for i := range d.master.Functions {
 		x := &d.master.Functions[i]
 		if x.Name == name {
+			if x.Builtin {
+				return 0, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "function %q is a builtin", name)
+			}
 			x.Signature, x.Definition = signature, definition
 			x.Version++
+			x.Category = "user"
 			return x.ObjectID, d.masterSaveLocked()
 		}
 	}
 	id := d.nextObjectIDLocked()
-	d.master.Functions = append(d.master.Functions, MasterFunction{ObjectID: id, Name: name, Signature: signature, Definition: definition, Version: 1})
+	d.master.Functions = append(d.master.Functions, MasterFunction{ObjectID: id, Name: name, Signature: signature, Definition: definition, Version: 1, Category: "user"})
 	return id, d.masterSaveLocked()
 }
 
 func (d *DB) RemoveMasterFunction(name string) error {
 	d.masterMu.Lock()
 	defer d.masterMu.Unlock()
+	for _, x := range d.master.Functions {
+		if x.Name == name && x.Builtin {
+			return wrapError(ErrorInvalid, ErrInvalid, "function %q is a builtin and cannot be dropped", name)
+		}
+	}
 	out := d.master.Functions[:0]
 	for _, x := range d.master.Functions {
 		if x.Name != name {

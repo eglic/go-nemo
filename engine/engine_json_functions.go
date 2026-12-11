@@ -14,8 +14,15 @@ import (
 	"strings"
 )
 
+// jsonBuiltinNames marks which builtins belong to the JSON row-function
+// category so master can classify them.
+var jsonBuiltinNames = map[string]bool{}
+
 func registerJSONBuiltins(b map[string]builtin) {
-	reg := func(name string, f builtin) { b[name] = f }
+	reg := func(name string, f builtin) {
+		b[name] = f
+		jsonBuiltinNames[name] = true
+	}
 
 	reg("array_to_json", func(a []Value) (Value, error) {
 		node, err := valueToNode(arg(a, 0))

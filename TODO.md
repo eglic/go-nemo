@@ -85,12 +85,13 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] M*.wal 快照追加 + checkpoint
 - [x] globals/spaces/schemas/log_archives/tables
 - [x] types/sequences/functions 元数据
+- [x] Native builtin 函数登记 master（type/nemo_row/json_row/fifo_row/log_row/system）
 - [x] 完整注册表 payload v2：tables/types/sequences/functions + id 计数器持久化
 - [x] 表 DDL 自动递增 version
 - [x] master.ms 维持完整快照 WAL（已定）
 - [x] DROP INDEX / COMMENT 的 version 递增
 - [x] DROP TYPE
-- [ ] 函数定义执行（当前只有元数据）
+- [x] 函数执行路线：短期只做 Go builtin（登记 master + 分类）；SQL 函数执行不做
 - [x] sequence 当前值留在引擎 state（master 只存结构，已定）
 - [ ] master 与 space 文件的 DDL 原子性/崩溃测试
 - [x] docs/master.md 随实现更新
