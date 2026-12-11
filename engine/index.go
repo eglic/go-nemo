@@ -386,6 +386,15 @@ func (d *DB) addInsertedCaches(t *Table, pos int, row Row, groups [][]int, keys 
 // indexProbe describes a recognised single-column predicate. Op is one of
 // "=", ">", ">=", "<", "<=", "BETWEEN"; Lo/Hi hold the comparison bounds
 // (for "=" only Lo is set).
+const incrementalIndexMaxDeltas = 32
+
+// indexDeltaOp is one incremental B+ tree maintenance step.
+type indexDeltaOp struct {
+	key    string
+	rowID  uint64
+	remove bool
+}
+
 type indexProbe struct {
 	table  string
 	column string
@@ -1171,4 +1180,97 @@ func (d *DB) maintainIndexCacheDeltas(t *Table, ds []rowDelta, before bool) {
 			}
 		}
 	}
+}
+
+// buildIndexDeltaOps derives per-index remove/add operations for a commit.
+// ok=false means at least one affected index tree root is invalid, so the
+// caller must fall back to invalidation or a full rebuild.
+func (d *DB) buildIndexDeltaOps(deltas map[string][]rowDelta) (map[string][]indexDeltaOp, bool) {
+	ops := make(map[string][]indexDeltaOp)
+	for name, ds := range deltas {
+		t := d.tables[name]
+		if t == nil || len(ds) == 0 {
+			continue
+		}
+		var indexes []*IndexMeta
+		for _, idx := range d.indexes {
+			if idx.Table == name {
+				if !validPageID(idx.RootPage) {
+					return nil, false
+				}
+				indexes = append(indexes, idx)
+			}
+		}
+		if len(indexes) == 0 {
+			continue
+		}
+		t.mu.RLock()
+		for _, delta := range ds {
+			if delta.op == 'u' || delta.op == 'd' {
+				pos := -1
+				for i, id := range t.RowIDs {
+					if id == delta.rowID {
+						pos = i
+						break
+					}
+				}
+				if pos < 0 {
+					t.mu.RUnlock()
+					return nil, false
+				}
+				oldRow, err := t.rowAt(pos)
+				if err != nil {
+					t.mu.RUnlock()
+					return nil, false
+				}
+				for _, idx := range indexes {
+					key, ok := indexRowKey(idx, oldRow, t.Cols)
+					if ok {
+						ops[idx.Name] = append(ops[idx.Name], indexDeltaOp{key: key, rowID: delta.rowID, remove: true})
+					}
+				}
+			}
+			if delta.op == 'i' || delta.op == 'u' {
+				for _, idx := range indexes {
+					key, ok := indexRowKey(idx, delta.row, t.Cols)
+					if ok {
+						ops[idx.Name] = append(ops[idx.Name], indexDeltaOp{key: key, rowID: delta.rowID})
+					}
+				}
+			}
+		}
+		t.mu.RUnlock()
+	}
+	return ops, true
+}
+
+// applyIndexDeltaOps mutates the existing index trees in place and returns the
+// new roots. d.mu is held; the commit's WAL transaction is still open.
+func (d *DB) applyIndexDeltaOps() (map[string]uint64, error) {
+	roots := make(map[string]uint64, len(d.pendingIndexOps))
+	for name, ops := range d.pendingIndexOps {
+		idx := d.indexes[name]
+		if idx == nil {
+			continue
+		}
+		t := d.tables[idx.Table]
+		if t == nil {
+			continue
+		}
+		root := idx.RootPage
+		pf := d.pagesOf(t)
+		for _, op := range ops {
+			var err error
+			if op.remove {
+				root, err = pf.btreeRemove(root, op.key, []uint64{op.rowID})
+			} else {
+				root, err = pf.btreePutRaw(root, op.key, []uint64{op.rowID}, false)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		roots[name] = root
+	}
+	return roots, nil
 }

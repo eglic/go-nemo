@@ -137,6 +137,10 @@ type DB struct {
 	// They are published to indexes only after the WAL commit record is
 	// durable, so an aborted transaction cannot expose its tree.
 	pendingIndexRoots map[string]uint64
+	// pendingIndexOps are incremental B+ tree updates for the in-flight
+	// commit; applied when the delta is small enough to maintain the trees.
+	pendingIndexOps   map[string][]indexDeltaOp
+	incrementalIndexes bool
 	// pendingVersionEntries holds encoded version deltas for the in-flight
 	// commit, written into the version page chain by persistPagesWith.
 	pendingVersionEntries []versionLogEntry
@@ -825,14 +829,22 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 	// images so an aborted view never becomes an index root. New roots stay
 	// pending until the WAL commit record is durable. Fast commits invalidate
 	// the roots instead; queries fall back to the in-memory index cache.
-	if len(d.indexes) > 0 && !d.skipIndexRebuild {
-		roots, err := d.rebuildIndexTrees(overrides)
-		if err != nil {
-			return err
-		}
-		d.pendingIndexRoots = make(map[string]uint64, len(roots))
-		for name, root := range roots {
-			d.pendingIndexRoots[name] = root
+	if len(d.indexes) > 0 {
+		if d.incrementalIndexes {
+			roots, err := d.applyIndexDeltaOps()
+			if err != nil {
+				return err
+			}
+			d.pendingIndexRoots = roots
+		} else if !d.skipIndexRebuild {
+			roots, err := d.rebuildIndexTrees(overrides)
+			if err != nil {
+				return err
+			}
+			d.pendingIndexRoots = make(map[string]uint64, len(roots))
+			for name, root := range roots {
+				d.pendingIndexRoots[name] = root
+			}
 		}
 	}
 

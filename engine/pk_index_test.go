@@ -328,3 +328,75 @@ func TestCompositeUniqueIndex(t *testing.T) {
 		t.Fatalf("insert after drop: %v", err)
 	}
 }
+
+func TestIncrementalIndexMaintenance(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE inc (id INTEGER PRIMARY KEY, v INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO inc VALUES (1, 10), (2, 20), (3, 30)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	name := hiddenUniqueIndexName("inc", "id")
+	root := func() uint64 {
+		db.mu.RLock()
+		r := db.indexes[name].RootPage
+		db.mu.RUnlock()
+		return r
+	}
+	if !validPageID(root()) {
+		t.Fatalf("index root not published: %d", root())
+	}
+	// Small commits keep the tree valid (incremental maintenance).
+	for id := 4; id <= 8; id++ {
+		if _, err := db.Exec(ctx, "INSERT INTO inc VALUES (?, ?)", []any{int64(id), int64(id * 10)}); err != nil {
+			t.Fatal(err)
+		}
+		if !validPageID(root()) {
+			t.Fatalf("insert %d invalidated the index root", id)
+		}
+		if rs, err := db.Query(ctx, "SELECT v FROM inc WHERE id = ?", []any{id}); err != nil || len(rs.Rows) != 1 {
+			t.Fatalf("lookup %d = %v (err %v)", id, rs.Rows, err)
+		}
+	}
+	if _, err := db.Exec(ctx, "UPDATE inc SET id = 99 WHERE id = 8", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !validPageID(root()) {
+		t.Fatal("update invalidated the index root")
+	}
+	if rs, err := db.Query(ctx, "SELECT v FROM inc WHERE id = 8", nil); err != nil || len(rs.Rows) != 0 {
+		t.Fatalf("stale key after update: %v (err %v)", rs.Rows, err)
+	}
+	if rs, err := db.Query(ctx, "SELECT v FROM inc WHERE id = 99", nil); err != nil || len(rs.Rows) != 1 {
+		t.Fatalf("new key after update: %v (err %v)", rs.Rows, err)
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM inc WHERE id = 99", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !validPageID(root()) {
+		t.Fatal("delete invalidated the index root")
+	}
+	if rs, err := db.Query(ctx, "SELECT v FROM inc WHERE id = 99", nil); err != nil || len(rs.Rows) != 0 {
+		t.Fatalf("deleted key still indexed: %v (err %v)", rs.Rows, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if rs, err := db.Query(ctx, "SELECT v FROM inc WHERE id = 7", nil); err != nil || len(rs.Rows) != 1 {
+		t.Fatalf("after reopen: %v (err %v)", rs.Rows, err)
+	}
+}

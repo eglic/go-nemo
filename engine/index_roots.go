@@ -83,6 +83,8 @@ func (d *DB) publishIndexRoots() error {
 		}
 	}
 	d.pendingIndexRoots = make(map[string]uint64)
+	d.pendingIndexOps = nil
+	d.incrementalIndexes = false
 	return nil
 }
 
@@ -91,4 +93,6 @@ func (d *DB) publishIndexRoots() error {
 // bitmap on the next flush.
 func (d *DB) discardIndexRoots() {
 	d.pendingIndexRoots = make(map[string]uint64)
+	d.pendingIndexOps = nil
+	d.incrementalIndexes = false
 }

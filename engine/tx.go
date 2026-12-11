@@ -323,6 +323,8 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 	// the next checkpoint rebuild.
 	oldRoots := make(map[string]uint64)
 	d.skipIndexRebuild = false
+	d.pendingIndexOps = nil
+	d.incrementalIndexes = false
 	fastIndexed := false
 	for name := range fast {
 		for _, idx := range d.indexes {
@@ -332,7 +334,26 @@ func (d *DB) commitViews(txID uint64, views map[string]*Table, snapshotTS uint64
 			}
 		}
 	}
-	if fastIndexed {
+	// Small write sets maintain the B+ trees incrementally; larger ones keep
+	// the historical invalidate/rebuild behaviour (batch inserts would pay a
+	// tree update per row).
+	deltasOnIndexed := 0
+	for name, ds := range deltas {
+		for _, idx := range d.indexes {
+			if idx.Table == name {
+				deltasOnIndexed += len(ds)
+				break
+			}
+		}
+	}
+	if deltasOnIndexed > 0 && deltasOnIndexed <= incrementalIndexMaxDeltas {
+		if ops, ok := d.buildIndexDeltaOps(deltas); ok {
+			d.pendingIndexOps = ops
+			d.incrementalIndexes = true
+			d.skipIndexRebuild = true
+		}
+	}
+	if !d.incrementalIndexes && fastIndexed {
 		// A fast table with an index cannot reuse the B+ tree root. Invalidate
 		// every changed indexed table in this commit so no reader sees a stale
 		// tree; queries use the in-memory hash cache until checkpoint rebuilds.

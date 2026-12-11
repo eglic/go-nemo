@@ -135,7 +135,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 复合索引最左前缀等值（缓存 HasPrefix + B+ 树 prefix 扫描）
 - [x] 复合索引“前缀等值 + 尾列范围”下推（`a=? AND b>?` / BETWEEN）
 - [x] `CREATE INDEX` 多列组合索引 + 多列 UNIQUE + dump/restore 往返
-- [x] 评估 B+ 树逐提交增量维护写放大：全量重建 166ms/次（20k 行）不可行；单行增量约 1.5ms（插入 27ms 的 ~5%），建议增量而非逐提交重建
+- [x] B+ 树小批量增量维护（≤32 行/提交；20k 行插入 +约 3%，树根保持有效；大批量退回失效+checkpoint 重建）
 - [x] JSON 共享 slab 页（动态桶、桶内原地 patch、页回收、VACUUM）：100k 文档 154MiB→28.1MiB
 - [x] JSON 紧凑编码 v3（32B 标量槽 → 紧凑值；100k 文档 28.1MiB→16.9MiB）
 - [x] JSON 字符串余量改为 8B 对齐（不再按 10% 预留长字符串）

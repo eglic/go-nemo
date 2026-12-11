@@ -131,17 +131,17 @@ LOG 50 万/100 万行尚未跑。
 **页缓存**：每个引擎用 `NEMO_CACHE_SIZE` / `JSON_CACHE_SIZE` / `FIFO_CACHE_SIZE` 配字节预算
 （默认 16MiB/16MiB/4MiB，按页大小换算并 clamp 到 64–4096 页）；LOG 不走页缓存。
 
-**B+ 树逐提交维护写放大评估（20,000 行、单列主键，2026-12-11）**：
+**B+ 树小批量增量维护（20,000 行、单列主键，2026-12-11）**：
 
 | 方案 | 成本 |
 | :-- | ---: |
-| 当前单行 autocommit INSERT（不维护树根） | 26.7 ms/op |
-| 每次提交全量重建索引树（`rebuildIndexTrees`） | +166.5 ms/op（约 7x，不可行） |
-| 单行增量 B+ 树 put（lookup+put，不提交） | 约 1.5 ms/op（插入成本的 ~5%） |
+| 单行 autocommit INSERT（旧：失效树根） | 26.7 ms/op |
+| 单行 autocommit INSERT（新：≤32 行增量维护树） | **27.4 ms/op（+约 3%），树根保持有效** |
+| 每提交全量重建索引树（不可行） | +166.5 ms/op（约 7x） |
 
-结论：逐提交“全量重建”不可取；逐行增量维护可行但会给批量插入线性加成本（2000 行/提交约 +3s），
-更合理的是小批量增量、大批量延迟到 checkpoint/rebuild 的混合策略。当前仍保持“DML 失效树根 + 维护缓存”，
-读路径已不依赖树重建。
+实现采用混合策略：一次提交的受影响行数 ≤32 时，对现有 B+ 树做 remove/add（小批量增量）；
+超过阈值（如批量 2000 行）则退回旧的“失效树根 + checkpoint 重建”，避免逐行线性成本。
+读路径在两种模式下都优先用有效树，否则用维护中的哈希缓存。
 
 **多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
 默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
