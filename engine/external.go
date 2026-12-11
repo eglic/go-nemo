@@ -333,12 +333,115 @@ func (d *DB) externalSchema(name string) bool {
 	return d.externalSchemas[strings.ToLower(name)]
 }
 
+// rejectExternalDML blocks SQL writes on mounted SQLite tables: the file is
+// owned by the SQLite driver/application, so external changes are followed by
+// REMOUNT instead of going through this engine.
+func (d *DB) rejectExternalDML(name string) error {
+	if d.externalTable(name) {
+		return wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is written outside the engine; use the SQLite driver and REMOUNT", name)
+	}
+	if strings.HasPrefix(name, "main.") && d.externalTable(strings.TrimPrefix(name, "main.")) {
+		return wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is written outside the engine; use the SQLite driver and REMOUNT", name)
+	}
+	return nil
+}
+
 func (d *DB) rejectExternalDDL(name string) error {
 	if d.externalTable(name) {
 		return wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is read-only", name)
 	}
 	if i := strings.IndexByte(name, '.'); i > 0 && d.externalSchema(name[:i]) {
 		return wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite schema %q is read-only", name[:i])
+	}
+	return nil
+}
+
+// RemountExternal reloads one external SQLite schema from its file: it reopens
+// the file, re-reads its table/column metadata and replaces the cached tables.
+// Writes are left to the SQLite driver/application; call this after external
+// changes so the catalog and row cache see them.
+func (d *DB) RemountExternal(schema string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.remountExternalLocked(schema)
+}
+
+// RemountAllExternal reloads every mounted SQLite schema.
+func (d *DB) RemountAllExternal() []error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var errs []error
+	schemas := make([]string, 0, len(d.externalSources))
+	for _, s := range d.externalSources {
+		schemas = append(schemas, s.schema)
+	}
+	sort.Strings(schemas)
+	for _, schema := range schemas {
+		if err := d.remountExternalLocked(schema); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func (d *DB) remountExternalLocked(schema string) error {
+	schema = strings.ToLower(schema)
+	var old *sqliteSource
+	for _, s := range d.externalSources {
+		if s.schema == schema {
+			old = s
+			break
+		}
+	}
+	if old == nil {
+		return wrapError(ErrorNotFound, ErrNotFound, "external schema %q is not mounted", schema)
+	}
+	next, err := openSQLiteSource(old.path)
+	if err != nil {
+		return fmt.Errorf("remount %s: %w", schema, err)
+	}
+	next.schema = schema
+	tables, err := next.tables()
+	if err != nil {
+		_ = next.db.Close()
+		return fmt.Errorf("remount %s: %w", schema, err)
+	}
+	prefix := schema + "."
+	plan := make([]*Table, 0, len(tables))
+	for _, name := range tables {
+		key := schema + "." + strings.ToLower(name)
+		if existing, ok := d.tables[key]; ok && !existing.External {
+			_ = next.db.Close()
+			return fmt.Errorf("external SQLite table %q conflicts with an existing table", key)
+		}
+		cols, err := next.columns(name)
+		if err != nil {
+			_ = next.db.Close()
+			return fmt.Errorf("remount %s.%s: %w", schema, name, err)
+		}
+		plan = append(plan, &Table{
+			Name:     key,
+			Cols:     cols,
+			External: true,
+			external: &sqliteTable{source: next, name: name},
+		})
+	}
+	// Swap the source first, then the cached tables; readers holding the lock
+	// never observe a half-remounted schema.
+	for i, s := range d.externalSources {
+		if s == old {
+			d.externalSources[i] = next
+			break
+		}
+	}
+	for key, t := range d.tables {
+		if t.External && strings.HasPrefix(key, prefix) {
+			delete(d.tables, key)
+		}
+	}
+	_ = old.db.Close()
+	for _, t := range plan {
+		d.tables[t.Name] = t
 	}
 	return nil
 }

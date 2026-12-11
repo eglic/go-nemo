@@ -46,6 +46,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runDump(ctx, args[1:], stdout, stderr)
 	case "load":
 		return runLoad(ctx, args[1:], stdout, stderr)
+	case "remount":
+		return runRemount(ctx, args[1:], stdout, stderr)
 	case "check":
 		return runCheck(ctx, args[1:], stdout, stderr)
 	case "info":
@@ -78,6 +80,7 @@ usage:
   nemo dump <db> --ddl -o schema.sql
   nemo dump <db> --data --table T --format sql|csv [-o out]
   nemo load <db> --table T --csv file [--header] [--null \N]
+  nemo remount <db> [schema]          reload mounted external SQLite schemas
   nemo check <db>                      report consistency issues
   nemo info <db|file.nmz>
   nemo checkpoint <db>

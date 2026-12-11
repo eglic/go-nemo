@@ -872,6 +872,17 @@ func (p *xparser) parseStatement() (xstmt, error) {
 			return nil, err
 		}
 		st = &xexplain{Stmt: inner}
+	case p.acceptKw("REMOUNT"):
+		p.acceptKw("SCHEMA")
+		if p.acceptKw("ALL") {
+			st = &xcontrol{Kind: "REMOUNT_EXTERNAL"}
+			break
+		}
+		name, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		st = &xcontrol{Kind: "REMOUNT_EXTERNAL", Name: strings.ToLower(name)}
 	case p.acceptKw("ANALYZE"):
 		p.ident()
 		st = &xcontrol{Kind: "ANALYZE"}

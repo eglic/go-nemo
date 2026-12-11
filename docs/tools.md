@@ -42,8 +42,8 @@ nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 
 裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`（NEMO）、`main.jb`（JSON）、`main.mq`（FIFO）、`main.lg`（LOG）、`kv.nm`（KV AOF）、自定义 tablespace 文件（`<space>.nm/.jb/.mq/.lg`）、`master.ms`（MST1 注册表 + M WAL）、`master.nm`（32B checkpoint 指针）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
-`.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读，不支持热插拔；挂载在打开数据库时完成，`.db` 文件内容或 schema 改变后
-需要重新打开数据库才会生效。表在首次查询时物化。
+`.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读（SQL 写入被拒绝），挂载在打开数据库时完成；`.db` 文件的写入由 SQLite
+driver/应用自己负责，改完用 `remount`（或重新打开数据库）刷新表/列与行缓存。表在首次查询时物化。
 
 ### 按引擎迁移
 
@@ -132,6 +132,8 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 
 - `info <db>` 输出路径、引擎版本、content version、`main.nm`/`main.jb`/`main.mq`/`main.lg`/`master.ms` 大小、WAL 段数、schema/table/view/index/sequence 数量；另给每个 space 的 `tables=`/`bytes=` 与 `log_archive_issues`。
 - `info <file.nmz>` 不解压归档，列出 manifest 与 entry 数；不要求目标目录可写。
+- `remount <db> [schema]` 重新打开外部 SQLite 挂载（schema 省略=全部）：重读表/列并替换缓存；
+  外部文件由 SQLite driver/应用写入，改完先 remount 再查询。
 - `check <db>` 只检查不改库：orphan object、master 有但本地缺失的 LOG archive 逐条打印，
   有问题返回非零；开库时同样会跑一次并记录到进程全局 `StartupHealth()`。
 - `checkpoint <db>` 在独占锁下刷新 state、索引根、free bitmap 与 header、写 `master.nm` 指针并截断安全 WAL；SQL 也可执行 `CHECKPOINT`。存在活跃事务时失败。`master.ms` 由 DDL 独立原子写入。

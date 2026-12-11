@@ -101,8 +101,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 独立内存 schema + external space
 - [x] .spaces / info 展示
 - [x] Web SQLite 挂载展示（/spaces 的外部只读行）
-- [ ] 外部写入支持（当前只读快照，不支持）
-- [x] schema 变更后的重新挂载流程（重新打开数据库，文档说明）
+- [x] 外部写入交给 SQLite3 driver，引擎侧只 REMOUNT 刷新（SQL 写入被拒绝）
+- [x] schema 变更后的重新挂载流程（REMOUNT 或重新打开数据库）
 - [x] 挂载文件不打包 archive 的部署文档
 
 ## P1 SQL 规则

@@ -349,6 +349,14 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 		return Result{}, d.Flush()
 	case "COMMENT":
 		return Result{}, d.setComment(s.Name, s.Value)
+	case "REMOUNT_EXTERNAL":
+		if s.Name == "" {
+			for _, err := range d.RemountAllExternal() {
+				return Result{}, err
+			}
+			return Result{}, nil
+		}
+		return Result{}, d.RemountExternal(s.Name)
 	case "SET_VAR":
 		switch s.Name {
 		case "error_log":
@@ -1041,6 +1049,10 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			d.mu.Unlock()
 			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "table %q does not exist", s.Name)
 		}
+		if t.External {
+			d.mu.Unlock()
+			return Result{}, wrapError(ErrorReadOnly, ErrReadOnly, "external SQLite table %q is written outside the engine", s.Name)
+		}
 		t.mu.Lock()
 		n := len(t.Rows)
 		// The old page chain is about to be replaced; return it to the free
@@ -1344,6 +1356,9 @@ func zeroForType(t Type) Value {
 // ---- INSERT / UPDATE / DELETE ----------------------------------------------
 
 func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
+	if err := d.rejectExternalDML(s.Table); err != nil {
+		return Result{}, err
+	}
 	if le, lt, ok := d.logTableForRead(s.Table); ok {
 		if tx != nil && !tx.implicit {
 			return Result{}, wrapError(ErrorInvalid, ErrInvalid, "LOG tables do not support explicit transactions")
@@ -1977,6 +1992,9 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
+	if err := d.rejectExternalDML(s.Table); err != nil {
+		return Result{}, err
+	}
 	if _, _, ok := d.logTableForRead(s.Table); ok {
 		return Result{}, wrapError(ErrorInvalid, ErrInvalid, "LOG tables are append-only; UPDATE is not allowed")
 	}
@@ -2159,6 +2177,9 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
+	if err := d.rejectExternalDML(s.Table); err != nil {
+		return Result{}, err
+	}
 	if _, _, ok := d.logTableForRead(s.Table); ok {
 		return Result{}, wrapError(ErrorInvalid, ErrInvalid, "LOG tables are append-only; DELETE is not allowed")
 	}
