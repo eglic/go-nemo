@@ -69,6 +69,20 @@ driver/应用自己负责，改完用 `remount`（或重新打开数据库）刷
 - 两个引擎没有跨引擎事务；只搬一个引擎时，另一引擎的数据/目录不存在是预期行为（如只搬 JSON 时 NEMO 表为空）；
 - 整库迁移优先用 `archive`/`extract`（manifest 会校验两个文件），手工按引擎复制属于开发期操作。
 
+## 页缓存与内存
+
+每个引擎的页缓存按字节预算配置，进程启动时从环境变量读取一次，运行期只读：
+
+| 变量 | 默认 | 范围 | 说明 |
+| :-- | ---: | :-- | :-- |
+| `NEMO_CACHE_SIZE` | 16MiB | 1MiB–64MiB | NEMO 数据/索引页 |
+| `JSON_CACHE_SIZE` | 16MiB | 1MiB–64MiB | JSON 文档与路径索引页 |
+| `FIFO_CACHE_SIZE` | 4MiB | 1MiB–64MiB | FIFO 队列页 |
+| LOG | 不使用页缓存 | — | append-only 帧文件，依赖 OS 页缓存与 segment 裁剪 |
+
+值可写字节数或 `K`/`KiB`/`M`/`MiB`/`G`/`GiB` 后缀；按文件页大小换算成页数并 clamp 到
+`[64, 4096]`。每个 space 文件独立预算；多 space 时按引擎变量各自分配，总内存需自行规划。
+
 ## 快速开始
 
 ```bash

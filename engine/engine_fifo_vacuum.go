@@ -61,6 +61,7 @@ func (f *fifoEngine) VacuumFull() error {
 	if err != nil {
 		return err
 	}
+	configurePageCache(newPF, "fifo")
 	cleanup := func() {
 		_ = newPF.file.Close()
 		_ = os.Remove(tmp)
@@ -211,6 +212,7 @@ func (f *fifoEngine) reopenAfterVacuum() error {
 	if err != nil {
 		return err
 	}
+	configurePageCache(pf, "fifo")
 	if err := pf.initFreePages(); err != nil {
 		_ = pf.file.Close()
 		return err

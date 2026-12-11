@@ -294,6 +294,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if err != nil {
 		return fail(err)
 	}
+	configurePageCache(pf, "nemo")
 	d := &DB{
 		dir:                dir,
 		nemo:               &nemoSpace{name: "main", file: "main.nm", pageSize: pf.pageSize, pf: pf},

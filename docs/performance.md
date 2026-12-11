@@ -128,6 +128,9 @@ go test -count=1 ./engine -run TestLargeScaleNemoMultiSpace -v -timeout 60m`。�
 5 个 space 文件合计 **60,743,680 B（约 58MB）**。口径是 2 列、无二级索引；32 字段/4 索引与
 LOG 50 万/100 万行尚未跑。
 
+**页缓存**：每个引擎用 `NEMO_CACHE_SIZE` / `JSON_CACHE_SIZE` / `FIFO_CACHE_SIZE` 配字节预算
+（默认 16MiB/16MiB/4MiB，按页大小换算并 clamp 到 64–4096 页）；LOG 不走页缓存。
+
 **多 space**：`BenchmarkNemoMultiSpaceInsert` / `BenchmarkNemoMultiSpaceScan` 覆盖
 默认 space 与自定义 space 交替写入与分别扫描，用 `go test ./engine -bench MultiSpace` 运行。
 磁盘口径看 `info` 的 `tablespace_bytes` 与每个 `space.<engine>.<name>: tables/bytes`。

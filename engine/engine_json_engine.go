@@ -97,6 +97,7 @@ func openJSONEngineAt(dir, path, walDir string, pageSize int) (*jsonEngine, erro
 	if err != nil {
 		return nil, err
 	}
+	configurePageCache(pf, "json")
 	if !fresh {
 		if err := recoverJSONEngine(pf, walDir); err != nil {
 			_ = pf.close()
@@ -150,6 +151,7 @@ func openJSONEngineReadOnlyAt(dir, path, walDir string) (*jsonEngine, error) {
 	if err != nil {
 		return nil, err
 	}
+	configurePageCache(pf, "json")
 	if err := pf.initFreePages(); err != nil {
 		_ = pf.file.Close()
 		return nil, err

@@ -215,6 +215,7 @@ func (d *DB) openNemoSpace(sp MasterSpace) (*nemoSpace, error) {
 		_ = pf.close()
 		return nil, err
 	}
+	configurePageCache(pf, "nemo")
 	ns := &nemoSpace{id: sp.ID, name: sp.Name, file: sp.File, pageSize: pf.pageSize, pf: pf}
 	if d.wal != nil {
 		ns.pf.setWALHook(func(id uint64, before, after Page) (uint64, error) {

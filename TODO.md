@@ -129,6 +129,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] 磁盘空间/文件大小统计按 space
 
 ## P2 性能与测试
+- [x] 页缓存按引擎字节预算（NEMO_CACHE_SIZE/JSON_CACHE_SIZE/FIFO_CACHE_SIZE，LOG 不用页缓存）
 - [ ] NEMO 50 万行、32 字段、4 索引压测（已跑 2 列无索引版：672.8s / 58MB，见 performance.md）
 - [x] NEMO 多 space 事务回归
 - [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测（未跑）

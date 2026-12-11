@@ -31,6 +31,7 @@ func (j *jsonEngine) VacuumFull() error {
 	if err != nil {
 		return err
 	}
+	configurePageCache(newPF, "json")
 	cleanup := func() {
 		_ = newPF.file.Close()
 		_ = os.Remove(tmp)
@@ -156,6 +157,7 @@ func (j *jsonEngine) reopenAfterVacuum() error {
 	if err != nil {
 		return err
 	}
+	configurePageCache(pf, "json")
 	if err := pf.initFreePages(); err != nil {
 		_ = pf.file.Close()
 		return err
@@ -182,6 +184,7 @@ func (j *jsonEngine) reopenAfterVacuumWith(cols map[string]*jsonCollection) erro
 	if err != nil {
 		return err
 	}
+	configurePageCache(pf, "json")
 	if err := pf.initFreePages(); err != nil {
 		_ = pf.file.Close()
 		return err

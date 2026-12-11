@@ -120,6 +120,7 @@ func openFIFOEngineAt(dir, path, walDir string, pageSize int) (*fifoEngine, erro
 	if err != nil {
 		return nil, err
 	}
+	configurePageCache(pf, "fifo")
 	if !fresh {
 		if err := recoverPagedEngine(pf, walDir, walPrefixFIFO); err != nil {
 			_ = pf.close()
@@ -163,6 +164,7 @@ func openFIFOEngineReadOnlyAt(dir, path, walDir string) (*fifoEngine, error) {
 	if err != nil {
 		return nil, err
 	}
+	configurePageCache(pf, "fifo")
 	if err := pf.initFreePages(); err != nil {
 		_ = pf.file.Close()
 		return nil, err
