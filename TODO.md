@@ -74,7 +74,7 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [ ] segment bitmap / 前缀索引
 - [ ] 50 万 / 100 万行压测
 - [ ] 大批量 ROTATE 分块（单帧 64MB 上限）
-- [ ] 部分复制后的自动修复工具
+- [x] 部分复制检测：`check` 命令 + 开库检查/全局变量（repair 工具仍不做）
 - [x] DROP LOG TABLE 跨文件清理完整回归
 - [x] TRUNCATE LOG 不保留归档（语义写进 sql.md）
 - [x] master log archive 与本地 archive 表一致性校验（LogArchiveIssues + info）
