@@ -1476,3 +1476,126 @@ func (d *DB) checkInsertUniqueTree(table string, rows []Row, cols []Column, grou
 	d.mu.RUnlock()
 	return true, nil
 }
+
+// sharedTable returns the committed table for an implicit statement.
+func (d *DB) sharedTable(name string) *Table {
+	d.mu.RLock()
+	t := d.tables[name]
+	d.mu.RUnlock()
+	return t
+}
+
+// uniqueGroupsLocked lists the same uniqueness groups INSERT uses, as column
+// index tuples. Callers hold d.mu.
+func (d *DB) uniqueGroupsLocked(t *Table) [][]int {
+	seen := map[string]bool{}
+	var out [][]int
+	add := func(g []int) {
+		if len(g) == 0 {
+			return
+		}
+		sig := uniqueGroupSignature(g)
+		if seen[sig] {
+			return
+		}
+		seen[sig] = true
+		out = append(out, g)
+	}
+	for i, c := range t.Cols {
+		if c.PrimaryKey || c.Unique {
+			add([]int{i})
+		}
+	}
+	byName := func(names []string) []int {
+		g := make([]int, 0, len(names))
+		for _, name := range names {
+			found := -1
+			for j, c := range t.Cols {
+				if strings.EqualFold(c.Name, name) {
+					found = j
+					break
+				}
+			}
+			if found < 0 {
+				return nil
+			}
+			g = append(g, found)
+		}
+		return g
+	}
+	if len(t.PrimaryKey) > 1 {
+		add(byName(t.PrimaryKey))
+	}
+	for _, names := range t.UniqueGroups {
+		add(byName(names))
+	}
+	for _, idx := range d.indexes {
+		if idx.Table == t.Name && idx.Unique && len(idx.columns()) > 1 {
+			add(byName(idx.columns()))
+		}
+	}
+	return out
+}
+
+// maintainUniqueKeysLocked updates a built unique-key cache across a commit.
+// Callers hold d.mu and t.mu.
+func (d *DB) maintainUniqueKeysLocked(t *Table, ds []rowDelta, groups [][]int, before bool, removed map[uint64]int) {
+	if t.uniqueKeys == nil || len(groups) == 0 {
+		return
+	}
+	if before {
+		for _, delta := range ds {
+			if delta.op != 'u' && delta.op != 'd' {
+				continue
+			}
+			pos := -1
+			if t.rowPosValid {
+				pos = t.rowPos[delta.rowID]
+			}
+			if pos < 0 {
+				for i, id := range t.RowIDs {
+					if id == delta.rowID {
+						pos = i
+						break
+					}
+				}
+			}
+			if pos < 0 {
+				continue
+			}
+			removed[delta.rowID] = pos
+			row, err := t.rowAt(pos)
+			if err != nil {
+				continue
+			}
+			for _, g := range groups {
+				key, ok := compositeKey(row, g)
+				if !ok {
+					continue
+				}
+				if set := t.uniqueKeys[uniqueGroupSignature(g)]; set != nil {
+					delete(set, key)
+				}
+			}
+		}
+		return
+	}
+	for _, delta := range ds {
+		if delta.op != 'i' && delta.op != 'u' {
+			continue
+		}
+		for _, g := range groups {
+			key, ok := compositeKey(delta.row, g)
+			if !ok {
+				continue
+			}
+			sig := uniqueGroupSignature(g)
+			set := t.uniqueKeys[sig]
+			if set == nil {
+				set = make(map[string]struct{})
+				t.uniqueKeys[sig] = set
+			}
+			set[key] = struct{}{}
+		}
+	}
+}

@@ -1628,23 +1628,62 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 		candidateSeen[i] = map[string]int{}
 	}
 	treeChecked := false
-	// Only implicit transactions may trust the shared tree: an explicit
-	// transaction's earlier uncommitted rows are not in it yet.
+	sharedChecked := false
+	// Only implicit transactions may trust the shared caches: an explicit
+	// transaction's earlier uncommitted rows are not in them yet.
 	if s.Conflict == "" && len(constraintGroups) > 0 && tx != nil && tx.implicit {
 		var treeErr error
 		if treeChecked, treeErr = d.checkInsertUniqueTree(s.Table, candidates, cols, constraintGroups, candidateSeen); treeErr != nil {
 			return d.insertAbort(tx, treeErr)
 		}
+		if !treeChecked {
+			if shared := d.sharedTable(s.Table); shared != nil {
+				shared.mu.Lock()
+				sharedKeys := d.ensureUniqueKeys(shared, constraintGroups)
+				shared.mu.Unlock()
+				shared.mu.RLock()
+				var conflictErr error
+				for rowNum, row := range candidates {
+					for gi, group := range constraintGroups {
+						key, ok := compositeKey(row, group)
+						if !ok {
+							continue
+						}
+						if prev, exists := candidateSeen[gi][key]; exists {
+							conflictErr = wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed on rows %d and %d", prev+1, rowNum+1)
+							break
+						}
+						candidateSeen[gi][key] = rowNum
+						if _, hit := sharedKeys[uniqueGroupSignature(group)][key]; hit {
+							names := make([]string, len(group))
+							for i, ci := range group {
+								names[i] = cols[ci].Name
+							}
+							conflictErr = wrapError(ErrorConstraint, ErrConstraint, "UNIQUE constraint failed: %s(%s)", s.Table, strings.Join(names, ", "))
+							break
+						}
+					}
+					if conflictErr != nil {
+						break
+					}
+				}
+				shared.mu.RUnlock()
+				if conflictErr != nil {
+					return d.insertAbort(tx, conflictErr)
+				}
+				sharedChecked = true
+			}
+		}
 	}
 	t.mu.Lock()
 	var uniqueKeys map[string]map[string]struct{}
-	if !treeChecked {
+	if !treeChecked && !sharedChecked {
 		uniqueKeys = d.ensureUniqueKeys(t, constraintGroups)
 	}
 	updates := make(map[int]Row)
 	indices := make([]int, 0, len(candidates))
 	skipped := make(map[int]bool)
-	if !treeChecked {
+	if !treeChecked && !sharedChecked {
 		for rowNum, row := range candidates {
 			if len(constraintGroups) > 0 {
 				found := -1

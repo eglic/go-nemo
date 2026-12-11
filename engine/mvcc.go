@@ -465,13 +465,16 @@ func (d *DB) installDeltasLocked(deltas map[string][]rowDelta, ts uint64) {
 		}
 		store := shared.versionStore()
 		shared.mu.Lock()
-		// Keep a built index cache usable across commits: remove old keys while
-		// the rows still exist, apply the deltas, then add the new keys.
+		// Keep built caches usable across commits: remove old keys while the
+		// rows still exist, apply the deltas, then add the new keys.
 		d.maintainIndexCacheDeltas(shared, ds, true)
 		removedPos := make(map[uint64]int)
 		d.maintainRowPositionsDeltas(shared, ds, true, removedPos)
+		uniqueGroups := d.uniqueGroupsLocked(shared)
+		d.maintainUniqueKeysLocked(shared, ds, uniqueGroups, true, removedPos)
 		applyRowDeltas(shared, ds)
 		d.maintainRowPositionsDeltas(shared, ds, false, removedPos)
+		d.maintainUniqueKeysLocked(shared, ds, uniqueGroups, false, removedPos)
 		for _, delta := range ds {
 			switch delta.op {
 			case 'i', 'u':
@@ -481,7 +484,6 @@ func (d *DB) installDeltasLocked(deltas map[string][]rowDelta, ts uint64) {
 			}
 		}
 		d.maintainIndexCacheDeltas(shared, ds, false)
-		shared.uniqueKeys = nil
 		shared.mu.Unlock()
 	}
 }

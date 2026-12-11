@@ -191,3 +191,38 @@ func readZipAll(f *zip.File) ([]byte, error) {
 	_, err = b.ReadFrom(rc)
 	return b.Bytes(), err
 }
+
+func TestArchiveTruncatedRejected(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbArg := filepath.Join(dir, "src")
+	archive := filepath.Join(dir, "out.nmz")
+	if code := runCLIInput(ctx, []string{"--create", dbArg}, "CREATE TABLE t (id INTEGER PRIMARY KEY)"); code != exitOK {
+		t.Fatalf("create db = %d", code)
+	}
+	if code := runCLI(ctx, []string{"-c", "INSERT INTO t VALUES (1)", dbArg}); code != exitOK {
+		t.Fatalf("seed db = %d", code)
+	}
+	if code := runCLI(ctx, []string{"archive", dbArg, "-o", archive}); code != exitOK {
+		t.Fatalf("archive exit = %d", code)
+	}
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash during archive writing: keep only the first half.
+	if err := os.WriteFile(archive, data[:len(data)/2], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "restored")
+	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitError {
+		t.Fatalf("truncated archive extract = %d, want %d", code, exitError)
+	}
+	// The source database must remain intact and checkable.
+	if code := runCLI(ctx, []string{"-c", "SELECT count(*) FROM t", dbArg}); code != exitOK {
+		t.Fatalf("source db after truncated archive = %d", code)
+	}
+	if code := runCLI(ctx, []string{"check", dbArg}); code != exitOK {
+		t.Fatalf("source check after truncated archive = %d", code)
+	}
+}

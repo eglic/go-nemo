@@ -243,3 +243,17 @@ func TestJSONPageSizeCompatibility(t *testing.T) {
 		t.Fatalf("legacy doc read: err=%v equal=%v", err, string(got) == string(payload))
 	}
 }
+
+func TestJSONCatalogRejectsHugeCounts(t *testing.T) {
+	// version 4, collection count = 0xffffffff: must fail, not allocate/loop.
+	if _, err := decodeJSONCatalog([]byte{0, 0, 0, 4, 0xff, 0xff, 0xff, 0xff}); err == nil {
+		t.Fatal("huge catalog count accepted")
+	}
+	// One collection with an absurd index count.
+	data := []byte{0, 0, 0, 4, 1, 0, 0, 0, 0, 1, 'c', 0, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0xff, 0xff, 0xff, 0xff}
+	if _, err := decodeJSONCatalog(data); err == nil {
+		t.Fatal("huge index count accepted")
+	}
+}

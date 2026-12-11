@@ -66,23 +66,40 @@ func (pf *PagedFile) initFreePages() error {
 		return nil
 	}
 
-	total := getU64(pages[0].payload(), 16)
-	if total == 0 || total > pf.header.NextPageID {
-		return fmt.Errorf("invalid free bitmap page count %d", total)
+	storedTotal := getU64(pages[0].payload(), 16)
+	if storedTotal == 0 {
+		return fmt.Errorf("invalid free bitmap page count %d", storedTotal)
 	}
+	// A crash between persisting the bitmap and the header leaves the bitmap
+	// covering pages up to storedTotal while NextPageID is smaller. Those pages
+	// were never allocated, so clamp the effective bitmap and ignore the tail.
+	total := storedTotal
+	if total > pf.header.NextPageID {
+		total = pf.header.NextPageID
+	}
+	if total == 0 {
+		return fmt.Errorf("invalid free bitmap page count %d", storedTotal)
+	}
+	storedBytes := (storedTotal + 7) / 8
 	bitmap := make([]byte, (total+7)/8)
 	copied := uint64(0)
 	for _, p := range pages {
 		payload := p.payload()
 		chunk := uint64(getU32(payload, 4))
 		start := getU64(payload, 24)
-		if start != copied || uint64(getU64(payload, 16)) != total || chunk > uint64(len(bitmap))-copied {
+		if start != copied || uint64(getU64(payload, 16)) != storedTotal || chunk > storedBytes-copied {
 			return fmt.Errorf("inconsistent free bitmap chunk")
 		}
-		copy(bitmap[start:], payload[freeBitmapHeaderSize:freeBitmapHeaderSize+int(chunk)])
+		n := chunk
+		if copied+n > uint64(len(bitmap)) {
+			n = uint64(len(bitmap)) - copied
+		}
+		if n > 0 {
+			copy(bitmap[start:], payload[freeBitmapHeaderSize:freeBitmapHeaderSize+int(n)])
+		}
 		copied += chunk
 	}
-	if copied != uint64(len(bitmap)) {
+	if copied != storedBytes {
 		return fmt.Errorf("incomplete free bitmap")
 	}
 

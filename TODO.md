@@ -130,8 +130,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 
 ## 0.4 收口验收（A 类）
 
-- [ ] 文档/TODO 清理，验收清单与命令固定（本提交）
-- [ ] NEMO 50 万行 ×32 字段 ×4 索引压测
+- [x] 文档/TODO 清理，验收清单与命令固定
+- [x] NEMO 50 万行 ×32 字段 ×4 索引压测（17m01s / checkpoint 38.9s / reopen 31.8s / 214.1MiB）
 - [ ] LOG 50 万/100 万行写入、分页、ROTATE 压测
 - [ ] 崩溃注入：多 space commit、DDL 原子性、ROTATE 中途
 - [ ] 并发 reader/writer + checkpoint

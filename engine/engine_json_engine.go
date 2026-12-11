@@ -328,6 +328,11 @@ func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 		return nil, fmt.Errorf("unsupported JSON catalog version %d", version)
 	}
 	count := r.u32()
+	// A catalog entry takes at least a few bytes; bound counts by the payload
+	// size so a corrupt header cannot force a huge allocation or loop.
+	if count > uint32(len(data)) {
+		return nil, fmt.Errorf("JSON catalog collection count %d exceeds payload", count)
+	}
 	cols := make(map[string]*jsonCollection, count)
 	for i := uint32(0); i < count; i++ {
 		c := &jsonCollection{}
@@ -342,6 +347,9 @@ func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 		c.DocRoot = r.u64()
 		if version >= 2 {
 			idxCount := r.u32()
+			if idxCount > uint32(len(data)) {
+				return nil, fmt.Errorf("JSON catalog index count %d exceeds payload", idxCount)
+			}
 			for i := uint32(0); i < idxCount; i++ {
 				var idx jsonIndex
 				if idx.Name, err = r.str(); err != nil {
@@ -359,6 +367,9 @@ func decodeJSONCatalog(data []byte) (map[string]*jsonCollection, error) {
 		}
 		if version >= 4 {
 			bucketCount := int(r.u32())
+			if bucketCount > len(data) {
+				return nil, fmt.Errorf("JSON catalog bucket count %d exceeds payload", bucketCount)
+			}
 			c.SlabHeads = make(map[uint32]uint64, bucketCount)
 			for i := 0; i < bucketCount; i++ {
 				bucket := r.u32()
