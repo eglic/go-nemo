@@ -250,3 +250,44 @@ func TestKVGarbagePercentFromConfig(t *testing.T) {
 		t.Fatalf("store GarbagePercent = %d", got)
 	}
 }
+
+func TestKVTableReadCache(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st, _ := db.KVTableStore()
+	def := KVTableDef{ID: 11, Name: "cachetest", Columns: []Column{{Name: "v", Type: TypeText}}}
+	if err := st.Register(def); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		if err := st.Put(def, fmt.Sprintf("k%d", i), Row{StringValue("v")}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		if _, ok, err := st.Get(def, "k1"); err != nil || !ok {
+			t.Fatalf("get: %v %v", ok, err)
+		}
+	}
+	s := st.Stats()
+	if s.CacheHits < 20 || s.CacheBytes == 0 {
+		t.Fatalf("cache stats = %+v", s)
+	}
+	if err := st.Put(def, "k1", Row{StringValue("new")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	row, ok, err := st.Get(def, "k1")
+	if err != nil || !ok || row.Values[0].S != "new" {
+		t.Fatalf("updated row = %+v ok=%v err=%v", row, ok, err)
+	}
+	if _, err := st.Delete(def, "k1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := st.Get(def, "k1"); ok {
+		t.Fatal("deleted row still cached")
+	}
+}

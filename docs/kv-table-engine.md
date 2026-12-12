@@ -104,6 +104,22 @@ store.TTL(def, key)
 - 显式 `Compact()` 可随时整理；
 - 文件上界约 `2 × liveBytes + 1MiB`。
 
+## 读取路径
+
+```text
+Get:
+  lock
+  → table index 查 offset
+  → 8MiB raw-row cache 命中？ 
+      是：直接 decode
+      否：ReadAt 读 payload → 写入 cache → decode
+  → 返回 Row
+```
+
+- cache 是 page cache，不是 IN MEMORY；只缓存最近使用的行；
+- 大表超过 8MiB 时按 LRU 淘汰；
+- 缓存命中率可从 `Stats().CacheHits/CacheMisses/CacheBytes` 观察。
+
 ## 未做
 
 - `CREATE KV TABLE` 解析与 master 表注册；

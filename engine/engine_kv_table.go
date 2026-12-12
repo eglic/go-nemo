@@ -7,6 +7,7 @@ package engine
 // IN MEMORY and compaction/fsync tuning are deliberately deferred.
 
 import (
+	"container/list"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -32,6 +33,8 @@ const (
 	kvTableDefaultSyncGate    = 8
 	kvTableDefaultGarbageRate = 50
 	kvTableCompactMin         = int64(1 << 20)
+	// kvTableReadCacheBytes bounds the per-store raw row cache (page cache).
+	kvTableReadCacheBytes = int64(8 << 20)
 
 	kvTableOpPut       = uint8(1)
 	kvTableOpDel       = uint8(2)
@@ -53,6 +56,16 @@ type KVRow struct {
 	Key      string
 	Values   Row
 	ExpireAt int64 // UnixNano; 0 means no expiry
+}
+
+type kvTableCacheKey struct {
+	tableID uint64
+	key     string
+}
+
+type kvTableCacheEntry struct {
+	key     kvTableCacheKey
+	payload []byte
 }
 
 type kvTableRowRef struct {
@@ -81,6 +94,11 @@ type KVTableStore struct {
 	garbageBytes    int64
 	syncGate        atomic.Int32
 	garbagePercent  int
+	cache           map[kvTableCacheKey]*list.Element
+	lru             *list.List
+	cacheBytes      int64
+	cacheHits       int64
+	cacheMisses     int64
 }
 
 func kvTablePath(dir string) string { return filepath.Join(dir, "main.kv") }
@@ -116,6 +134,7 @@ func openKVTableStore(dir string, readOnly bool, syncGate, garbagePercent int) (
 		}
 		if readOnly {
 			s := &KVTableStore{path: path, readOnly: true, tables: map[uint64]*kvTableState{}, garbagePercent: garbagePercent}
+			s.initCache()
 			s.syncGate.Store(int32(syncGate))
 			return s, nil
 		}
@@ -132,6 +151,7 @@ func openKVTableStore(dir string, readOnly bool, syncGate, garbagePercent int) (
 		return nil, err
 	}
 	s := &KVTableStore{path: path, file: f, readOnly: readOnly, tables: map[uint64]*kvTableState{}, garbagePercent: garbagePercent}
+	s.initCache()
 	s.syncGate.Store(int32(syncGate))
 	if fresh {
 		if readOnly {
@@ -320,6 +340,83 @@ func (s *KVTableStore) replay() error {
 	return nil
 }
 
+func (s *KVTableStore) initCache() {
+	s.cache = map[kvTableCacheKey]*list.Element{}
+	s.lru = list.New()
+}
+
+func (s *KVTableStore) cacheGetLocked(tableID uint64, key string) ([]byte, bool) {
+	k := kvTableCacheKey{tableID: tableID, key: key}
+	el, ok := s.cache[k]
+	if !ok {
+		s.cacheMisses++
+		return nil, false
+	}
+	s.cacheHits++
+	s.lru.MoveToFront(el)
+	return el.Value.(*kvTableCacheEntry).payload, true
+}
+
+func (s *KVTableStore) cachePutLocked(tableID uint64, key string, payload []byte) {
+	if s.lru == nil || int64(len(payload)) > kvTableReadCacheBytes {
+		return
+	}
+	k := kvTableCacheKey{tableID: tableID, key: key}
+	if el, ok := s.cache[k]; ok {
+		s.cacheBytes -= int64(len(el.Value.(*kvTableCacheEntry).payload))
+		s.lru.MoveToFront(el)
+		el.Value = &kvTableCacheEntry{key: k, payload: payload}
+		s.cacheBytes += int64(len(payload))
+	} else {
+		el := s.lru.PushFront(&kvTableCacheEntry{key: k, payload: payload})
+		s.cache[k] = el
+		s.cacheBytes += int64(len(payload))
+	}
+	for s.cacheBytes > kvTableReadCacheBytes {
+		el := s.lru.Back()
+		if el == nil {
+			break
+		}
+		ent := el.Value.(*kvTableCacheEntry)
+		delete(s.cache, ent.key)
+		s.cacheBytes -= int64(len(ent.payload))
+		s.lru.Remove(el)
+	}
+}
+
+func (s *KVTableStore) cacheDelLocked(tableID uint64, key string) {
+	if s.lru == nil {
+		return
+	}
+	k := kvTableCacheKey{tableID: tableID, key: key}
+	if el, ok := s.cache[k]; ok {
+		s.cacheBytes -= int64(len(el.Value.(*kvTableCacheEntry).payload))
+		delete(s.cache, k)
+		s.lru.Remove(el)
+	}
+}
+
+func (s *KVTableStore) cacheClearLocked() {
+	if s.lru == nil {
+		return
+	}
+	s.cache = map[kvTableCacheKey]*list.Element{}
+	s.lru.Init()
+	s.cacheBytes = 0
+}
+
+func (s *KVTableStore) readPayloadLocked(tableID uint64, key string, ref kvTableRowRef) ([]byte, error) {
+	if payload, ok := s.cacheGetLocked(tableID, key); ok {
+		return payload, nil
+	}
+	payload := make([]byte, ref.length)
+	if _, err := s.file.ReadAt(payload, ref.offset); err != nil {
+		return nil, err
+	}
+	s.cachePutLocked(tableID, key, payload)
+	return payload, nil
+}
+
 func (s *KVTableStore) tableLocked(id uint64) *kvTableState {
 	t := s.tables[id]
 	if t == nil {
@@ -388,6 +485,7 @@ func (s *KVTableStore) Put(def KVTableDef, key string, row Row, expireAt int64) 
 	ref := kvTableRowRef{offset: off, length: uint32(len(payload)), expireAt: expireAt, frameLen: int64(len(frame))}
 	t.rows[key] = ref
 	s.liveBytes += ref.frameLen
+	s.cachePutLocked(def.ID, key, payload)
 	s.maybeCompactLocked()
 	return nil
 }
@@ -436,8 +534,8 @@ func (s *KVTableStore) Get(def KVTableDef, key string) (KVRow, bool, error) {
 		delete(t.rows, key)
 		return KVRow{}, false, nil
 	}
-	payload := make([]byte, ref.length)
-	if _, err := s.file.ReadAt(payload, ref.offset); err != nil {
+	payload, err := s.readPayloadLocked(def.ID, key, ref)
+	if err != nil {
 		return KVRow{}, false, err
 	}
 	values, err := decodeKVRow(def, payload)
@@ -475,6 +573,7 @@ func (s *KVTableStore) Delete(def KVTableDef, key string) (bool, error) {
 	s.liveBytes -= ref.frameLen
 	s.garbageBytes += ref.frameLen + int64(len(frame))
 	delete(t.rows, key)
+	s.cacheDelLocked(def.ID, key)
 	s.maybeCompactLocked()
 	return true, nil
 }
@@ -517,6 +616,7 @@ func (s *KVTableStore) DeletePrefix(def KVTableDef, prefix string) (int, error) 
 			s.liveBytes -= ref.frameLen
 			s.garbageBytes += ref.frameLen
 			delete(t.rows, k)
+			s.cacheDelLocked(def.ID, k)
 		}
 	}
 	s.maybeCompactLocked()
@@ -544,6 +644,7 @@ func (s *KVTableStore) Truncate(def KVTableDef) error {
 		s.garbageBytes += ref.frameLen
 	}
 	t.rows = map[string]kvTableRowRef{}
+	s.cacheClearLocked()
 	s.maybeCompactLocked()
 	return nil
 }
@@ -573,8 +674,8 @@ func (s *KVTableStore) Scan(def KVTableDef, prefix string, limit int) ([]KVRow, 
 	out := make([]KVRow, 0, len(keys))
 	for _, k := range keys {
 		ref := t.rows[k]
-		payload := make([]byte, ref.length)
-		if _, err := s.file.ReadAt(payload, ref.offset); err != nil {
+		payload, err := s.readPayloadLocked(def.ID, k, ref)
+		if err != nil {
 			return nil, err
 		}
 		values, err := decodeKVRow(def, payload)
@@ -718,6 +819,9 @@ type KVTableStats struct {
 	WritesSinceSync int
 	SyncGate        int
 	GarbagePercent  int
+	CacheBytes      int64
+	CacheHits       int64
+	CacheMisses     int64
 }
 
 // Stats returns a snapshot of main.kv space accounting.
@@ -727,7 +831,7 @@ func (s *KVTableStore) Stats() KVTableStats {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := KVTableStats{LiveBytes: s.liveBytes, GarbageBytes: s.garbageBytes, WritesSinceSync: s.writesSinceSync, SyncGate: int(s.syncGate.Load()), GarbagePercent: s.garbagePercent}
+	out := KVTableStats{LiveBytes: s.liveBytes, GarbageBytes: s.garbageBytes, WritesSinceSync: s.writesSinceSync, SyncGate: int(s.syncGate.Load()), GarbagePercent: s.garbagePercent, CacheBytes: s.cacheBytes, CacheHits: s.cacheHits, CacheMisses: s.cacheMisses}
 	if s.file != nil {
 		if fi, err := s.file.Stat(); err == nil {
 			out.FileBytes = fi.Size()
@@ -865,6 +969,7 @@ func (s *KVTableStore) compactLocked() error {
 	s.liveBytes = live
 	s.garbageBytes = 0
 	s.writesSinceSync = 0
+	s.cacheClearLocked()
 	return nil
 }
 
