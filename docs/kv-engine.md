@@ -1,7 +1,11 @@
-# KV 引擎设计（存储格式 v1 冻结）
+# KV 引擎设计（0.4.1 原型）
 
-状态：存储格式 v1 已实现（AOF / 回放 / TTL / Compact / SQL 函数与 SCAN/STAT/COMPACT）。KV 是独立引擎：`kv.nm` 一个 append-only 文件，
-不参与 NEMO 事务，也不和其它引擎 JOIN。
+> **注意：本文件描述 0.4.1 的 `kv.nm` 字符串 AOF，已被判定为错误方向，不是 0.5 目标。**
+> 0.5 的 KV 是表化缓存：`<db>/main.kv`、`CREATE KV TABLE`、隐藏 `__key/__val/__ttl`，
+> 允许 `DICT/TEXT`、不允许 JSON。见主仓 `NSS-LIB.md` §4.1.1。本文件只保留为历史/迁移参考，
+> 不要按它继续扩展 hash/list。
+
+状态：0.4.1 原型已实现（AOF / 回放 / TTL / Compact / SQL 函数与 SCAN/STAT/COMPACT）。
 
 ## 文件布局
 
