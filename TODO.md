@@ -196,9 +196,10 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] `main.kv` 多表 AOF 引擎：PUT/DEL/DELPREFIX/TRUNCATE、TTL、重启回放、archive
 - [x] 行编码：NEMO 标量 + TEXT/BYTEA/DICT；JSON/ARRAY/RANGE 拒绝
 - [x] Key 索引 + OS page cache + 8MiB 行 LRU；默认每 8 次写 fsync
-- [ ] `CREATE KV TABLE` 解析与 master 表注册
-- [ ] SQL DML / `__key/__val/__ttl` 投影 / DICT 路径更新
-- [ ] CLI/Web/`info`/`dump`/`load`/`check` 的 KV 表视图与运维入口
+- [x] `CREATE KV TABLE` 解析与 master 表注册
+- [x] SQL DML / `__key/__val/__ttl` 投影 / DICT 路径更新
+- [x] CLI/Web/`info`/`dump --ddl`/`check`/`vacuum` 的 KV 表视图与运维入口
+- [ ] `dump --data` / `load` 的 KV 专用路径
 - [x] KV_FSYNC_GATE 默认 8、可在线改；KV_GARBAGE_PERCENT 默认 50、nemo.cnf 配置
 - [x] 按垃圾比例自动 Compaction
 - [ ] IN MEMORY

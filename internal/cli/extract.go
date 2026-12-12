@@ -189,6 +189,9 @@ func runArchiveInfo(args []string, stdout, stderr io.Writer) int {
 	if kf, ok := files["kv.nm"]; ok {
 		fmt.Fprintf(stdout, "kv.nm:          %d bytes\n", kf.UncompressedSize64)
 	}
+	if kf, ok := files["main.kv"]; ok {
+		fmt.Fprintf(stdout, "main.kv:        %d bytes\n", kf.UncompressedSize64)
+	}
 	if lf, ok := files["main.lg"]; ok {
 		fmt.Fprintf(stdout, "main.lg:        %d bytes\n", lf.UncompressedSize64)
 	}

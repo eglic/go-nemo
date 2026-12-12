@@ -652,6 +652,10 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		}
 	}
 	switch s.Kind {
+	case "CREATE_KV_TABLE":
+		return d.createKVTableSQL(s)
+	case "DROP_KV_TABLE":
+		return d.dropKVTableSQL(s)
 	case "CREATE_FUNCTION":
 		_, err := d.RegisterMasterFunction(s.Name, s.FunctionSig, s.FunctionBody)
 		return Result{}, err
@@ -1039,6 +1043,9 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		}
 		return Result{}, d.setSpaceStateByTables("nemo", space)
 	case "DROP_TABLE":
+		if _, ok := d.kvDefByName(s.Name); ok {
+			return d.dropKVTableSQL(s)
+		}
 		if !d.hasNemoTable(s.Name) {
 			if eng, c, ok := d.jsonCollection(s.Name); ok {
 				if err := eng.DropCollection(c.Name); err != nil {
@@ -1072,6 +1079,9 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		}
 		return Result{}, d.Flush()
 	case "TRUNCATE_TABLE":
+		if _, ok := d.kvDefByName(s.Name); ok {
+			return d.truncateKVTableSQL(s)
+		}
 		d.mu.Lock()
 		if n := d.active.count(); n > 0 {
 			d.mu.Unlock()
@@ -1417,6 +1427,9 @@ func zeroForType(t Type) Value {
 // ---- INSERT / UPDATE / DELETE ----------------------------------------------
 
 func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
+	if _, ok := d.kvDefByName(s.Table); ok {
+		return d.kvInsertX(s, args, tx)
+	}
 	if err := d.rejectExternalDML(s.Table); err != nil {
 		return Result{}, err
 	}
@@ -2106,6 +2119,9 @@ func (d *DB) insertReturning(s *xinsert, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
+	if _, ok := d.kvDefByName(s.Table); ok {
+		return d.kvUpdateX(s, args, tx)
+	}
 	if err := d.rejectExternalDML(s.Table); err != nil {
 		return Result{}, err
 	}
@@ -2302,6 +2318,9 @@ func (d *DB) updateReturning(s *xupdate, args []any, tx *Tx) (ResultSet, error) 
 }
 
 func (d *DB) deleteX(s *xdelete, args []any, tx *Tx) (Result, error) {
+	if _, ok := d.kvDefByName(s.Table); ok {
+		return d.kvDeleteX(s, args, tx)
+	}
 	if err := d.rejectExternalDML(s.Table); err != nil {
 		return Result{}, err
 	}
@@ -2495,6 +2514,9 @@ func (d *DB) materializeCTEs(ctx context.Context, ctes []xcte, args []any, tx *T
 }
 
 func (d *DB) selectX(ctx context.Context, s *xselect, args []any, tx *Tx) (ResultSet, error) {
+	if rs, err, handled := d.selectKVX(ctx, s, args, tx); handled {
+		return rs, err
+	}
 	if err := d.checkFIFOMixing(s); err != nil {
 		return ResultSet{}, err
 	}

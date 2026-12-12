@@ -249,6 +249,11 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 					fmt.Fprintf(stdout, "%s (log)\n", lt.Name)
 				}
 			}
+			for _, kt := range s.db.KVTableDefs() {
+				if strings.HasPrefix(strings.ToLower(kt.Name), prefix) {
+					fmt.Fprintf(stdout, "%s (kv)\n", kt.Name)
+				}
+			}
 		}
 		return nil
 	case ".spaces":

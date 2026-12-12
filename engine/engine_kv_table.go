@@ -115,6 +115,13 @@ func (d *DB) KVTableStore() (*KVTableStore, error) {
 		return nil, err
 	}
 	d.kvTable = st
+	for _, def := range d.KVTableDefs() {
+		if err := st.Register(def); err != nil {
+			_ = st.Close()
+			d.kvTable = nil
+			return nil, err
+		}
+	}
 	return st, nil
 }
 
@@ -432,19 +439,8 @@ func (s *KVTableStore) Register(def KVTableDef) error {
 	if def.ID == 0 || strings.TrimSpace(def.Name) == "" {
 		return fmt.Errorf("KV table needs ID and name")
 	}
-	seen := map[string]bool{}
-	for i := range def.Columns {
-		name := strings.ToLower(def.Columns[i].Name)
-		if name == "__key" || name == "__val" || name == "__ttl" {
-			return fmt.Errorf("KV column %q is reserved", def.Columns[i].Name)
-		}
-		if seen[name] {
-			return fmt.Errorf("KV column %q is duplicated", def.Columns[i].Name)
-		}
-		seen[name] = true
-		if !kvColumnTypeAllowed(def.Columns[i].Type) {
-			return fmt.Errorf("KV table %q does not support column type %s", def.Name, def.Columns[i].Type.Name())
-		}
+	if err := validateKVTableColumns(def.Columns); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -499,6 +495,9 @@ func (s *KVTableStore) endOffset() int64 {
 }
 
 func (s *KVTableStore) appendLocked(frame []byte) error {
+	if _, err := s.file.Seek(0, io.SeekEnd); err != nil {
+		return err
+	}
 	if _, err := s.file.Write(frame); err != nil {
 		return err
 	}
@@ -982,6 +981,98 @@ func (s *KVTableStore) SetSyncGate(n int) error {
 	return nil
 }
 
+// KVTableDefs returns KV table definitions from master.
+func (d *DB) KVTableDefs() []KVTableDef {
+	d.masterMu.Lock()
+	defer d.masterMu.Unlock()
+	if d.master == nil {
+		return nil
+	}
+	out := make([]KVTableDef, 0)
+	for _, mt := range d.master.Tables {
+		if mt.Engine != "kv" {
+			continue
+		}
+		cols := make([]Column, 0, len(mt.Columns))
+		for _, c := range mt.Columns {
+			cols = append(cols, Column{Name: c.Name, Type: Type(c.Type), Length: c.Length, Nullable: c.Nullable})
+		}
+		out = append(out, KVTableDef{ID: mt.ObjectID, Schema: mt.Schema, Name: mt.Name, Columns: cols})
+	}
+	return out
+}
+
+// CreateKVTable registers a KV table in master and the runtime store.
+func (d *DB) CreateKVTable(schema, name string, cols []Column) (KVTableDef, error) {
+	schema = strings.ToLower(strings.TrimSpace(schema))
+	name = strings.ToLower(strings.TrimSpace(name))
+	if schema == "" {
+		schema = "main"
+	}
+	if name == "" {
+		return KVTableDef{}, fmt.Errorf("KV table name is empty")
+	}
+	if schema != "main" {
+		d.mu.RLock()
+		_, ok := d.schemas[schema]
+		d.mu.RUnlock()
+		if !ok {
+			return KVTableDef{}, wrapError(ErrorNotFound, ErrNotFound, "schema %q does not exist", schema)
+		}
+	}
+	if err := validateKVTableColumns(cols); err != nil {
+		return KVTableDef{}, err
+	}
+	d.masterMu.Lock()
+	for _, mt := range d.master.Tables {
+		if mt.Schema == schema && mt.Name == name {
+			d.masterMu.Unlock()
+			return KVTableDef{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "table %q already exists", name)
+		}
+	}
+	d.masterMu.Unlock()
+	id, err := d.RegisterMasterTable(schema, name, "kv", "main", "KV TABLE", cols)
+	if err != nil {
+		return KVTableDef{}, err
+	}
+	def := KVTableDef{ID: id, Schema: schema, Name: name, Columns: cols}
+	st, err := d.KVTableStore()
+	if err == nil {
+		err = st.Register(def)
+	}
+	if err != nil {
+		_ = d.RemoveMasterTable(schema, name)
+		return KVTableDef{}, err
+	}
+	return def, nil
+}
+
+// DropKVTable removes the catalog entry and clears its rows.
+func (d *DB) DropKVTable(schema, name string) error {
+	schema = strings.ToLower(strings.TrimSpace(schema))
+	name = strings.ToLower(strings.TrimSpace(name))
+	if schema == "" {
+		schema = "main"
+	}
+	var def *KVTableDef
+	for _, x := range d.KVTableDefs() {
+		if x.Schema == schema && x.Name == name {
+			x := x
+			def = &x
+			break
+		}
+	}
+	if def == nil {
+		return wrapError(ErrorNotFound, ErrNotFound, "KV table %q does not exist", name)
+	}
+	if st, err := d.KVTableStore(); err == nil {
+		if err := st.DropTable(*def); err != nil {
+			return err
+		}
+	}
+	return d.RemoveMasterTable(schema, name)
+}
+
 // SetKVFsyncGate changes KV_FSYNC_GATE for this database and propagates it to
 // an already-open KV table store.
 func (d *DB) SetKVFsyncGate(n int) error {
@@ -994,6 +1085,48 @@ func (d *DB) SetKVFsyncGate(n int) error {
 	d.kvMu.Unlock()
 	if st != nil {
 		return st.SetSyncGate(n)
+	}
+	return nil
+}
+
+// DropTable clears a table's rows and removes its runtime registration.
+func (s *KVTableStore) DropTable(def KVTableDef) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.readOnly {
+		return fmt.Errorf("KV table is read-only or closed")
+	}
+	frame, err := encodeKVTableFrame(kvTableOpTruncate, def.ID, "", nil, 0)
+	if err != nil {
+		return err
+	}
+	if err := s.appendLocked(frame); err != nil {
+		return err
+	}
+	delete(s.tables, def.ID)
+	for k := range s.cache {
+		if k.tableID == def.ID {
+			delete(s.cache, k)
+		}
+	}
+	s.cacheClearLocked()
+	return nil
+}
+
+func validateKVTableColumns(cols []Column) error {
+	seen := map[string]bool{}
+	for _, c := range cols {
+		name := strings.ToLower(c.Name)
+		if name == "__key" || name == "__val" || name == "__ttl" {
+			return fmt.Errorf("KV column %q is reserved", c.Name)
+		}
+		if seen[name] {
+			return fmt.Errorf("KV column %q is duplicated", c.Name)
+		}
+		seen[name] = true
+		if !kvColumnTypeAllowed(c.Type) {
+			return fmt.Errorf("KV column %q has unsupported type %s", c.Name, c.Type.Name())
+		}
 	}
 	return nil
 }

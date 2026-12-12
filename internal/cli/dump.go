@@ -88,6 +88,10 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			printError(stderr, err)
 			return exitError
 		}
+		if err := writeKVDDL(db, out, ""); err != nil {
+			printError(stderr, err)
+			return exitError
+		}
 		return exitOK
 	}
 
@@ -699,6 +703,38 @@ func writeSpacesDDL(db *engine.DB, w io.Writer) error {
 			continue
 		}
 		fmt.Fprintf(w, "CREATE %s SPACE %s PAGE %d;\n", strings.ToUpper(sp.Engine), sp.Name, sp.PageSize)
+	}
+	return nil
+}
+
+func writeKVDDL(db *engine.DB, w io.Writer, only string) error {
+	for _, def := range db.KVTableDefs() {
+		name := def.Name
+		if def.Schema != "main" {
+			name = def.Schema + "." + def.Name
+		}
+		if only != "" && !strings.EqualFold(name, only) && !strings.EqualFold(def.Name, only) {
+			continue
+		}
+		cols := make([]string, 0, len(def.Columns))
+		for _, c := range def.Columns {
+			typ := c.Type.Name()
+			if c.Type == engine.TypeText {
+				typ = "TEXT"
+			}
+			if c.Type == engine.TypeBytea {
+				typ = "BYTEA"
+			}
+			if c.Type == engine.TypeDict {
+				typ = "DICT"
+			}
+			part := c.Name + " " + typ
+			if !c.Nullable {
+				part += " NOT NULL"
+			}
+			cols = append(cols, part)
+		}
+		fmt.Fprintf(w, "CREATE KV TABLE %s (%s);\n", name, strings.Join(cols, ", "))
 	}
 	return nil
 }

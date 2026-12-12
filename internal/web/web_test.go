@@ -568,3 +568,46 @@ func TestTablePageShowsColumnDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestKVTablePages(t *testing.T) {
+	dir := t.TempDir()
+	db, err := engine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE KV TABLE kv (v TEXT, n INTEGER)", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO kv (__key, v, n) VALUES ('k','x',1)", nil); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.routes()
+	for _, path := range []string{"/db/main", "/db/main/kv", "/spaces"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	body := func() string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/kv", nil))
+		return rec.Body.String()
+	}()
+	if !strings.Contains(body, "__key") || !strings.Contains(body, "x") {
+		t.Fatalf("kv table page = %s", body)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT __key, v FROM kv","schema":"main"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"x"`) {
+		t.Fatalf("kv query = %d: %s", rec.Code, rec.Body.String())
+	}
+}

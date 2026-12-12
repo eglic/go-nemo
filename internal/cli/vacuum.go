@@ -28,7 +28,8 @@ func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	}
 	opts := vacuum.Options{Full: *full, Online: false}
 	name := strings.ToLower(strings.TrimSpace(*engineName))
-	if name != "" && name != "all" {
+	kvOnly := name == "kv"
+	if name != "" && name != "all" && !kvOnly {
 		eng, err := vacuum.ParseEngine(name)
 		if err != nil {
 			printError(stderr, err)
@@ -42,13 +43,33 @@ func runVacuum(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return exitError
 	}
 	defer db.Close()
-	stats, err := db.Vacuum(ctx, opts)
-	if err != nil {
-		printError(stderr, err)
-		return exitError
+	var stats []vacuum.Stats
+	if !kvOnly {
+		stats, err = db.Vacuum(ctx, opts)
+		if err != nil {
+			printError(stderr, err)
+			return exitError
+		}
 	}
 	for _, s := range stats {
 		fmt.Fprintf(stdout, "%-5s %d -> %d bytes (%s)\n", s.Engine, s.BeforeSize, s.AfterSize, s.Duration.Round(time.Millisecond))
+	}
+	if name == "all" || kvOnly {
+		if len(db.KVTableDefs()) > 0 {
+			start := time.Now()
+			st, err := db.KVTableStore()
+			if err != nil {
+				printError(stderr, err)
+				return exitError
+			}
+			before := st.Stats().FileBytes
+			if err := st.Compact(); err != nil {
+				printError(stderr, err)
+				return exitError
+			}
+			after := st.Stats().FileBytes
+			fmt.Fprintf(stdout, "kv    %d -> %d bytes (%s)\n", before, after, time.Since(start).Round(time.Millisecond))
+		}
 	}
 	return exitOK
 }

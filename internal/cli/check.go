@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 )
 
 // runCheck reports startup consistency issues (orphan objects, missing LOG
@@ -28,6 +30,11 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return exitError
 	}
 	issues := db.HealthIssues()
+	if _, err := os.Stat(filepath.Join(db.Path(), "main.kv")); err == nil {
+		if _, err := db.KVTableStore(); err != nil {
+			issues = append(issues, "main.kv: "+err.Error())
+		}
+	}
 	path := db.Path()
 	if err := db.Close(); err != nil {
 		printError(stderr, err)

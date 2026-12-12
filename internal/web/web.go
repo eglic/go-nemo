@@ -334,6 +334,26 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		comment := fmt.Sprintf("LOG 表：%d 行 / %d 段，SEGMENT %d 行", l.Rows, l.Segments, l.SegmentRows)
 		v.Tables = append(v.Tables, tableSummary{Name: base, FullName: l.Name, Columns: logColumnInfos(l.Columns), Engine: "log", Space: "main", Comment: comment})
 	}
+	// KV tables share main.kv but are separate modeled tables.
+	for _, d := range s.cfg.DB.KVTableDefs() {
+		v := byName[d.Schema]
+		if v == nil {
+			v = &schemaView{Name: d.Schema}
+			byName[d.Schema] = v
+		}
+		cols := make([]engine.ColumnInfo, 0, len(d.Columns)+3)
+		cols = append(cols, engine.ColumnInfo{Name: "__key", Type: "TEXT", Nullable: false})
+		cols = append(cols, engine.ColumnInfo{Name: "__val", Type: "DICT", Nullable: true})
+		cols = append(cols, engine.ColumnInfo{Name: "__ttl", Type: "TIMESTAMP", Nullable: true})
+		for _, c := range d.Columns {
+			cols = append(cols, engine.ColumnInfo{Name: c.Name, Type: c.Type.Name(), Nullable: c.Nullable, Length: c.Length})
+		}
+		name := d.Name
+		if d.Schema != "main" {
+			name = d.Schema + "." + d.Name
+		}
+		v.Tables = append(v.Tables, tableSummary{Name: d.Name, FullName: name, Columns: cols, Engine: "kv", Space: "main", Comment: "KV table"})
+	}
 	out := make([]schemaView, 0, len(byName))
 	for _, v := range byName {
 		out = append(out, *v)
@@ -351,7 +371,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 		}
 	}
 	sortSchemaList(out)
-	return out, len(cat.Tables) + len(jsonCols) + len(fifoQueues) + len(logTables), nil
+	return out, len(cat.Tables) + len(jsonCols) + len(fifoQueues) + len(logTables) + len(s.cfg.DB.KVTableDefs()), nil
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -397,6 +417,13 @@ func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
 	for _, sp := range external {
 		v := spaceView{Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, State: sp.State, Schemas: []string{sp.Name}, Size: "read-only", External: true}
 		data.Spaces = append(data.Spaces, v)
+	}
+	if defs := s.cfg.DB.KVTableDefs(); len(defs) > 0 {
+		size := "0 B"
+		if fi, err := os.Stat(filepath.Join(s.cfg.DB.Path(), "main.kv")); err == nil {
+			size = humanBytes(fi.Size())
+		}
+		data.Spaces = append(data.Spaces, spaceView{Engine: "kv", Name: "main", File: "main.kv", State: "active", Tables: len(defs), Size: size})
 	}
 	for _, a := range s.cfg.DB.LogArchives("") {
 		cutoff := "-"
@@ -494,6 +521,58 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 // LIMIT/OFFSET so a large collection is never materialised in full; NEMO tables
 // stay on the in-memory scanner.
 func (s *Server) tablePageRows(ctx context.Context, t *tableSummary, offset, limit int) ([][]string, int, error) {
+	if t.Engine == "kv" {
+		for _, def := range s.cfg.DB.KVTableDefs() {
+			name := def.Name
+			if def.Schema != "main" {
+				name = def.Schema + "." + def.Name
+			}
+			if name != t.FullName {
+				continue
+			}
+			st, err := s.cfg.DB.KVTableStore()
+			if err != nil {
+				return nil, 0, err
+			}
+			rows, err := st.Scan(def, "", 0)
+			if err != nil {
+				return nil, 0, err
+			}
+			total := len(rows)
+			if offset > total {
+				offset = total
+			}
+			end := offset + limit
+			if end > total {
+				end = total
+			}
+			out := make([][]string, 0, end-offset)
+			for _, row := range rows[offset:end] {
+				vals := make([]string, 0, len(row.Values)+3)
+				vals = append(vals, row.Key)
+				val := engine.Value{Kind: engine.TypeDict, Extra: map[string]engine.Value{}}
+				for i, c := range def.Columns {
+					val.Extra.(map[string]engine.Value)[c.Name] = row.Values[i]
+				}
+				vals = append(vals, val.String())
+				if row.ExpireAt == 0 {
+					vals = append(vals, "NULL")
+				} else {
+					vals = append(vals, time.Unix(0, row.ExpireAt).Format("2006-01-02 15:04:05"))
+				}
+				for _, v := range row.Values {
+					if v.IsNull() {
+						vals = append(vals, "NULL")
+					} else {
+						vals = append(vals, s.cfg.DB.DisplayString(v))
+					}
+				}
+				out = append(out, vals)
+			}
+			return out, total, nil
+		}
+		return nil, 0, fmt.Errorf("KV table %q not found", t.FullName)
+	}
 	if t.Engine == "log" {
 		cols := make([]string, len(t.Columns))
 		for i, c := range t.Columns {

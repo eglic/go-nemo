@@ -321,6 +321,7 @@ type xparser struct {
 	pos          int
 	params       int
 	pendingJoins []xtable
+	kvTable      bool
 }
 
 func (p *xparser) cur() token {
@@ -1450,6 +1451,13 @@ func (p *xparser) parseUpdate() (*xupdate, error) {
 		if err != nil {
 			return nil, err
 		}
+		for p.acceptSym(".") {
+			part, err := p.ident()
+			if err != nil {
+				return nil, err
+			}
+			col += "." + part
+		}
 		if err := p.expectSym("="); err != nil {
 			return nil, err
 		}
@@ -1784,6 +1792,7 @@ func (p *xparser) parseCreate() (xstmt, error) {
 	}
 	createTable := false
 	logTable := false
+	kvTable := false
 	if p.acceptKw("TABLE") {
 		createTable = true
 	} else if p.acceptKw("NEMO") {
@@ -1804,11 +1813,21 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		}
 		createTable = true
 		logTable = true
+	} else if p.acceptKw("KV") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		createTable = true
+		kvTable = true
 	}
 	if createTable {
 		kind := "CREATE_TABLE"
 		if logTable {
 			kind = "CREATE_LOG_TABLE"
+		}
+		if kvTable {
+			kind = "CREATE_KV_TABLE"
+			p.kvTable = true
 		}
 		s := &xddl{Kind: kind, Log: logTable}
 		if p.acceptKw("IF") {
@@ -2342,8 +2361,10 @@ func (p *xparser) parseColumnDef() (Column, error) {
 			}
 		}
 	}
-	if err := checkNemoColumnTypeSpelling(full); err != nil {
-		return Column{}, err
+	if !p.kvTable {
+		if err := checkNemoColumnTypeSpelling(full); err != nil {
+			return Column{}, err
+		}
 	}
 	if strings.EqualFold(typeName, "ARRAY") {
 		elem, enumName, n, err := parseArrayTypeSpec(full)
@@ -2496,6 +2517,12 @@ func (p *xparser) parseDrop() (xstmt, error) {
 			return nil, err
 		}
 		return p.parseDropTail("DROP_LOG_TABLE")
+	}
+	if p.acceptKw("KV") {
+		if err := p.expectKw("TABLE"); err != nil {
+			return nil, err
+		}
+		return p.parseDropTail("DROP_KV_TABLE")
 	}
 	if p.acceptKw("FUNCTION") {
 		s := &xddl{Kind: "DROP_FUNCTION"}

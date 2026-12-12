@@ -291,3 +291,54 @@ func TestKVTableReadCache(t *testing.T) {
 		t.Fatal("deleted row still cached")
 	}
 }
+
+func TestKVTableCatalogCreateDrop(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := db.CreateKVTable("main", "kvcat", []Column{{Name: "v", Type: TypeText, Nullable: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.ID == 0 || def.Name != "kvcat" {
+		t.Fatalf("def = %+v", def)
+	}
+	if got := db.KVTableDefs(); len(got) != 1 || got[0].ID != def.ID {
+		t.Fatalf("defs = %+v", got)
+	}
+	st, err := db.KVTableStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(def, "k", Row{StringValue("v")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := db.KVTableDefs()
+	if len(defs) != 1 || defs[0].Name != "kvcat" {
+		t.Fatalf("after reopen defs = %+v", defs)
+	}
+	st, err = db.KVTableStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.Get(defs[0], "k"); err != nil || !ok {
+		t.Fatalf("row after reopen ok=%v err=%v", ok, err)
+	}
+	if err := db.DropKVTable("main", "kvcat"); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.KVTableDefs(); len(got) != 0 {
+		t.Fatalf("after drop defs = %+v", got)
+	}
+	_ = db.Close()
+}
