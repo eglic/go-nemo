@@ -40,7 +40,7 @@ nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
 nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 ```
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`（NEMO）、`main.jb`（JSON）、`main.mq`（FIFO）、`main.lg`（LOG）、`kv.nm`（KV AOF）、自定义 tablespace 文件（`<space>.nm/.jb/.mq/.lg`）、`master.ms`（MST1 注册表 + M WAL）、`master.nm`（32B checkpoint 指针）、`nemo.cnf`（数据库参数）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`（NEMO）、`main.jb`（JSON）、`main.mq`（FIFO）、`main.lg`（LOG）、`main.kv`（KV 表 AOF）、自定义 tablespace 文件（`<space>.nm/.jb/.mq/.lg`）、`master.ms`（MST1 注册表 + M WAL）、`master.nm`（32B checkpoint 指针）、`nemo.cnf`（数据库参数）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`，`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
 
 ### nemo.cnf
 
@@ -289,7 +289,7 @@ SQL 层面 JSON 表与普通表一样：`-c`/`-f` 里可直接 `CREATE JSON TABL
 | `info` | ✅ | 输出 `main.jb`/`main.mq` 大小、`json_tables`、`fifo_queues` 计数 |
 | `dump --ddl` | ✅ | 输出 `CREATE JSON TABLE ... PROTOTYPE`（保留 VARCHAR(N) 等原始类型拼写）、`ALLOW EXTRA` 与 JSON 路径索引 |
 | `dump --data --table <JSON集合>` | ✅ | 生成 `INSERT INTO <表> ($) VALUES (...)`（不包 `BEGIN`，JSON 集合不支持显式事务） |
-| `archive` / `extract` | ✅ | 归档成员包含 `master.ms`/`main.jb`/`main.mq`/`main.lg`/`kv.nm`，格式版本 8；v2-v7 旧归档仍可解 |
+| `archive` / `extract` | ✅ | 归档成员包含 `master.ms`/`main.jb`/`main.mq`/`main.lg`/`main.kv`，格式版本 8；v2-v7 旧归档仍可解 |
 | `vacuum` | ✅ | 统一 DB.Vacuum：`--engine nemo/json/fifo`、`--full`（默认 true）；FIFO 仅离线 |
 | `dump --data --format csv` | ⚠ | 走 `Scan`，列为“原型字段 + `$`”，适合查看；不保证 CSV 能原样回灌 |
 | 备份 | ✅ | `archive` 已包含 JSON 数据；停机复制整个目录仍然最稳 |

@@ -109,25 +109,7 @@ FIFO 是独立引擎（`main.mq` + `F*.wal`），不与 NEMO 交叉事务；不�
 
 ## KV
 
-KV 是独立 AOF 引擎（`kv.nm`），用函数读写，管理用 `KV SCAN/STAT/COMPACT`：
-
-```sql
-SELECT kv_set('user:1', 'a');
-SELECT kv_set('token:x', 'abc', 60);   -- TTL 秒
-SELECT kv_get('user:1');
-SELECT kv_del('user:1');
-SELECT kv_exists('user:1');
-SELECT kv_ttl('token:x');              -- 剩余秒 / -1 / NULL
-SELECT kv_incr('counter', 1);
-
-KV SCAN 'user:' LIMIT 100;             -- key | value | expire_at
-KV STAT;                               -- keys | bytes | expired
-KV COMPACT;
-```
-
-KV 不参与 NEMO 事务；显式事务内调用 KV 函数会报错。详见 `docs/kv-engine.md`。
-
-### 新函数
+## 新函数
 
 ```text
 json_new_object()

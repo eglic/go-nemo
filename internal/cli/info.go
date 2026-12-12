@@ -53,10 +53,6 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if st, err := os.Stat(filepath.Join(dir, "main.mq")); err == nil {
 		fifoSize = st.Size()
 	}
-	kvSize := int64(0)
-	if st, err := os.Stat(filepath.Join(dir, "kv.nm")); err == nil {
-		kvSize = st.Size()
-	}
 	mainKVSize := int64(0)
 	if st, err := os.Stat(filepath.Join(dir, "main.kv")); err == nil {
 		mainKVSize = st.Size()
@@ -83,7 +79,6 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "main.nm:         %d bytes\n", dataSize)
 	fmt.Fprintf(stdout, "main.jb:         %d bytes\n", jsonSize)
 	fmt.Fprintf(stdout, "main.mq:         %d bytes\n", fifoSize)
-	fmt.Fprintf(stdout, "kv.nm:           %d bytes\n", kvSize)
 	fmt.Fprintf(stdout, "main.kv:         %d bytes\n", mainKVSize)
 	fmt.Fprintf(stdout, "main.lg:         %d bytes\n", logSize)
 	fmt.Fprintf(stdout, "master.ms:       %d bytes\n", masterSize)
@@ -106,9 +101,6 @@ func runInfo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "fifo_queues:     %d\n", fifoQueues)
 	if logs, err := db.LogTables(); err == nil {
 		fmt.Fprintf(stdout, "log_tables:      %d\n", len(logs))
-	}
-	if st, err := db.KVStats(); err == nil {
-		fmt.Fprintf(stdout, "kv_keys:         %d\n", st.Keys)
 	}
 	defs := db.KVTableDefs()
 	fmt.Fprintf(stdout, "kv_tables:       %d\n", len(defs))

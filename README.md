@@ -17,7 +17,7 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 | --- | --- |
 | SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING |
 | 事务 | 快照隔离、savepoint；先写 WAL 再发布 |
-| 存储 | NEMO 表：自有 8KB 页格式 `main.nm`，单行须放进一个表页（约 8KB，超出报错）；JSON 引擎：`main.jb` + 文档 chunk 链；FIFO 引擎：`main.mq`（默认 1KB 页）+ 队列；KV 引擎：`kv.nm` append-only AOF |
+| 存储 | NEMO 表：自有 8KB 页格式 `main.nm`，单行须放进一个表页（约 8KB，超出报错）；JSON 引擎：`main.jb` + 文档 chunk 链；FIFO 引擎：`main.mq`（默认 1KB 页）+ 队列；KV 表引擎：`main.kv` 多表 AOF |
 | 完整性 | 主键、单列/复合 UNIQUE、复合 PRIMARY KEY、NOT NULL、外键、列级 CHECK |
 | 元数据 | 表/列 COMMENT、VARCHAR(N)、UPPER/LOWER 列修饰、全局 ENUM、`ARRAY(SUBTYPE,LEN)`；state v8 |
 | Schema | 多 schema、`metadata` 只读虚拟 schema、外部 SQLite 只读 schema |
@@ -97,7 +97,7 @@ _, err = db.Exec(`CREATE TABLE account (
 main.nm
 main.jb          # 可选，JSON 引擎
 main.mq          # 可选，FIFO 引擎
-kv.nm            # 可选，KV AOF 引擎
+main.kv           # 可选，KV 表引擎
 wal/             # N*.wal / J*.wal（按引擎前缀）
 master.ms
 lock
@@ -226,7 +226,7 @@ UPDATE user_setting SET $ = '…' WHERE user_id = 1 AND __version = 1;
 支持：
 
 - 独立 JSON 引擎（`main.jb` + `J*.wal`），JSONB 二进制值（`$` 即整篇文档）
-- 独立 KV 引擎（`kv.nm` append-only AOF）与 FIFO 队列引擎（`main.mq` + `F*.wal`）
+- KV 表引擎（`main.kv` 多表 AOF）与 FIFO 队列引擎（`main.mq` + `F*.wal`）
 - 原型校验：`REQUIRED`/`DEFAULT`/`ALLOW EXTRA`/标量与嵌套类型，`INSERT` 与 `UPDATE` 都强制
 - 嵌套与数组下标路径、`JSON_TABLE`（相关展开、LEFT JOIN、JSONB 列）
 - 路径索引（`$.a`、`$.a.b`、`$.a[0]`、`$.items[*]`），等值与数值范围下推

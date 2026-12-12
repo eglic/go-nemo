@@ -88,6 +88,6 @@ NEMO 此前的 JSON sidecar 已并入 `main.nm`（JSON 引擎自己的数据在 
 | 2026-12-10 | 0.4 | 新增 FIFO 引擎（`main.mq` + `F*.wal`，默认 1KB 页，`FifoPageSize`、`@@fifo_page_size`）；归档格式 v4 |
 | 2026-12-10 | 0.4 | FIFO 表支持 `CAPACITY`（默认 10000）与 `DELAY`（默认 3s，0..3600），FSC1 升 v2 |
 | 2026-12-10 | 0.4 | FIFO 支持 `CLAIM/ACK/FAIL/FAILED/RETRY`、`LEASE/RETRY/FAIL_ACTION` 与 `INSERT RETURNING`，FSC1 升 v3 |
-| 2026-12-10 | 0.4 | 新增 KV 引擎（`kv.nm` AOF v1、`kv_*` 函数、`KV SCAN/STAT/COMPACT`）；归档格式 v5 |
+| 2026-12-10 | 0.4 | 新增 KV 表引擎（`main.kv`、`CREATE KV TABLE`、CRUD）；归档格式 v5 |
 | 2026-12-10 | 0.4 | 默认文件改为 main.nm/main.jb/main.mq/main.lg；master.ms 为 MST1 二进制 + M*.wal；archive v8 |
 | 2026-12-10 | 0.4 | VACUUM 统一入口：SQL `VACUUM [FULL] [engine]`、CLI `--engine/--full`；JSON/FIFO 完整重建 |

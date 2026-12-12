@@ -116,8 +116,6 @@ type pageData struct {
 	Message                                string
 	Globals                                []engine.SystemVariable
 	Functions                              []string
-	KVKeys                                 int
-	KVBytes                                int64
 	Spaces                                 []spaceView
 	Archives                               []archiveView
 }
@@ -243,9 +241,6 @@ func (s *Server) pageData(title, active string) pageData {
 		Title: title, Prefix: s.cfg.Prefix, Active: active, Product: engine.ProductName,
 		DBPath: s.cfg.Dir, Version: engine.EngineVersion(),
 		ContentVersion: s.cfg.DB.ContentVersion(), ReadOnly: s.cfg.ReadOnly,
-	}
-	if st, err := s.cfg.DB.KVStats(); err == nil {
-		data.KVKeys, data.KVBytes = st.Keys, st.Bytes
 	}
 	return data
 }

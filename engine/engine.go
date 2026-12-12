@@ -170,7 +170,6 @@ type DB struct {
 	fifoSpaceEngs      map[uint64]*fifoEngine
 	fifoPageSizeOption int
 	kvMu               sync.Mutex
-	kvEng              *kvEngine
 	kvTable            *KVTableStore
 	kvFsyncGate        atomic.Int32
 	kvGarbagePercent   int
@@ -1145,12 +1144,6 @@ func (d *DB) Close() error {
 			err = e
 		}
 		d.fifoEng = nil
-	}
-	if d.kvEng != nil {
-		if e := d.kvEng.Close(); err == nil {
-			err = e
-		}
-		d.kvEng = nil
 	}
 	if d.kvTable != nil {
 		if e := d.kvTable.Close(); err == nil {
