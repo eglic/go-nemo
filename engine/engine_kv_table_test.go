@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -191,5 +192,61 @@ func TestKVTableBatchAndCompaction(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "main.kv")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestKVSystemVariables(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := p0Scalar(t, db, "SELECT @@kv_fsync_gate"); got != "8" {
+		t.Fatalf("default KV_FSYNC_GATE = %s", got)
+	}
+	if got := p0Scalar(t, db, "SELECT @@kv_garbage_percent"); got != "50" {
+		t.Fatalf("default KV_GARBAGE_PERCENT = %s", got)
+	}
+	if _, err := db.Exec(context.Background(), "SET @@kv_fsync_gate = 3", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := p0Scalar(t, db, "SELECT @@kv_fsync_gate"); got != "3" {
+		t.Fatalf("KV_FSYNC_GATE after SET = %s", got)
+	}
+	if _, err := db.Exec(context.Background(), "SET @@kv_fsync_gate = 0", nil); err == nil {
+		t.Fatal("KV_FSYNC_GATE=0 accepted")
+	}
+	if _, err := db.Exec(context.Background(), "SET @@kv_garbage_percent = 10", nil); err == nil {
+		t.Fatal("KV_GARBAGE_PERCENT accepted online")
+	}
+	st, err := db.KVTableStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Stats(); got.SyncGate != 3 || got.GarbagePercent != 50 {
+		t.Fatalf("store stats = %+v", got)
+	}
+}
+
+func TestKVGarbagePercentFromConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nemo.cnf"), []byte("nemo {\n kv_garbage_percent : 25\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := p0Scalar(t, db, "SELECT @@kv_garbage_percent"); got != "25" {
+		t.Fatalf("KV_GARBAGE_PERCENT = %s", got)
+	}
+	st, err := db.KVTableStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Stats().GarbagePercent; got != 25 {
+		t.Fatalf("store GarbagePercent = %d", got)
 	}
 }

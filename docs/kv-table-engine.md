@@ -8,7 +8,9 @@
 - 文件 `<db>/main.kv`，一个文件可放多张 KV 表；
 - 0.4.1 的 `kv.nm` 是历史原型，不兼容、不读取；
 - 每语句 autocommit；没有跨语句事务；
-- 每次写立即 append；默认每 8 次写做一次 `fsync`（B 语义：返回成功不保证已落盘，崩溃可能丢最近一批）；
+- 每次写立即 append；`KV_FSYNC_GATE` 默认 8，每 8 次写做一次 `fsync`（B 语义：返回成功不保证已落盘，崩溃可能丢最近一批）；
+- `SET @@kv_fsync_gate = N` 可在线调整，N >= 1；
+- `KV_GARBAGE_PERCENT` 默认 50，通过 `nemo.cnf` 的 `kv_garbage_percent` 配置，只读，不允许在线修改；
 - Compaction 已按垃圾比例触发；IN MEMORY 暂缓。
 
 ## 文件格式
@@ -97,7 +99,7 @@ store.TTL(def, key)
 ## 文件收敛
 
 - 统计 `fileBytes/liveBytes/garbageBytes`；
-- 自动 Compaction：垃圾占比 >= 50% 且文件 >= 1MiB；
+- 自动 Compaction：垃圾占比 >= `KV_GARBAGE_PERCENT`（默认 50%）且文件 >= 1MiB；
 - 不设 `max_kv_bytes`；`TRUNCATE`/`DROP` 立即回收；
 - 显式 `Compact()` 可随时整理；
 - 文件上界约 `2 × liveBytes + 1MiB`。

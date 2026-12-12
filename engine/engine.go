@@ -172,6 +172,8 @@ type DB struct {
 	kvMu               sync.Mutex
 	kvEng              *kvEngine
 	kvTable            *KVTableStore
+	kvFsyncGate        atomic.Int32
+	kvGarbagePercent   int
 	logMu              sync.Mutex
 	logEng             *logEngine
 	logEngs            map[string]*logEngine
@@ -347,6 +349,8 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		hostFuncs:          newHostFuncRegistry(),
 	}
 	d.nemoSpaces["main"] = d.nemo
+	d.kvFsyncGate.Store(8)
+	d.kvGarbagePercent = cfg.KVGarbagePercent
 	d.errorLogOn.Store(pf.header.Flags&headerFlagErrorLogDisabled == 0)
 	d.pointPrecision.Store(6)
 	d.decimalPrecision.Store(8)

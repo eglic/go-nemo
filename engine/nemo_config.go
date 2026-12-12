@@ -29,17 +29,22 @@ type NemoConfig struct {
 	AcquireTimeout time.Duration
 	HoldTimeout    time.Duration
 	TxTimeout      time.Duration
+
+	// KVGarbagePercent is the compaction threshold for main.kv. It is a
+	// database-level setting, not a writable runtime variable.
+	KVGarbagePercent int
 }
 
 // DefaultNemoConfig returns the built-in defaults written to a new database.
 func DefaultNemoConfig() NemoConfig {
 	return NemoConfig{
-		PageSize:       8192,
-		JSONPageSize:   1536,
-		FifoPageSize:   1024,
-		MaxActive:      32,
-		AcquireTimeout: 3 * time.Second,
-		HoldTimeout:    30 * time.Second,
+		PageSize:         8192,
+		JSONPageSize:     1536,
+		FifoPageSize:     1024,
+		MaxActive:        32,
+		AcquireTimeout:   3 * time.Second,
+		HoldTimeout:      30 * time.Second,
+		KVGarbagePercent: 50,
 	}
 }
 
@@ -91,10 +96,11 @@ nemo {
         hold_timeout : %s
         tx_timeout : %s
     }
+    kv_garbage_percent : %d
 }
 `, cfg.PageSize, cfg.JSONPageSize, cfg.FifoPageSize, cfg.AutoMountSQLite,
 		cfg.RowWindowCapacity, cfg.PersistVersions, cfg.MaxActive,
-		cfg.AcquireTimeout, cfg.HoldTimeout, cfg.TxTimeout)
+		cfg.AcquireTimeout, cfg.HoldTimeout, cfg.TxTimeout, cfg.KVGarbagePercent)
 	return os.WriteFile(path, []byte(body), 0o644)
 }
 
@@ -239,6 +245,15 @@ func setNemoConfig(cfg *NemoConfig, key, val string) error {
 			return err
 		}
 		cfg.MaxActive = n
+	case "kv_garbage_percent":
+		n, err := parseInt(k)
+		if err != nil {
+			return err
+		}
+		if n < 1 || n > 99 {
+			return fmt.Errorf("%s must be 1..99", k)
+		}
+		cfg.KVGarbagePercent = n
 	case "acquire_timeout", "hold_timeout", "tx_timeout":
 		d, err := time.ParseDuration(v)
 		if err != nil {

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,13 +27,11 @@ const (
 	kvTableMaxKey    = 1024
 	kvTableMaxRow    = 16 << 20
 
-	// kvTableSyncBatch is the default writeback batch. Writes are appended
-	// immediately; fsync happens once per batch. B semantics: acknowledged
-	// writes may be lost on crash, but readers always see applied rows.
-	kvTableSyncBatch = 8
-	// Compaction is ratio-driven; no hard max_kv_bytes.
-	kvTableCompactMin  = int64(1 << 20)
-	kvTableGarbageRate = 50 // percent
+	// Defaults; KV_FSYNC_GATE is writable online, KV_GARBAGE_PERCENT is
+	// configured in nemo.cnf and read-only at runtime.
+	kvTableDefaultSyncGate    = 8
+	kvTableDefaultGarbageRate = 50
+	kvTableCompactMin         = int64(1 << 20)
 
 	kvTableOpPut       = uint8(1)
 	kvTableOpDel       = uint8(2)
@@ -80,6 +79,8 @@ type KVTableStore struct {
 	writesSinceSync int
 	liveBytes       int64
 	garbageBytes    int64
+	syncGate        atomic.Int32
+	garbagePercent  int
 }
 
 func kvTablePath(dir string) string { return filepath.Join(dir, "main.kv") }
@@ -91,7 +92,7 @@ func (d *DB) KVTableStore() (*KVTableStore, error) {
 	if d.kvTable != nil {
 		return d.kvTable, nil
 	}
-	st, err := openKVTableStore(d.dir, d.readOnly)
+	st, err := openKVTableStore(d.dir, d.readOnly, int(d.kvFsyncGate.Load()), d.kvGarbagePercent)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +100,13 @@ func (d *DB) KVTableStore() (*KVTableStore, error) {
 	return st, nil
 }
 
-func openKVTableStore(dir string, readOnly bool) (*KVTableStore, error) {
+func openKVTableStore(dir string, readOnly bool, syncGate, garbagePercent int) (*KVTableStore, error) {
+	if syncGate <= 0 {
+		syncGate = kvTableDefaultSyncGate
+	}
+	if garbagePercent < 1 || garbagePercent > 99 {
+		garbagePercent = kvTableDefaultGarbageRate
+	}
 	path := kvTablePath(dir)
 	st, err := os.Stat(path)
 	fresh := false
@@ -108,7 +115,9 @@ func openKVTableStore(dir string, readOnly bool) (*KVTableStore, error) {
 			return nil, err
 		}
 		if readOnly {
-			return &KVTableStore{path: path, readOnly: true, tables: map[uint64]*kvTableState{}}, nil
+			s := &KVTableStore{path: path, readOnly: true, tables: map[uint64]*kvTableState{}, garbagePercent: garbagePercent}
+			s.syncGate.Store(int32(syncGate))
+			return s, nil
 		}
 		fresh = true
 	} else if st.Size() == 0 {
@@ -122,7 +131,8 @@ func openKVTableStore(dir string, readOnly bool) (*KVTableStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &KVTableStore{path: path, file: f, readOnly: readOnly, tables: map[uint64]*kvTableState{}}
+	s := &KVTableStore{path: path, file: f, readOnly: readOnly, tables: map[uint64]*kvTableState{}, garbagePercent: garbagePercent}
+	s.syncGate.Store(int32(syncGate))
 	if fresh {
 		if readOnly {
 			_ = f.Close()
@@ -395,7 +405,11 @@ func (s *KVTableStore) appendLocked(frame []byte) error {
 		return err
 	}
 	s.writesSinceSync++
-	if s.writesSinceSync >= kvTableSyncBatch {
+	gate := int(s.syncGate.Load())
+	if gate <= 0 {
+		gate = kvTableDefaultSyncGate
+	}
+	if s.writesSinceSync >= gate {
 		if err := s.file.Sync(); err != nil {
 			return err
 		}
@@ -702,6 +716,8 @@ type KVTableStats struct {
 	LiveBytes       int64
 	GarbageBytes    int64
 	WritesSinceSync int
+	SyncGate        int
+	GarbagePercent  int
 }
 
 // Stats returns a snapshot of main.kv space accounting.
@@ -711,7 +727,7 @@ func (s *KVTableStore) Stats() KVTableStats {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := KVTableStats{LiveBytes: s.liveBytes, GarbageBytes: s.garbageBytes, WritesSinceSync: s.writesSinceSync}
+	out := KVTableStats{LiveBytes: s.liveBytes, GarbageBytes: s.garbageBytes, WritesSinceSync: s.writesSinceSync, SyncGate: int(s.syncGate.Load()), GarbagePercent: s.garbagePercent}
 	if s.file != nil {
 		if fi, err := s.file.Stat(); err == nil {
 			out.FileBytes = fi.Size()
@@ -721,7 +737,7 @@ func (s *KVTableStore) Stats() KVTableStats {
 }
 
 // Compact rewrites main.kv with only live rows. It is also triggered
-// automatically once the garbage ratio crosses kvTableGarbageRate.
+// automatically once the garbage ratio crosses KV_GARBAGE_PERCENT.
 func (s *KVTableStore) Compact() error {
 	if s == nil {
 		return nil
@@ -739,7 +755,7 @@ func (s *KVTableStore) maybeCompactLocked() {
 	if size < kvTableCompactMin {
 		return
 	}
-	if s.garbageBytes*100 < size*kvTableGarbageRate {
+	if s.garbageBytes*100 < size*int64(s.garbagePercent) {
 		return
 	}
 	_ = s.compactLocked()
@@ -849,5 +865,30 @@ func (s *KVTableStore) compactLocked() error {
 	s.liveBytes = live
 	s.garbageBytes = 0
 	s.writesSinceSync = 0
+	return nil
+}
+
+// SetSyncGate changes KV_FSYNC_GATE online. Values <=0 are rejected.
+func (s *KVTableStore) SetSyncGate(n int) error {
+	if n <= 0 {
+		return fmt.Errorf("KV_FSYNC_GATE must be >= 1")
+	}
+	s.syncGate.Store(int32(n))
+	return nil
+}
+
+// SetKVFsyncGate changes KV_FSYNC_GATE for this database and propagates it to
+// an already-open KV table store.
+func (d *DB) SetKVFsyncGate(n int) error {
+	if n <= 0 {
+		return fmt.Errorf("KV_FSYNC_GATE must be >= 1")
+	}
+	d.kvFsyncGate.Store(int32(n))
+	d.kvMu.Lock()
+	st := d.kvTable
+	d.kvMu.Unlock()
+	if st != nil {
+		return st.SetSyncGate(n)
+	}
 	return nil
 }

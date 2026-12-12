@@ -49,7 +49,7 @@ nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 - 支持把 `nemo.cnf` 换成软链（Windows symlink/junction、Linux/macOS symlink），读取时按平台语义跟随；链接断开/目标不存在会报错，不静默回退。
 - 语法是 nemo 自己的最小块/键值语法：`nemo { page_size : 8192; pool { max_active : 32 } }`；支持 `#`/`//` 注释、`:` 或 `=`，未知键报错。
 - 优先级：内置默认 < `nemo.cnf` < 连接参数/OpenOptions；页大小最终以数据文件 header 为准。
-- 可配置：页大小（创建期）、`auto_mount_sqlite`、`row_window_capacity`、`persist_versions`、池参数 `max_active`/`acquire_timeout`/`hold_timeout`/`tx_timeout`。
+- 可配置：页大小（创建期）、`auto_mount_sqlite`、`row_window_capacity`、`persist_versions`、池参数 `max_active`/`acquire_timeout`/`hold_timeout`/`tx_timeout`、KV 的 `kv_garbage_percent`（1..99，默认 50）。
 - 进程级 `NEMO_CACHE_SIZE`/`JSON_CACHE_SIZE`/`FIFO_CACHE_SIZE` 仍走环境变量，不进入 nemo.cnf。
 - `archive` 会把 `nemo.cnf` 解引用后按普通文件打入归档；恢复后是本地配置副本，不保留原软链。
 

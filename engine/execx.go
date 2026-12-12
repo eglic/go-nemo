@@ -386,6 +386,17 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 			}
 			d.lengthStrict.Store(strict)
 			return Result{}, nil
+		case "kv_fsync_gate":
+			n, err := strconv.Atoi(strings.TrimSpace(s.Value))
+			if err != nil {
+				return Result{}, fmt.Errorf("@@kv_fsync_gate expects an integer, got %q", s.Value)
+			}
+			if err := d.SetKVFsyncGate(n); err != nil {
+				return Result{}, err
+			}
+			return Result{}, nil
+		case "kv_garbage_percent":
+			return Result{}, fmt.Errorf("@@kv_garbage_percent is read-only; set kv_garbage_percent in nemo.cnf")
 		default:
 			return Result{}, fmt.Errorf("system variable @@%s is not writable", s.Name)
 		}
