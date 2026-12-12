@@ -3316,6 +3316,9 @@ func collectWindowFuncs(e xexpr, out *[]*funcExpr) {
 	case *likeExpr:
 		collectWindowFuncs(x.E, out)
 		collectWindowFuncs(x.Pattern, out)
+	case *prefixExpr:
+		collectWindowFuncs(x.E, out)
+		collectWindowFuncs(x.Pattern, out)
 	}
 }
 
@@ -3784,6 +3787,24 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 			s, pattern = strings.ToLower(s), strings.ToLower(pattern)
 		}
 		ok := likeMatch(s, pattern)
+		return BoolValue(ok != x.Not), nil
+	case *prefixExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		pat, err := evalX(x.Pattern, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if v.IsNull() || pat.IsNull() {
+			return NullValue(), nil
+		}
+		s, prefix := v.String(), pat.String()
+		ok := strings.HasPrefix(s, prefix)
+		if x.Suffix {
+			ok = strings.HasSuffix(s, prefix)
+		}
 		return BoolValue(ok != x.Not), nil
 	case *funcExpr:
 		if x.Over != nil && env.window != nil {

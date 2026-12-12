@@ -71,6 +71,11 @@ type (
 		Not        bool
 		I          bool // ILIKE: case-insensitive matching
 	}
+	prefixExpr struct {
+		E, Pattern xexpr
+		Not        bool
+		Suffix     bool
+	}
 )
 
 func (*litExpr) xexprNode()     {}
@@ -87,6 +92,7 @@ func (*betweenExpr) xexprNode() {}
 func (*isNullExpr) xexprNode()  {}
 func (*isBoolExpr) xexprNode()  {}
 func (*likeExpr) xexprNode()    {}
+func (*prefixExpr) xexprNode()  {}
 
 type overClause struct {
 	OrderBy   []xorder
@@ -3031,7 +3037,7 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 	} else if t.kind == tokIdent {
 		upper := strings.ToUpper(t.text)
 		switch upper {
-		case "LIKE", "ILIKE", "IN", "BETWEEN", "IS":
+		case "LIKE", "ILIKE", "STARTSWITH", "ENDSWITH", "IN", "BETWEEN", "IS":
 			op = upper
 		}
 	}
@@ -3100,6 +3106,13 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 			return nil, err
 		}
 		return &likeExpr{E: e, Pattern: pat, Not: neg, I: caseInsensitive}, nil
+	case "STARTSWITH", "ENDSWITH":
+		p.next()
+		pat, err := p.parseAdd()
+		if err != nil {
+			return nil, err
+		}
+		return &prefixExpr{E: e, Pattern: pat, Not: neg, Suffix: op == "ENDSWITH"}, nil
 	default:
 		if neg {
 			return nil, fmt.Errorf("unexpected NOT before %q", p.cur().text)

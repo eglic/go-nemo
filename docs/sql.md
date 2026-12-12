@@ -314,3 +314,13 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | 日期 | 版本 | 变更 |
 | --- | --- | --- |
 | 2026-12-07 | 1.0 | 新增 SQL 参考：类型、语句、表达式、窗口、事务与语义边界 |
+
+## STARTSWITH / ENDSWITH
+
+```sql
+SELECT * FROM t WHERE name STARTSWITH 'ab';
+SELECT * FROM t WHERE name ENDSWITH 'ta';
+SELECT * FROM t WHERE name NOT STARTSWITH 'ab';
+```
+
+大小写敏感；`NULL` 传播与 `LIKE` 一致。KV 表的 `__key` 同样支持这两个谓词。
