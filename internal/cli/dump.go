@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -95,6 +96,23 @@ func runDump(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 
+	if def, ok := findKVDef(db, *table); ok {
+		if strings.EqualFold(*format, "sql") {
+			if err := writeKVDataSQL(db, def, out); err != nil {
+				printError(stderr, err)
+				return exitError
+			}
+		} else if strings.EqualFold(*format, "csv") {
+			if err := writeKVDataCSV(db, def, *header, out); err != nil {
+				printError(stderr, err)
+				return exitError
+			}
+		} else {
+			fmt.Fprintf(stderr, "dump: unsupported format %q\n", *format)
+			return exitUsage
+		}
+		return exitOK
+	}
 	if strings.EqualFold(*format, "sql") {
 		fifoQueues, err := db.FIFOQueues()
 		if err != nil {
@@ -737,4 +755,108 @@ func writeKVDDL(db *engine.DB, w io.Writer, only string) error {
 		fmt.Fprintf(w, "CREATE KV TABLE %s (%s);\n", name, strings.Join(cols, ", "))
 	}
 	return nil
+}
+
+func findKVDef(db *engine.DB, name string) (engine.KVTableDef, bool) {
+	schema, bare := "main", strings.ToLower(name)
+	if i := strings.IndexByte(bare, '.'); i > 0 {
+		schema, bare = bare[:i], bare[i+1:]
+	}
+	for _, d := range db.KVTableDefs() {
+		if d.Schema == schema && d.Name == bare {
+			return d, true
+		}
+	}
+	return engine.KVTableDef{}, false
+}
+
+func writeKVDataSQL(db *engine.DB, def engine.KVTableDef, w io.Writer) error {
+	st, err := db.KVTableStore()
+	if err != nil {
+		return err
+	}
+	rows, err := st.Scan(def, "", 0)
+	if err != nil {
+		return err
+	}
+	name := def.Name
+	if def.Schema != "main" {
+		name = def.Schema + "." + def.Name
+	}
+	cols := []string{"__key"}
+	for _, c := range def.Columns {
+		cols = append(cols, c.Name)
+	}
+	cols = append(cols, "__ttl")
+	for _, row := range rows {
+		vals := []string{quoteSQL(row.Key)}
+		for i, c := range def.Columns {
+			vals = append(vals, kvSQLValue(row.Values[i], c.Type))
+		}
+		if row.ExpireAt == 0 {
+			vals = append(vals, "NULL")
+		} else {
+			vals = append(vals, quoteSQL(time.Unix(0, row.ExpireAt).Format("2006-01-02 15:04:05")))
+		}
+		fmt.Fprintf(w, "INSERT INTO %s (%s) VALUES (%s);\n", name, strings.Join(cols, ", "), strings.Join(vals, ", "))
+	}
+	return nil
+}
+
+func writeKVDataCSV(db *engine.DB, def engine.KVTableDef, header bool, w io.Writer) error {
+	st, err := db.KVTableStore()
+	if err != nil {
+		return err
+	}
+	rows, err := st.Scan(def, "", 0)
+	if err != nil {
+		return err
+	}
+	cw := csv.NewWriter(w)
+	cols := []string{"__key"}
+	for _, c := range def.Columns {
+		cols = append(cols, c.Name)
+	}
+	cols = append(cols, "__ttl")
+	if header {
+		_ = cw.Write(cols)
+	}
+	for _, row := range rows {
+		cells := []string{row.Key}
+		for _, v := range row.Values {
+			cells = append(cells, csvCell(v))
+		}
+		if row.ExpireAt == 0 {
+			cells = append(cells, "")
+		} else {
+			cells = append(cells, time.Unix(0, row.ExpireAt).Format("2006-01-02 15:04:05"))
+		}
+		_ = cw.Write(cells)
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+func kvSQLValue(v engine.Value, typ engine.Type) string {
+	if v.IsNull() {
+		return "NULL"
+	}
+	if typ == engine.TypeDict {
+		return kvDictSQL(v)
+	}
+	return sqlLiteral(v)
+}
+
+func kvDictSQL(v engine.Value) string {
+	m, _ := v.Extra.(map[string]engine.Value)
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := "NULL"
+	for _, k := range keys {
+		out = "dict_set(" + out + ", " + quoteSQL(k) + ", " + sqlLiteral(m[k]) + ")"
+	}
+	return out
 }

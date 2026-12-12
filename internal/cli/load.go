@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -37,6 +39,9 @@ func runLoad(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer db.Close()
 
+	if def, ok := findKVDef(db, *table); ok {
+		return loadKVCSV(db, def, *path, *header, *nullValue, stdout, stderr)
+	}
 	cat, err := db.Catalog(ctx)
 	if err != nil {
 		printError(stderr, err)
@@ -173,4 +178,145 @@ func orderForHeader(info *engine.TableInfo, header []string) []int {
 		}
 	}
 	return out
+}
+
+func loadKVCSV(db *engine.DB, def engine.KVTableDef, path string, header bool, nullValue string, stdout, stderr io.Writer) int {
+	f, err := os.Open(path)
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	defer f.Close()
+	r := csv.NewReader(f)
+	r.FieldsPerRecord = -1
+	records, err := r.ReadAll()
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if len(records) == 0 {
+		fmt.Fprintln(stdout, "loaded 0 rows")
+		return exitOK
+	}
+	type colRef struct {
+		name string
+		typ  engine.Type
+	}
+	cols := []colRef{{"__key", engine.TypeText}}
+	for _, c := range def.Columns {
+		cols = append(cols, colRef{c.Name, c.Type})
+	}
+	cols = append(cols, colRef{"__ttl", engine.TypeTimestamp})
+	width := len(cols)
+	order := make([]int, len(cols))
+	for i := range order {
+		order[i] = i
+	}
+	start := 0
+	if header {
+		width = len(records[0])
+		order = make([]int, width)
+		for i, name := range records[0] {
+			idx := -1
+			for j, c := range cols {
+				if strings.EqualFold(c.name, strings.TrimSpace(name)) {
+					idx = j
+					break
+				}
+			}
+			if idx < 0 {
+				printError(stderr, fmt.Errorf("unknown CSV column %q", name))
+				return exitError
+			}
+			order[i] = idx
+		}
+		start = 1
+	}
+	st, err := db.KVTableStore()
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	loaded := 0
+	for line, rec := range records[start:] {
+		if len(rec) != width {
+			printError(stderr, fmt.Errorf("line %d: got %d fields, want %d", line+start+1, len(rec), width))
+			return exitError
+		}
+		row := make(engine.Row, len(def.Columns))
+		for i := range row {
+			row[i] = engine.NullValue()
+		}
+		key := ""
+		var expireAt int64
+		for i, cell := range rec {
+			c := cols[order[i]]
+			if c.name == "__key" {
+				key = cell
+				continue
+			}
+			if c.name == "__ttl" {
+				if cell != "" && cell != nullValue {
+					t, err := time.ParseInLocation("2006-01-02 15:04:05", cell, time.Local)
+					if err != nil {
+						printError(stderr, fmt.Errorf("line %d: __ttl: %w", line+start+1, err))
+						return exitError
+					}
+					expireAt = t.UnixNano()
+				}
+				continue
+			}
+			for j, col := range def.Columns {
+				if col.Name != c.name {
+					continue
+				}
+				if cell == nullValue || cell == "" {
+					continue
+				}
+				v, err := parseKVText(col.Type, cell)
+				if err != nil {
+					printError(stderr, fmt.Errorf("line %d column %s: %w", line+start+1, col.Name, err))
+					return exitError
+				}
+				row[j] = v
+				break
+			}
+		}
+		if err := st.Put(def, key, row, expireAt); err != nil {
+			printError(stderr, err)
+			return exitError
+		}
+		loaded++
+	}
+	fmt.Fprintf(stdout, "loaded %d rows\n", loaded)
+	return exitOK
+}
+
+func parseKVText(t engine.Type, s string) (engine.Value, error) {
+	switch t {
+	case engine.TypeSmallInt, engine.TypeInteger, engine.TypeBigInt:
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return engine.NullValue(), err
+		}
+		return engine.Value{Kind: t, I: n}, nil
+	case engine.TypeReal, engine.TypeDouble:
+		f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if err != nil {
+			return engine.NullValue(), err
+		}
+		return engine.Value{Kind: t, F: f}, nil
+	case engine.TypeBoolean:
+		b, err := strconv.ParseBool(strings.TrimSpace(s))
+		if err != nil {
+			return engine.NullValue(), err
+		}
+		return engine.BoolValue(b), nil
+	case engine.TypeBytea:
+		return engine.BytesValue([]byte(s)), nil
+	case engine.TypeDict:
+		return engine.NullValue(), fmt.Errorf("DICT columns need __val or SQL insert")
+	default:
+		return engine.StringValue(s), nil
+	}
 }

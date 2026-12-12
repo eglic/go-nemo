@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,6 +39,20 @@ func TestKVTableCLI(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "CREATE KV TABLE kv") {
 		t.Fatalf("dump ddl = %s", out.String())
+	}
+	out.Reset()
+	if code := runCLIWith(ctx, []string{"dump", dbArg, "--data", "--table", "kv"}, &out); code != exitOK {
+		t.Fatalf("dump data = %d", code)
+	}
+	if !strings.Contains(out.String(), "INSERT INTO kv") {
+		t.Fatalf("dump data = %s", out.String())
+	}
+	csvPath := filepath.Join(dir, "kv.csv")
+	if err := os.WriteFile(csvPath, []byte("__key,v,n\nk2,y,2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI(ctx, []string{"load", dbArg, "--table", "kv", "--csv", csvPath, "--header"}); code != exitOK {
+		t.Fatalf("load kv = %d", code)
 	}
 	if code := runCLI(ctx, []string{"vacuum", dbArg, "--engine", "kv"}); code != exitOK {
 		t.Fatalf("vacuum kv = %d", code)
