@@ -1230,6 +1230,7 @@ func (d *DB) ArchiveFiles() []string {
 	add("master.ms")
 	add("master.nm")
 	add("nemo.cnf")
+	add("main.kv")
 	// KV is a single append-only AOF file with no space registry entry.
 	add("kv.nm")
 	if d.master != nil {

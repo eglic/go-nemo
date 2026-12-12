@@ -92,7 +92,7 @@ func allowedArchiveMember(name string) bool {
 	if strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".vacuum") {
 		return false
 	}
-	if name == "nemo.cnf" {
+	if name == "nemo.cnf" || name == "main.kv" {
 		return true
 	}
 	return archiveExtensions[strings.ToLower(filepath.Ext(name))]

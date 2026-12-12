@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"git.ziima.cn/eglic/nss-nemo/engine"
 )
 
 func TestArchiveRoundTrip(t *testing.T) {
@@ -258,5 +260,50 @@ func TestArchiveIncludesNemoConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(target, "nemo.cnf")); err != nil {
 		t.Fatalf("restored nemo.cnf: %v", err)
+	}
+}
+
+func TestArchiveIncludesKVTableFile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbArg := filepath.Join(dir, "src")
+	archive := filepath.Join(dir, "out.nmz")
+	if code := runCLIInput(ctx, []string{"--create", dbArg}, "CREATE TABLE t (id INTEGER PRIMARY KEY)"); code != exitOK {
+		t.Fatalf("create = %d", code)
+	}
+	db, err := engine.Open(dbArg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := engine.KVTableDef{ID: 1, Name: "kv", Columns: []engine.Column{{Name: "v", Type: engine.TypeText}}}
+	st, err := db.KVTableStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(def); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(def, "k", engine.Row{engine.StringValue("x")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := runCLI(ctx, []string{"archive", dbArg, "-o", archive}); code != exitOK {
+		t.Fatalf("archive = %d", code)
+	}
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	found := false
+	for _, f := range zr.File {
+		if f.Name == "main.kv" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("main.kv missing from archive")
 	}
 }

@@ -171,6 +171,7 @@ type DB struct {
 	fifoPageSizeOption int
 	kvMu               sync.Mutex
 	kvEng              *kvEngine
+	kvTable            *KVTableStore
 	logMu              sync.Mutex
 	logEng             *logEngine
 	logEngs            map[string]*logEngine
@@ -1146,6 +1147,12 @@ func (d *DB) Close() error {
 			err = e
 		}
 		d.kvEng = nil
+	}
+	if d.kvTable != nil {
+		if e := d.kvTable.Close(); err == nil {
+			err = e
+		}
+		d.kvTable = nil
 	}
 	for path, eng := range d.logEngs {
 		if e := eng.Close(); err == nil {

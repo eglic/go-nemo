@@ -191,6 +191,15 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [ ] Runtime 指标接入 nss status/web（nss 侧）
 - [ ] 连接参数/池上限从 nss.cnf 抽象层覆盖（nss 侧）
 
+## 0.5 KV 表引擎（进行中）
+
+- [x] `main.kv` 多表 AOF 引擎：PUT/DEL/DELPREFIX/TRUNCATE、TTL、重启回放、archive
+- [x] 行编码：NEMO 标量 + TEXT/BYTEA/DICT；JSON/ARRAY/RANGE 拒绝
+- [x] Key 索引 + OS page cache；每写 fsync
+- [ ] `CREATE KV TABLE` 解析与 master 表注册
+- [ ] SQL DML / `__key/__val/__ttl` 投影 / DICT 路径更新
+- [ ] Compaction、IN MEMORY、可配置 checkpoint/fsync
+
 ## 0.5 backlog（不阻塞 0.4）
 
 - WAL/checkpoint/page cache 下沉、LOG segment bitmap/前缀索引。
