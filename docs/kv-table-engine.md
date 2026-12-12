@@ -8,7 +8,8 @@
 - 文件 `<db>/main.kv`，一个文件可放多张 KV 表；
 - 0.4.1 的 `kv.nm` 是历史原型，不兼容、不读取；
 - 每语句 autocommit；没有跨语句事务；
-- 当前每次写 append 后 `fsync`；checkpoint/fsync 调优、Compaction、IN MEMORY 暂缓。
+- 每次写立即 append；默认每 8 次写做一次 `fsync`（B 语义：返回成功不保证已落盘，崩溃可能丢最近一批）；
+- Compaction 已按垃圾比例触发；IN MEMORY 暂缓。
 
 ## 文件格式
 
@@ -93,10 +94,17 @@ store.TTL(def, key)
 - 不允许列名 `__key`/`__val`/`__ttl`（隐藏列）；
 - 目前列 `Nullable=false` 时拒绝 NULL。
 
+## 文件收敛
+
+- 统计 `fileBytes/liveBytes/garbageBytes`；
+- 自动 Compaction：垃圾占比 >= 50% 且文件 >= 1MiB；
+- 不设 `max_kv_bytes`；`TRUNCATE`/`DROP` 立即回收；
+- 显式 `Compact()` 可随时整理；
+- 文件上界约 `2 × liveBytes + 1MiB`。
+
 ## 未做
 
 - `CREATE KV TABLE` 解析与 master 表注册；
 - SQL 投影/更新 `__key/__val/__ttl`；
 - DICT 路径更新；
-- archive 收录（`main.kv` 待加入）；
-- Compaction、IN MEMORY、可配置 fsync/checkpoint。
+- IN MEMORY、可配置 fsync 批次。

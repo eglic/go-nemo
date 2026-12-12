@@ -26,6 +26,14 @@ const (
 	kvTableMaxKey    = 1024
 	kvTableMaxRow    = 16 << 20
 
+	// kvTableSyncBatch is the default writeback batch. Writes are appended
+	// immediately; fsync happens once per batch. B semantics: acknowledged
+	// writes may be lost on crash, but readers always see applied rows.
+	kvTableSyncBatch = 8
+	// Compaction is ratio-driven; no hard max_kv_bytes.
+	kvTableCompactMin  = int64(1 << 20)
+	kvTableGarbageRate = 50 // percent
+
 	kvTableOpPut       = uint8(1)
 	kvTableOpDel       = uint8(2)
 	kvTableOpDelPrefix = uint8(3)
@@ -52,6 +60,7 @@ type kvTableRowRef struct {
 	offset   int64
 	length   uint32
 	expireAt int64
+	frameLen int64
 }
 
 type kvTableState struct {
@@ -67,6 +76,10 @@ type KVTableStore struct {
 	closed   bool
 	mu       sync.Mutex
 	tables   map[uint64]*kvTableState
+
+	writesSinceSync int
+	liveBytes       int64
+	garbageBytes    int64
 }
 
 func kvTablePath(dir string) string { return filepath.Join(dir, "main.kv") }
@@ -264,20 +277,35 @@ func (s *KVTableStore) replay() error {
 		if expireAt == 0 || expireAt > time.Now().UnixNano() {
 			switch op {
 			case kvTableOpPut:
-				tab.rows[key] = kvTableRowRef{offset: off + kvTableFrameLen + int64(len(key)), length: uint32(valLen), expireAt: expireAt}
+				if old, ok := tab.rows[key]; ok {
+					s.liveBytes -= old.frameLen
+				}
+				ref := kvTableRowRef{offset: off + kvTableFrameLen + int64(len(key)), length: uint32(valLen), expireAt: expireAt, frameLen: int64(consumed)}
+				tab.rows[key] = ref
+				s.liveBytes += ref.frameLen
 			case kvTableOpDel:
-				delete(tab.rows, key)
+				if old, ok := tab.rows[key]; ok {
+					s.liveBytes -= old.frameLen
+					delete(tab.rows, key)
+				}
 			case kvTableOpDelPrefix:
-				for k := range tab.rows {
+				for k, old := range tab.rows {
 					if strings.HasPrefix(k, key) {
+						s.liveBytes -= old.frameLen
 						delete(tab.rows, k)
 					}
 				}
 			case kvTableOpTruncate:
+				for _, old := range tab.rows {
+					s.liveBytes -= old.frameLen
+				}
 				tab.rows = map[string]kvTableRowRef{}
 			}
 		}
 		off += int64(consumed)
+	}
+	if size > s.liveBytes {
+		s.garbageBytes = size - kvTableHeaderLen - s.liveBytes
 	}
 	return nil
 }
@@ -337,13 +365,20 @@ func (s *KVTableStore) Put(def KVTableDef, key string, row Row, expireAt int64) 
 		return fmt.Errorf("KV table is read-only or closed")
 	}
 	start := s.endOffset()
-	if err := s.appendAndSyncLocked(frame); err != nil {
+	if err := s.appendLocked(frame); err != nil {
 		return err
 	}
 	t := s.tableLocked(def.ID)
 	t.def = def
 	off := start + int64(kvTableFrameLen) + int64(len(key))
-	t.rows[key] = kvTableRowRef{offset: off, length: uint32(len(payload)), expireAt: expireAt}
+	if old, ok := t.rows[key]; ok {
+		s.garbageBytes += old.frameLen
+		s.liveBytes -= old.frameLen
+	}
+	ref := kvTableRowRef{offset: off, length: uint32(len(payload)), expireAt: expireAt, frameLen: int64(len(frame))}
+	t.rows[key] = ref
+	s.liveBytes += ref.frameLen
+	s.maybeCompactLocked()
 	return nil
 }
 
@@ -355,11 +390,18 @@ func (s *KVTableStore) endOffset() int64 {
 	return st.Size()
 }
 
-func (s *KVTableStore) appendAndSyncLocked(frame []byte) error {
+func (s *KVTableStore) appendLocked(frame []byte) error {
 	if _, err := s.file.Write(frame); err != nil {
 		return err
 	}
-	return s.file.Sync()
+	s.writesSinceSync++
+	if s.writesSinceSync >= kvTableSyncBatch {
+		if err := s.file.Sync(); err != nil {
+			return err
+		}
+		s.writesSinceSync = 0
+	}
+	return nil
 }
 
 // Get materializes one row. Expired rows are treated as absent.
@@ -375,6 +417,8 @@ func (s *KVTableStore) Get(def KVTableDef, key string) (KVRow, bool, error) {
 		return KVRow{}, false, nil
 	}
 	if ref.expireAt != 0 && ref.expireAt <= time.Now().UnixNano() {
+		s.liveBytes -= ref.frameLen
+		s.garbageBytes += ref.frameLen
 		delete(t.rows, key)
 		return KVRow{}, false, nil
 	}
@@ -406,13 +450,18 @@ func (s *KVTableStore) Delete(def KVTableDef, key string) (bool, error) {
 		return false, nil
 	}
 	if ref.expireAt != 0 && ref.expireAt <= time.Now().UnixNano() {
+		s.liveBytes -= ref.frameLen
+		s.garbageBytes += ref.frameLen
 		delete(t.rows, key)
 		return false, nil
 	}
-	if err := s.appendAndSyncLocked(frame); err != nil {
+	if err := s.appendLocked(frame); err != nil {
 		return false, err
 	}
+	s.liveBytes -= ref.frameLen
+	s.garbageBytes += ref.frameLen + int64(len(frame))
 	delete(t.rows, key)
+	s.maybeCompactLocked()
 	return true, nil
 }
 
@@ -445,14 +494,18 @@ func (s *KVTableStore) DeletePrefix(def KVTableDef, prefix string) (int, error) 
 	if n == 0 {
 		return 0, nil
 	}
-	if err := s.appendAndSyncLocked(frame); err != nil {
+	if err := s.appendLocked(frame); err != nil {
 		return 0, err
 	}
-	for k := range t.rows {
+	s.garbageBytes += int64(len(frame))
+	for k, ref := range t.rows {
 		if strings.HasPrefix(k, prefix) {
+			s.liveBytes -= ref.frameLen
+			s.garbageBytes += ref.frameLen
 			delete(t.rows, k)
 		}
 	}
+	s.maybeCompactLocked()
 	return n, nil
 }
 
@@ -467,11 +520,17 @@ func (s *KVTableStore) Truncate(def KVTableDef) error {
 	if s.closed || s.readOnly {
 		return fmt.Errorf("KV table is read-only or closed")
 	}
-	if err := s.appendAndSyncLocked(frame); err != nil {
+	if err := s.appendLocked(frame); err != nil {
 		return err
 	}
 	t := s.tableLocked(def.ID)
+	s.garbageBytes += int64(len(frame))
+	for _, ref := range t.rows {
+		s.liveBytes -= ref.frameLen
+		s.garbageBytes += ref.frameLen
+	}
 	t.rows = map[string]kvTableRowRef{}
+	s.maybeCompactLocked()
 	return nil
 }
 
@@ -635,4 +694,160 @@ func kvColumnTypeAllowed(t Type) bool {
 		return true
 	}
 	return false
+}
+
+// KVTableStats reports file/space accounting for compaction decisions.
+type KVTableStats struct {
+	FileBytes       int64
+	LiveBytes       int64
+	GarbageBytes    int64
+	WritesSinceSync int
+}
+
+// Stats returns a snapshot of main.kv space accounting.
+func (s *KVTableStore) Stats() KVTableStats {
+	if s == nil {
+		return KVTableStats{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := KVTableStats{LiveBytes: s.liveBytes, GarbageBytes: s.garbageBytes, WritesSinceSync: s.writesSinceSync}
+	if s.file != nil {
+		if fi, err := s.file.Stat(); err == nil {
+			out.FileBytes = fi.Size()
+		}
+	}
+	return out
+}
+
+// Compact rewrites main.kv with only live rows. It is also triggered
+// automatically once the garbage ratio crosses kvTableGarbageRate.
+func (s *KVTableStore) Compact() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.compactLocked()
+}
+
+func (s *KVTableStore) maybeCompactLocked() {
+	if s == nil || s.closed || s.readOnly || s.file == nil {
+		return
+	}
+	size := s.endOffset()
+	if size < kvTableCompactMin {
+		return
+	}
+	if s.garbageBytes*100 < size*kvTableGarbageRate {
+		return
+	}
+	_ = s.compactLocked()
+}
+
+func (s *KVTableStore) compactLocked() error {
+	if s == nil || s.closed || s.readOnly || s.file == nil {
+		return fmt.Errorf("KV table is read-only or closed")
+	}
+	// Flush any pending fsync batch before rewriting.
+	if s.writesSinceSync > 0 {
+		if err := s.file.Sync(); err != nil {
+			return err
+		}
+		s.writesSinceSync = 0
+	}
+	tmp := s.path + ".compact"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	fail := func(e error) error {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return e
+	}
+	if _, err := f.Write(encodeKVTableHeader(time.Now().UnixNano())); err != nil {
+		return fail(err)
+	}
+	newRows := map[uint64]map[string]kvTableRowRef{}
+	var live int64
+	now := time.Now().UnixNano()
+	tableIDs := make([]uint64, 0, len(s.tables))
+	for id := range s.tables {
+		tableIDs = append(tableIDs, id)
+	}
+	sort.Slice(tableIDs, func(i, j int) bool { return tableIDs[i] < tableIDs[j] })
+	for _, id := range tableIDs {
+		tab := s.tables[id]
+		keys := make([]string, 0, len(tab.rows))
+		for k := range tab.rows {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		rows := map[string]kvTableRowRef{}
+		for _, key := range keys {
+			ref := tab.rows[key]
+			if ref.expireAt != 0 && ref.expireAt <= now {
+				continue
+			}
+			payload := make([]byte, ref.length)
+			if _, err := s.file.ReadAt(payload, ref.offset); err != nil {
+				return fail(err)
+			}
+			frame, err := encodeKVTableFrame(kvTableOpPut, id, key, payload, ref.expireAt)
+			if err != nil {
+				return fail(err)
+			}
+			start := live
+			// temp file offset is header + already written live frames
+			off := int64(kvTableHeaderLen) + start + int64(kvTableFrameLen) + int64(len(key))
+			if _, err := f.Write(frame); err != nil {
+				return fail(err)
+			}
+			live += int64(len(frame))
+			rows[key] = kvTableRowRef{offset: off, length: uint32(len(payload)), expireAt: ref.expireAt, frameLen: int64(len(frame))}
+		}
+		newRows[id] = rows
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	old := s.file
+	if err := old.Sync(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := old.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Remove(s.path); err != nil {
+		_ = os.Remove(tmp)
+		// Best effort: reopen the old path so the store stays usable.
+		s.file, _ = os.OpenFile(s.path, os.O_RDWR, 0o644)
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+		s.file, _ = os.OpenFile(s.path, os.O_RDWR, 0o644)
+		return err
+	}
+	nf, err := os.OpenFile(s.path, os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	s.file = nf
+	for id, rows := range newRows {
+		if tab := s.tables[id]; tab != nil {
+			tab.rows = rows
+		}
+	}
+	s.liveBytes = live
+	s.garbageBytes = 0
+	s.writesSinceSync = 0
+	return nil
 }

@@ -3,8 +3,10 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -146,5 +148,48 @@ func TestKVTableRejectsReservedAndJSON(t *testing.T) {
 	}
 	if err := st.Put(def, "k", Row{StringValue("not-int")}, 0); err == nil {
 		t.Fatal("type mismatch accepted")
+	}
+}
+
+func TestKVTableBatchAndCompaction(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st, _ := db.KVTableStore()
+	def := KVTableDef{ID: 9, Name: "cache", Columns: []Column{{Name: "v", Type: TypeText}}}
+	if err := st.Register(def); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("x", 256)
+	for i := 0; i < 6000; i++ {
+		if err := st.Put(def, fmt.Sprintf("k:%06d", i), Row{StringValue(payload)}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := st.Stats(); got.WritesSinceSync != 0 {
+		t.Fatalf("writesSinceSync = %d, want 0 after a multiple of 8", got.WritesSinceSync)
+	}
+	before := st.Stats()
+	if before.FileBytes < kvTableCompactMin {
+		t.Fatalf("test file too small: %+v", before)
+	}
+	if _, err := st.DeletePrefix(def, "k:"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	after := st.Stats()
+	if after.FileBytes >= before.FileBytes {
+		t.Fatalf("compaction did not shrink: before=%d after=%d", before.FileBytes, after.FileBytes)
+	}
+	if after.LiveBytes != 0 || after.GarbageBytes != 0 {
+		t.Fatalf("after compact stats = %+v", after)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "main.kv")); err != nil {
+		t.Fatal(err)
 	}
 }

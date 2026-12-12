@@ -198,7 +198,8 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - [x] Key 索引 + OS page cache；每写 fsync
 - [ ] `CREATE KV TABLE` 解析与 master 表注册
 - [ ] SQL DML / `__key/__val/__ttl` 投影 / DICT 路径更新
-- [ ] Compaction、IN MEMORY、可配置 checkpoint/fsync
+- [x] 默认 8 次写批量 fsync；按 50% 垃圾比例自动 Compaction
+- [ ] IN MEMORY、可配置 fsync 批次
 
 ## 0.5 backlog（不阻塞 0.4）
 
