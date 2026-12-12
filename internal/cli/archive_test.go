@@ -226,3 +226,37 @@ func TestArchiveTruncatedRejected(t *testing.T) {
 		t.Fatalf("source check after truncated archive = %d", code)
 	}
 }
+
+func TestArchiveIncludesNemoConfig(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbArg := filepath.Join(dir, "src")
+	archive := filepath.Join(dir, "out.nmz")
+	if code := runCLIInput(ctx, []string{"--create", dbArg}, "CREATE TABLE t (id INTEGER PRIMARY KEY)"); code != exitOK {
+		t.Fatalf("create = %d", code)
+	}
+	if code := runCLI(ctx, []string{"archive", dbArg, "-o", archive}); code != exitOK {
+		t.Fatalf("archive = %d", code)
+	}
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range zr.File {
+		if f.Name == "nemo.cnf" {
+			found = true
+		}
+	}
+	_ = zr.Close()
+	if !found {
+		t.Fatal("nemo.cnf missing from archive")
+	}
+	target := filepath.Join(dir, "restored")
+	if code := runCLI(ctx, []string{"extract", archive, "-o", target}); code != exitOK {
+		t.Fatalf("extract = %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(target, "nemo.cnf")); err != nil {
+		t.Fatalf("restored nemo.cnf: %v", err)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
+	nemo "git.ziima.cn/eglic/nss-nemo/nemo"
 )
 
 const driverName = "nss-nemo"
@@ -28,11 +29,20 @@ func init() {
 type driver struct{}
 
 func (driver) Open(name string) (sqldriver.Conn, error) {
-	h, err := acquire(name)
+	dir, err := normalizeDSN(name)
 	if err != nil {
 		return nil, err
 	}
-	return &conn{h: h}, nil
+	rt, err := nemo.OpenRuntime(dir, engine.OpenOptions{})
+	if err != nil {
+		return nil, err
+	}
+	nc, err := rt.Acquire(context.Background())
+	if err != nil {
+		_ = rt.Close()
+		return nil, err
+	}
+	return &conn{rt: rt, nc: nc}, nil
 }
 
 // DSN is either a directory path, "file:<path>" or "nss-nemo://<path>".
@@ -46,52 +56,9 @@ func normalizeDSN(name string) (string, error) {
 	return filepath.Abs(s)
 }
 
-type handle struct {
-	dir  string
-	db   *engine.DB
-	refs int
-}
-
-var registry = struct {
-	sync.Mutex
-	m map[string]*handle
-}{m: make(map[string]*handle)}
-
-func acquire(name string) (*handle, error) {
-	dir, err := normalizeDSN(name)
-	if err != nil {
-		return nil, err
-	}
-	registry.Lock()
-	defer registry.Unlock()
-	if h, ok := registry.m[dir]; ok {
-		h.refs++
-		return h, nil
-	}
-	db, err := engine.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	h := &handle{dir: dir, db: db, refs: 1}
-	registry.m[dir] = h
-	return h, nil
-}
-
-func release(h *handle) error {
-	registry.Lock()
-	h.refs--
-	if h.refs > 0 {
-		registry.Unlock()
-		return nil
-	}
-	delete(registry.m, h.dir)
-	registry.Unlock()
-	return h.db.Close()
-}
-
 type conn struct {
-	h  *handle
-	tx *engine.Tx
+	rt *nemo.Runtime
+	nc *nemo.Conn
 }
 
 func (c *conn) Prepare(query string) (sqldriver.Stmt, error) {
@@ -99,11 +66,16 @@ func (c *conn) Prepare(query string) (sqldriver.Stmt, error) {
 }
 
 func (c *conn) Close() error {
-	if c.tx != nil {
-		_ = c.tx.Rollback()
-		c.tx = nil
+	if c.nc != nil {
+		_ = c.nc.Close()
+		c.nc = nil
 	}
-	return release(c.h)
+	if c.rt != nil {
+		err := c.rt.Close()
+		c.rt = nil
+		return err
+	}
+	return nil
 }
 
 func (c *conn) Begin() (sqldriver.Tx, error) {
@@ -114,18 +86,13 @@ func (c *conn) BeginTx(ctx context.Context, opts sqldriver.TxOptions) (sqldriver
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if c.tx != nil {
-		return nil, errors.New("a transaction is already active on this connection")
-	}
 	if opts.ReadOnly {
 		return nil, errors.New("read-only transactions are not supported yet")
 	}
-	tx, err := c.h.db.Begin()
-	if err != nil {
+	if err := c.nc.Begin(ctx); err != nil {
 		return nil, err
 	}
-	c.tx = tx
-	return &txWrapper{c: c, tx: tx}, nil
+	return &txWrapper{c: c}, nil
 }
 
 func (c *conn) Ping(ctx context.Context) error {
@@ -141,15 +108,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []sqldriver.
 }
 
 func (c *conn) exec(ctx context.Context, query string, args []any) (sqldriver.Result, error) {
-	var (
-		res engine.Result
-		err error
-	)
-	if c.tx != nil {
-		res, err = c.tx.Exec(ctx, query, args)
-	} else {
-		res, err = c.h.db.Exec(ctx, query, args)
-	}
+	res, err := c.nc.Exec(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
@@ -157,15 +116,7 @@ func (c *conn) exec(ctx context.Context, query string, args []any) (sqldriver.Re
 }
 
 func (c *conn) query(ctx context.Context, query string, args []any) (sqldriver.Rows, error) {
-	var (
-		rs  engine.ResultSet
-		err error
-	)
-	if c.tx != nil {
-		rs, err = c.tx.Query(ctx, query, args)
-	} else {
-		rs, err = c.h.db.Query(ctx, query, args)
-	}
+	rs, err := c.nc.Query(ctx, query, args)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +250,6 @@ func toDriverValue(v engine.Value) (sqldriver.Value, error) {
 type txWrapper struct {
 	mu   sync.Mutex
 	c    *conn
-	tx   *engine.Tx
 	done bool
 }
 
@@ -310,9 +260,7 @@ func (t *txWrapper) Commit() error {
 		return errors.New("transaction already finished")
 	}
 	t.done = true
-	err := t.tx.Commit()
-	t.c.tx = nil
-	return err
+	return t.c.nc.Commit(context.Background())
 }
 
 func (t *txWrapper) Rollback() error {
@@ -322,9 +270,7 @@ func (t *txWrapper) Rollback() error {
 		return errors.New("transaction already finished")
 	}
 	t.done = true
-	err := t.tx.Rollback()
-	t.c.tx = nil
-	return err
+	return t.c.nc.Rollback(context.Background())
 }
 
 func namedToAny(args []sqldriver.NamedValue) []any {

@@ -182,6 +182,15 @@ SQLite 挂载上限、动态归档、Go 宿主函数注入、多 space 架构 Ph
 - 复合索引至少需要最左等值前缀；无前缀范围仍走扫描。
 - 显式事务 INSERT 唯一性仍是全表键集路径；批量 INSERT 的树查找未批量化（0.5 优化项）。
 
+## 0.5 脚本数据层底座（nss-nemo 侧，已开始）
+
+- [x] 新建库生成 `nemo.cnf`；读取/软链跟随/连接参数覆盖/archive 解引用
+- [x] `nemo.Runtime`：每目录共享 engine、引用计数、串行执行器、逻辑连接
+- [x] Managed `database/sql` driver 改走 Runtime
+- [x] `exclusive` 维护驱动：绕过 Runtime 直接打开 engine，受目录锁互斥
+- [ ] Runtime 指标接入 nss status/web（nss 侧）
+- [ ] 连接参数/池上限从 nss.cnf 抽象层覆盖（nss 侧）
+
 ## 0.5 backlog（不阻塞 0.4）
 
 - WAL/checkpoint/page cache 下沉、LOG segment bitmap/前缀索引。

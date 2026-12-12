@@ -40,7 +40,18 @@ nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
 nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 ```
 
-裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`（NEMO）、`main.jb`（JSON）、`main.mq`（FIFO）、`main.lg`（LOG）、`kv.nm`（KV AOF）、自定义 tablespace 文件（`<space>.nm/.jb/.mq/.lg`）、`master.ms`（MST1 注册表 + M WAL）、`master.nm`（32B checkpoint 指针）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`（NEMO）、`main.jb`（JSON）、`main.mq`（FIFO）、`main.lg`（LOG）、`kv.nm`（KV AOF）、自定义 tablespace 文件（`<space>.nm/.jb/.mq/.lg`）、`master.ms`（MST1 注册表 + M WAL）、`master.nm`（32B checkpoint 指针）、`nemo.cnf`（数据库参数）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`（KV 规划 `K*`），`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
+
+### nemo.cnf
+
+新建数据库时自动生成 `<db>/nemo.cnf`，用于保存数据库级默认参数；已有库没有该文件时按内置默认运行，不自动补写。
+
+- 支持把 `nemo.cnf` 换成软链（Windows symlink/junction、Linux/macOS symlink），读取时按平台语义跟随；链接断开/目标不存在会报错，不静默回退。
+- 语法是 nemo 自己的最小块/键值语法：`nemo { page_size : 8192; pool { max_active : 32 } }`；支持 `#`/`//` 注释、`:` 或 `=`，未知键报错。
+- 优先级：内置默认 < `nemo.cnf` < 连接参数/OpenOptions；页大小最终以数据文件 header 为准。
+- 可配置：页大小（创建期）、`auto_mount_sqlite`、`row_window_capacity`、`persist_versions`、池参数 `max_active`/`acquire_timeout`/`hold_timeout`/`tx_timeout`。
+- 进程级 `NEMO_CACHE_SIZE`/`JSON_CACHE_SIZE`/`FIFO_CACHE_SIZE` 仍走环境变量，不进入 nemo.cnf。
+- `archive` 会把 `nemo.cnf` 解引用后按普通文件打入归档；恢复后是本地配置副本，不保留原软链。
 
 `.db` 文件会在打开时自动挂载为同名 schema，例如 `region.db` 提供 `region.region_a`。文件必须满足：扩展名 `.db`、不以 `.` 开头、不是 SQL 关键字，且不是 `main/public/master/meta/metadata/data/catalog/volumn/volume/user/role`。外部 schema 只读（SQL 写入被拒绝），挂载在打开数据库时完成；`.db` 文件的写入由 SQLite
 driver/应用自己负责，改完用 `remount`（或重新打开数据库）刷新表/列与行缓存。表在首次查询时物化。

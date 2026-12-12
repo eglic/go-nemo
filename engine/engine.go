@@ -110,6 +110,7 @@ func (rs *ResultSet) ensureColumnTypes() {
 // DB is an embedded database handle; it is safe for concurrent use.
 type DB struct {
 	dir        string
+	nemoConfig NemoConfig
 	nemo       *nemoSpace
 	nemoSpaces map[string]*nemoSpace
 	mu         sync.RWMutex
@@ -289,6 +290,13 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if opts.ReadOnly && fresh {
 		return fail(wrapError(ErrorNotFound, ErrNotFound, "database %q does not exist", dir))
 	}
+	cfg, _, cfgErr := ReadNemoConfig(dir)
+	if cfgErr != nil {
+		return fail(cfgErr)
+	}
+	eagerJSON := opts.JSONPageSize > 0
+	eagerFifo := opts.FifoPageSize > 0
+	opts = mergeNemoConfig(opts, cfg)
 	var pf *PagedFile
 	var err error
 	if fresh {
@@ -306,6 +314,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	configurePageCache(pf, "nemo")
 	d := &DB{
 		dir:                dir,
+		nemoConfig:         cfg,
 		nemo:               &nemoSpace{name: "main", file: "main.nm", pageSize: pf.pageSize, pf: pf},
 		nemoSpaces:         make(map[string]*nemoSpace),
 		tables:             make(map[string]*Table),
@@ -466,13 +475,18 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	}
 	// 新建库时显式指定了 JsonPageSize：立刻建出空的 json.nm，让页大小随文件
 	// header 持久化，后续会话无需再传 DSN 选项。
-	if fresh && !opts.ReadOnly && opts.JSONPageSize > 0 {
+	if fresh && !opts.ReadOnly && eagerJSON {
 		if _, err := d.JSONEngine(); err != nil {
 			return cleanup(err)
 		}
 	}
-	if fresh && !opts.ReadOnly && opts.FifoPageSize > 0 {
+	if fresh && !opts.ReadOnly && eagerFifo {
 		if _, err := d.FIFOEngine(); err != nil {
+			return cleanup(err)
+		}
+	}
+	if fresh && !opts.ReadOnly {
+		if err := writeDefaultNemoConfig(dir); err != nil {
 			return cleanup(err)
 		}
 	}
@@ -1174,3 +1188,29 @@ func (d *DB) Close() error {
 
 // EngineVersion is exposed to the CLI, web console and drivers.
 func EngineVersion() string { return engineVersionString }
+
+// NemoConfig returns the database-level configuration snapshot.
+func (d *DB) NemoConfig() NemoConfig { return d.nemoConfig }
+
+// mergeNemoConfig lets explicit non-zero open options override nemo.cnf.
+func mergeNemoConfig(opts OpenOptions, cfg NemoConfig) OpenOptions {
+	if opts.NemoPageSize == 0 {
+		opts.NemoPageSize = cfg.PageSize
+	}
+	if opts.JSONPageSize == 0 {
+		opts.JSONPageSize = cfg.JSONPageSize
+	}
+	if opts.FifoPageSize == 0 {
+		opts.FifoPageSize = cfg.FifoPageSize
+	}
+	if !opts.AutoMountSQLiteSet {
+		opts.AutoMountSQLite = cfg.AutoMountSQLite
+	}
+	if opts.RowWindowCapacity == 0 {
+		opts.RowWindowCapacity = cfg.RowWindowCapacity
+	}
+	if cfg.PersistVersions {
+		opts.PersistVersions = true
+	}
+	return opts
+}

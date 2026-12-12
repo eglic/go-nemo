@@ -50,7 +50,9 @@ flowchart LR
 | `engine/wal.go` | WAL 段、记录、analysis/redo/undo、checkpoint |
 | `engine/engine.go` | 打开/关闭、刷页、checkpoint、恢复入口 |
 | `engine/engine_nemo_state.go` | state v8：注释、长度、ARRAY 元素类型、复合约束、ENUM、JSON 原型 |
-| `driver` | `database/sql` 适配、DSN、进程内句柄 registry |
+| `nemo` | 每目录共享 Runtime：engine.DB、引用计数、串行执行器、逻辑连接 |
+| `exclusive` | 维护专用独占入口：绕过 Runtime 直接打开 engine |
+| `driver` | Managed `database/sql` 适配：DSN、Runtime 逻辑连接 |
 | `internal/cli`、`internal/web` | 命令行与本地 Web 控制台 |
 
 ## 关键流程
