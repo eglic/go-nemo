@@ -86,6 +86,11 @@ func (r *Runtime) Path() string { return r.dir }
 // Config returns the database configuration snapshot.
 func (r *Runtime) Config() engine.NemoConfig { return r.cfg }
 
+// Engine exposes the underlying engine for metadata/inspection bridges. It must
+// not be handed to scripts or maintenance code; exclusive maintenance uses the
+// exclusive package.
+func (r *Runtime) Engine() *engine.DB { return r.db }
+
 // Close releases one OpenRuntime reference. The engine closes after the last
 // reference and all logical connections are done.
 func (r *Runtime) Close() error {
