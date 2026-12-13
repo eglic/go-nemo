@@ -9,13 +9,14 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 
 > 仓库名和可执行文件名仍为 `nss-nemo`；程序内显示名统一为 **nemo**。
 
-> 当前为 0.4 开发线，尚未达到生产可用标准。
+> 当前为 0.4 开发线（发布标签 v0.4.1），0.5 的脚本数据层底座与 KV 表引擎已落地；SQL 可见版本仍为
+> `nemo/0.4.0`，尚未随发布标签更新。不建议直接承载生产数据。
 
 ## 特性
 
 | 能力 | 说明 |
 | --- | --- |
-| SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING |
+| SQL | DDL、DML、JOIN、聚合、窗口、集合运算、UPSERT、RETURNING；`STARTSWITH` / `ENDSWITH` |
 | 事务 | 快照隔离、savepoint；先写 WAL 再发布 |
 | 存储 | NEMO 表：自有 8KB 页格式 `main.nm`，单行须放进一个表页（约 8KB，超出报错）；JSON 引擎：`main.jb` + 文档 chunk 链；FIFO 引擎：`main.mq`（默认 1KB 页）+ 队列；KV 表引擎：`main.kv` 多表 AOF |
 | 完整性 | 主键、单列/复合 UNIQUE、复合 PRIMARY KEY、NOT NULL、外键、列级 CHECK |
@@ -291,20 +292,49 @@ inventory.db   -> inventory schema
 
 简单单表 SELECT 的投影、WHERE、ORDER BY、LIMIT/OFFSET 会下推到 SQLite；复杂查询可能回退到物化。
 
-## 当前边界
+## 当前边界（0.4 冻结）
 
 - 单进程、本地目录；默认独占锁，多进程不能同时打开。
-- 表级 CHECK 解析但暂不执行；列级 CHECK 有效。
-- `VALUES` 中的标量子查询暂不支持。
-- `INSERT ... DEFAULT VALUES` 不支持。
-- 没有存储过程；不支持连接级或过程式 `IF ... ELSE`，只有 `CASE` 表达式。
-- 没有复合索引；复合唯一性为 CHECK 语义。
+- 表级 CHECK 解析但暂不执行；列级 CHECK 有效。`VALUES` 中的标量子查询与 `INSERT ... DEFAULT VALUES` 不支持。
+- 没有存储过程；不支持连接级或过程式 `IF ... ELSE`，只有 `CASE` 表达式。函数 DDL 只有元数据，SQL 函数不执行；全局 Go builtin 已登记 master。
+- 复合索引至少需要最左等值前缀，无前缀范围仍走扫描；复合唯一性为 CHECK 语义。
+- `master.ms` 是完整快照 WAL，不是逐操作 WAL。archive 按扩展名扫描，可能误收同目录同名文件。
+- LOG 复杂 SELECT 仍物化，只有简单时间/分页下推；LOG segment bitmap / 前缀索引未做。
+- 跨引擎移动明确不支持；FIFO 表仍限 main schema；NEMO 不同 schema 的同名裸表仍受旧格式守卫拒绝。
+- WAL / checkpoint / page cache 未进一步下沉。显式事务 INSERT 唯一性仍走全表键集，批量 INSERT 树查找未批量化。
 - JSON 集合不支持显式事务（单文档原子）；CLI/Web 的列表、导出与浏览支持仍在补齐。
 - ENUM/SEQUENCE 当前是数据库级，不是 schema 级。
-- 不提供 Python 绑定/C ABI。
-- 不建议直接承载生产数据。
+- 不提供 Python 绑定 / C ABI；不建议直接承载生产数据。
 
-完整待办见 [SQL 待办](docs/sql-todo.md)。
+SQL 层未实现与受限能力见 [SQL 待办](docs/sql-todo.md)。开发线与验收状态见下节。
+
+## 开发状态与路线图
+
+版本线：0.4 已冻结并发布 v0.4.1；0.5 侧重脚本数据层底座与 KV 引擎。
+0.4 不承诺旧库/旧格式迁移，删除重建优先；跨引擎表移动、表分区不在范围。
+
+### 0.4 已完成
+
+- 多 space 架构（Phase 1–5）：`SpaceRef` / `TableRef` / `SpaceManager`，路由由 `Table.pf` 承载；NEMO / JSON / FIFO 各自独立 catalog / WAL / checkpoint，VACUUM 与恢复按 space；空间稳定 ID 不复用，删除前做全空检查。
+- LOG 引擎：AOF + segment 标记、隐藏 `__timestamp` / `__seq`、ROTATE 同文件与跨 space 分批可重入、archive 链与部分复制检测；50 万 / 100 万行压测通过。
+- master.ms：MST1 v1 二进制、`M*.wal` 快照追加 + checkpoint，tables / types / sequences / functions 注册表 payload v2；DDL version 递增，master 与 space 文件做过 DDL 原子性崩溃注入。
+- SQLite 挂载：默认 2、上限 12、0 关闭；独立内存 schema + external space，只读下推，REMOUNT 刷新。
+- SQL 规则：CREATE / DROP / ALTER / FORMAT SPACE|TABLESPACE，CREATE SCHEMA ... INTO ... SPACE，DDL 全空定义与 FORMAT 物理重建统一。
+- 归档与运维：archive v8 动态收集 `.ms/.nm/.jb/.mq/.lg/.kv`，master/local catalog 校验与 orphan 告警，Web 空间页 / `.spaces` / `info` 统计。
+- 性能与验收：页缓存按引擎字节预算、复合索引最左前缀下推、B+ 树增量维护、JSON slab / 紧凑编码 v3；`go test -race`、fuzz、崩溃注入每轮验证，基线见 [性能](docs/performance.md)。
+
+### 0.5 进行中
+
+- 脚本数据层底座（nss-nemo 侧）：`nemo.cnf`（软链跟随、参数覆盖、archive 解引用）、`nemo.Runtime`（每目录共享 engine、引用计数、串行执行器、逻辑连接）、Managed `database/sql` driver、`exclusive` 维护驱动均已落地；nss status 已展示 `nemo.runtime.*` 指标。连接参数 / 池上限由用户直接维护数据库目录下的 `nemo.cnf`，nss.cnf 不自动覆盖。
+- KV 表引擎：`main.kv` 多表 AOF（PUT / DEL / DELPREFIX / TRUNCATE、TTL、重启回放、archive）、`__key/__val/__ttl` 投影、DICT 路径更新、垃圾比例自动 Compaction、`KV_FSYNC_GATE` / `KV_GARBAGE_PERCENT` 配置均已落地；`IN MEMORY` 与用户二级索引按决策不做。`__key` 支持 `STARTSWITH` / `ENDSWITH`。
+
+### 0.5 backlog（不阻塞 0.4）
+
+- WAL / checkpoint / page cache 下沉；LOG segment bitmap 与前缀索引。
+- 空间改名 / 迁移；显式事务 INSERT 唯一性 pending 键集、批量 INSERT 树查找批量化、DELETE / 大批量提交成本。
+- 索引-only 扫描、复合索引无前缀范围、缓存内存上限。
+
+仓库内不维护临时 TODO 清单；路线图与边界归并到本节，SQL 细节留在 `docs/sql-todo.md`。
 
 ## 文档
 
@@ -335,3 +365,4 @@ MIT，见 [LICENSE](LICENSE)。
 | 2026-12-07 | 0.4 | CLI/Web 合并主线，移除 Python 绑定与旧分支 |
 | 2026-12-08 | 0.4 | SQLite 只读下推、CHECKPOINT、state v7、ENUM、JSON TABLE |
 | 2026-12-08 | 0.4 | metadata 虚拟 schema、SQL Shell、口令盐与哈希函数、Web 帮助/高亮 |
+| 2026-12-09 | 0.4.1 | 0.4 收口验收：50 万行基准、崩溃注入、fuzz、多 space 回归；发布标签 v0.4.1 |
