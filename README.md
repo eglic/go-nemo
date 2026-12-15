@@ -35,7 +35,7 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 go test ./...
 go vet ./...
 
-go build -o nss-nemo ./cmd/nss-nemo
+go build -o nss-nemo ./cmd/nemo
 ./nss-nemo --create ./data/mydb
 ./nss-nemo ./data/mydb
 ```

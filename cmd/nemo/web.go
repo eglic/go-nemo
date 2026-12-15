@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"time"
 
+	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/web"
 	"git.ziima.cn/eglic/nss-nemo/engine"
-	"git.ziima.cn/eglic/nss-nemo/internal/web"
 )
 
 func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {

@@ -53,7 +53,7 @@ flowchart LR
 | `nemo` | 每目录共享 Runtime：engine.DB、引用计数、串行执行器、逻辑连接 |
 | `exclusive` | 维护专用独占入口：绕过 Runtime 直接打开 engine |
 | `driver` | Managed `database/sql` 适配：DSN、Runtime 逻辑连接 |
-| `internal/cli`、`internal/web` | 命令行与本地 Web 控制台 |
+| `cmd/nemo`、`cmd/nemo/web` | 命令行与本地 Web 控制台 |
 
 ## 关键流程
 

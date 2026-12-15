@@ -30,7 +30,7 @@ func testServer(t *testing.T) (*Server, func()) {
 	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (1, 'a'), (2, 'b')", nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		_ = db.Close()
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestJSONCollectionPages(t *testing.T) {
 	if _, err := db.Exec(ctx, `CREATE INDEX c_name ON c ($.name)`, nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestJSONReadOnlyWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
-	srv, err := New(Config{DB: ro, Dir: dir, Bind: "127.0.0.1", Port: 0, ReadOnly: true, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: ro, Dir: dir, Bind: "127.0.0.1", Port: 0, ReadOnly: true, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestJSONTablePagePagination(t *testing.T) {
 	if _, err := db.Exec(ctx, insert.String(), nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestFIFOCollectionPages(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO q (id,name) VALUES (1,'a'),(2,'b')`, nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +457,7 @@ func TestFIFOReadOnlyWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ro.Close()
-	srv, err := New(Config{DB: ro, Dir: dir, Bind: "127.0.0.1", Port: 0, ReadOnly: true, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: ro, Dir: dir, Bind: "127.0.0.1", Port: 0, ReadOnly: true, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,7 @@ func TestLogTablePage(t *testing.T) {
 	if _, err := db.Exec(ctx, "INSERT INTO demo_log (id, level, message) VALUES (1, 'info', 'hello')", nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +524,7 @@ func TestSchemaPageListsDefaultAndOtherSpaces(t *testing.T) {
 	if _, err := db.Exec(ctx, "CREATE TABLE c (id INTEGER) IN NEMO SPACE ns", nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestTablePageShowsColumnDetails(t *testing.T) {
 	if _, err := db.Exec(ctx, "CREATE TABLE cols (id BIGINT PRIMARY KEY AUTOINCREMENT, code VARCHAR(16) UNIQUE NOT NULL DEFAULT 'x', n INTEGER)", nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +583,7 @@ func TestKVTablePages(t *testing.T) {
 	if _, err := db.Exec(ctx, "INSERT INTO kv (__key, v, n) VALUES ('k','x',1)", nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "web")})
+	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		t.Fatal(err)
 	}

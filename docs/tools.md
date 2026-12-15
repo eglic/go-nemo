@@ -15,8 +15,8 @@
 在仓库根目录执行：
 
 ```bash
-go build -o nss-nemo ./cmd/nss-nemo
-go test ./internal/cli
+go build -o nss-nemo ./cmd/nemo
+go test ./cmd/nemo
 ```
 
 Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
@@ -229,7 +229,7 @@ CLI 已合并到主线 0.4。当前状态：
 | `web` | 可用 | 页面、查询历史与只读控制 |
 | `Tx.InsertRows` | 待主线 | 用于多 batch 原子导入 |
 
-已知验证：`go test ./internal/cli`、`go test ./...` 通过；已冒烟验证 shell、dump SQL/CSV、SQL 回放、CSV 导入、事务回滚/提交、archive/extract、info 与 vacuum。
+已知验证：`go test ./cmd/nemo`、`go test ./...` 通过；已冒烟验证 shell、dump SQL/CSV、SQL 回放、CSV 导入、事务回滚/提交、archive/extract、info 与 vacuum。
 
 ## 已知限制
 
@@ -251,7 +251,7 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 
 | 现象 | 处理 |
 | --- | --- |
-| `command not found` | 用 `go build -o nss-nemo ./cmd/nss-nemo` 或加 `./` 前缀 |
+| `command not found` | 用 `go build -o nss-nemo ./cmd/nemo` 或加 `./` 前缀 |
 | `database is locked` | 另一个进程持有锁；退出对方进程或换数据库 |
 | `unexpected trailing token` | 当前引擎语法限制，拆成单条语句或用 `-f` |
 | `load` 列数不匹配 | 检查 `--header`、`--null` 与表列顺序 |
