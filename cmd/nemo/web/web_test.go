@@ -13,8 +13,42 @@ import (
 	"strings"
 	"testing"
 
+	"git.ziima.cn/eglic/nss-core/fence"
+	httpd "git.ziima.cn/eglic/nss-core/httpd"
+	"git.ziima.cn/eglic/nss-core/httpd/render"
+	"git.ziima.cn/eglic/nss-core/httpd/server"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
+
+func testHandler(t *testing.T, s *Server) http.Handler {
+	t.Helper()
+	refs := httpd.RefSources{"web": s.WebFS()}
+	wfs := fence.NewEmpty()
+	wfs.SetSourceResolver(refs)
+	if err := wfs.MountReadonly("/db", s.cfg.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := wfs.MountReadonly("/assets", "embed+web://assets"); err != nil {
+		t.Fatal(err)
+	}
+	sv := server.NewServer(server.WithPrefix(s.Prefix()))
+	st := sv.DefaultSite()
+	st.SetDocRoot(wfs)
+	st.SetRefResolver(refs)
+	st.AddIndexFile("index.html")
+	rd, ok := st.GetRender("html").(*render.HTMLRender)
+	if !ok {
+		t.Fatal("html 渲染器不可用")
+	}
+	if err := rd.SetTemplateRoot("embed+web:/"); err != nil {
+		t.Fatal(err)
+	}
+	rd.SetShared("head.html", "menu.html", "foot.html")
+	if err := s.Mount(st); err != nil {
+		t.Fatal(err)
+	}
+	return sv.Handler()
+}
 
 func testServer(t *testing.T) (*Server, func()) {
 	t.Helper()
@@ -41,7 +75,7 @@ func testServer(t *testing.T) (*Server, func()) {
 func TestPagesAndAPIQuery(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
-	h := srv.Routes()
+	h := testHandler(t, srv)
 	for _, path := range []string{"/", "/spaces", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal", "/help"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
@@ -162,10 +196,27 @@ func TestPrefixNormalization(t *testing.T) {
 	}
 }
 
+func TestPrefixServing(t *testing.T) {
+	srv, done := testServer(t)
+	defer done()
+	srv.cfg.Prefix = "/nss"
+	h := testHandler(t, srv)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nss/api/ping", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/nss/api/ping = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("/api/ping without prefix = %d, want 404", rec.Code)
+	}
+}
+
 func TestPingAndFolderTraversal(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
-	h := srv.Routes()
+	h := testHandler(t, srv)
 	req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -193,13 +244,13 @@ func TestEmbeddedWebSource(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
+	testHandler(t, srv).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("embedded home = %d: %s", rec.Code, rec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodGet, "/assets/img/favicon.png", nil)
 	rec = httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
+	testHandler(t, srv).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
 		t.Fatalf("embedded favicon = %d, %d bytes", rec.Code, rec.Body.Len())
 	}
@@ -248,7 +299,7 @@ func TestJSONCollectionPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.Routes()
+	h := testHandler(t, srv)
 
 	req := httptest.NewRequest(http.MethodGet, "/db/main", nil)
 	rec := httptest.NewRecorder()
@@ -319,7 +370,7 @@ func TestJSONReadOnlyWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.Routes()
+	h := testHandler(t, srv)
 
 	req := httptest.NewRequest(http.MethodGet, "/db/main", nil)
 	rec := httptest.NewRecorder()
@@ -391,7 +442,7 @@ func TestJSONTablePagePagination(t *testing.T) {
 	if rows[0][0] != "101" {
 		t.Fatalf("page starts at %q, want 101", rows[0][0])
 	}
-	h := srv.Routes()
+	h := testHandler(t, srv)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/c?offset=200", nil))
 	if rec.Code != http.StatusOK {
@@ -422,7 +473,7 @@ func TestFIFOCollectionPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.Routes()
+	h := testHandler(t, srv)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") || !strings.Contains(rec.Body.String(), "q") {
@@ -461,7 +512,7 @@ func TestFIFOReadOnlyWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.Routes()
+	h := testHandler(t, srv)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") {
@@ -492,7 +543,7 @@ func TestLogTablePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.Routes()
+	h := testHandler(t, srv)
 	for _, path := range []string{"/db/main", "/db/main/demo_log"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -529,7 +580,7 @@ func TestSchemaPageListsDefaultAndOtherSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	testHandler(t, srv).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("schema page = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -557,7 +608,7 @@ func TestTablePageShowsColumnDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/cols", nil))
+	testHandler(t, srv).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/cols", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("table page = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -587,7 +638,7 @@ func TestKVTablePages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.Routes()
+	h := testHandler(t, srv)
 	for _, path := range []string{"/db/main", "/db/main/kv", "/spaces"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

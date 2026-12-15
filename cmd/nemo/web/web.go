@@ -3,7 +3,6 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +20,8 @@ import (
 	"time"
 
 	httpd "git.ziima.cn/eglic/nss-core/httpd"
-	httpdrender "git.ziima.cn/eglic/nss-core/httpd/render"
+	"git.ziima.cn/eglic/nss-core/httpd/req"
+	coresite "git.ziima.cn/eglic/nss-core/httpd/site"
 	"git.ziima.cn/eglic/nss-core/result"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 	webassets "git.ziima.cn/eglic/nss-nemo/web"
@@ -42,7 +42,6 @@ type Config struct {
 type Server struct {
 	cfg      Config
 	webFS    fs.FS
-	rd       httpd.Render
 	history  *History
 	shutdown sync.Once
 }
@@ -172,15 +171,11 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	rd := &httpdrender.HTMLRender{
-		FS:     webFS,
-		Shared: []string{"head.html", "menu.html", "foot.html"},
-	}
 	h, err := newHistory(cfg.Dir)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{cfg: cfg, webFS: webFS, rd: rd, history: h}, nil
+	return &Server{cfg: cfg, webFS: webFS, history: h}, nil
 }
 
 func (s *Server) URL() string {
@@ -191,35 +186,54 @@ func (s *Server) URL() string {
 	return fmt.Sprintf("http://%s:%d%s", host, s.cfg.Port, s.cfg.Prefix)
 }
 
-func (s *Server) Routes() http.Handler {
-	mux := http.NewServeMux()
-	add := func(pattern string, fn func(*httpd.Ctx) *result.Result) {
-		node := httpd.Terminal(fn)
-		mux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = httpd.Serve(node, w, r, httpd.Options{}, s.rd)
-		}))
+// WebFS 返回模板/静态资源的已定根文件系统（embed 或 --dev 目录）。
+func (s *Server) WebFS() fs.FS { return s.webFS }
+
+// Prefix 返回归一化后的 URL 前缀。
+func (s *Server) Prefix() string { return s.cfg.Prefix }
+
+// Mount 把页面与 API 处理器注册进 Site：静态路径走 Tag（AddNativeHandler），
+// /db 的动态路径走 Site Mount 模式。
+func (s *Server) Mount(target *coresite.Site) error {
+	if target == nil {
+		return errors.New("站点为空")
 	}
-	add("/", s.handleIndex)
-	add("/query", s.handleQuery)
-	add("/events", s.handleEvents)
-	add("/folder", s.handleFolder)
-	add("/help", s.handleHelp)
-	add("/spaces", s.handleSpaces)
-	add("/db/", s.handleDB)
-	add("/api/query", s.handleAPIQuery)
-	add("/api/history/pin", s.handleHistoryPin)
-	add("/api/history/delete", s.handleHistoryDelete)
-	add("/api/ping", s.handlePing)
-	add("/api/shutdown", s.handleShutdown)
-	assets, err := fs.Sub(s.webFS, "assets")
-	if err != nil {
-		panic(err)
+	static := []struct {
+		path string
+		h    func(*httpd.Ctx) *result.Result
+	}{
+		{"/", s.handleIndex},
+		{"/query", s.handleQuery},
+		{"/events", s.handleEvents},
+		{"/folder", s.handleFolder},
+		{"/help", s.handleHelp},
+		{"/spaces", s.handleSpaces},
+		{"/db", s.handleDB},
+		{"/api/query", s.handleAPIQuery},
+		{"/api/history/pin", s.handleHistoryPin},
+		{"/api/history/delete", s.handleHistoryDelete},
+		{"/api/ping", s.handlePing},
+		{"/api/shutdown", s.handleShutdown},
 	}
-	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(assets))))
-	if s.cfg.Prefix == "" {
-		return mux
+	for _, rt := range static {
+		if err := target.AddNativeHandler(rt.path, httpd.HandlerFunc(rt.h)); err != nil {
+			return err
+		}
 	}
-	return http.StripPrefix(s.cfg.Prefix, mux)
+	mounts := []struct {
+		name string
+		path string
+		h    func(*httpd.Ctx) *result.Result
+	}{
+		{"db-schema", "/db/{sn}", s.handleDB},
+		{"db-table", "/db/{sn}/{sn}", s.handleDB},
+	}
+	for _, m := range mounts {
+		if err := target.MountModule(coresite.Mount{Name: m.name, Type: "handler", Path: m.path, Handler: httpd.HandlerFunc(m.h)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) pageData(title, active string) pageData {
@@ -417,7 +431,11 @@ func (s *Server) handleSpaces(c *httpd.Ctx) *result.Result {
 
 func (s *Server) handleDB(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
-	rest := strings.TrimPrefix(r.URL.Path, "/db/")
+	orig := req.OriginalPath(r)
+	if orig == "" {
+		orig = r.URL.Path
+	}
+	rest := strings.TrimPrefix(strings.TrimPrefix(orig, "/db"), "/")
 	parts := strings.Split(rest, "/")
 	if len(parts) == 0 || parts[0] == "" {
 		return s.errorResult(c, http.StatusNotFound, "缺少 schema")
@@ -921,31 +939,11 @@ func (s *Server) renderResult(c *httpd.Ctx, name string, data pageData) *result.
 	return &result.Result{Code: result.OK, Data: pageDataMap(data)}
 }
 
-func (s *Server) errorResult(c *httpd.Ctx, code int, msg string) *result.Result {
-	data := s.pageData("错误", "")
-	data.Message = msg
-	res := &result.Result{Code: result.OK, Data: pageDataMap(data)}
-	cap := &captureResponse{header: make(http.Header)}
-	if err := s.rd.Run(cap, &httpd.RenderContext{View: "error.html"}, res); err != nil {
-		c.W.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		c.W.WriteHeader(code)
-		_, _ = c.W.Write([]byte(msg))
-		return &result.Result{Code: result.PASS}
-	}
-	c.W.Header().Set("Content-Type", "text/html; charset=utf-8")
-	c.W.WriteHeader(code)
-	_, _ = c.W.Write(cap.buf.Bytes())
-	return &result.Result{Code: result.PASS}
+func (s *Server) errorResult(_ *httpd.Ctx, code int, msg string) *result.Result {
+	res := &result.Result{Code: result.ERROR, Text: msg}
+	res.SetMetaOf(result.ResultMeta{Http: result.ResultMetaOfHttp{Status: code}})
+	return res
 }
-
-type captureResponse struct {
-	header http.Header
-	buf    bytes.Buffer
-}
-
-func (c *captureResponse) Header() http.Header         { return c.header }
-func (c *captureResponse) Write(p []byte) (int, error) { return c.buf.Write(p) }
-func (c *captureResponse) WriteHeader(int)             {}
 
 func pageDataMap(d pageData) map[string]any {
 	m := make(map[string]any)
