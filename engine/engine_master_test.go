@@ -190,6 +190,44 @@ func TestMasterWALReplay(t *testing.T) {
 	}
 }
 
+func TestMasterWALTornHeaderAndTailIgnored(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "wal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wal := filepath.Join(dir, "wal", "M00000001.wal")
+	for _, raw := range [][]byte{
+		nil,         // 崩溃发生在 O_CREATE 与写魔数之间
+		[]byte("M"), // 魔数只写了一部分
+		[]byte("MWAL"),
+		[]byte("MWAL1"), // 只有魔数，没有记录
+		[]byte("MWAL1\xff\xff\xff\xff"),
+	} {
+		if err := os.WriteFile(wal, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readMasterWAL(dir)
+		if err != nil || got != nil {
+			t.Fatalf("raw=%q got=%v err=%v", raw, got, err)
+		}
+	}
+	// 记录头完整但记录体被截断：忽略尾部记录。
+	full := append([]byte(masterWALMagic), masterWALRecord([]byte("hello"))...)
+	if err := os.WriteFile(wal, full[:len(full)-1], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readMasterWAL(dir); err != nil || got != nil {
+		t.Fatalf("truncated tail got=%v err=%v", got, err)
+	}
+	// 完整记录仍能回放。
+	if err := os.WriteFile(wal, full, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readMasterWAL(dir); err != nil || string(got) != "hello" {
+		t.Fatalf("complete record got=%q err=%v", got, err)
+	}
+}
+
 func TestMasterTableRegistry(t *testing.T) {
 	db, err := Open(t.TempDir())
 	if err != nil {

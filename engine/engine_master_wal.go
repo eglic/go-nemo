@@ -62,7 +62,12 @@ func readMasterWAL(dir string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	if len(b) < len(masterWALMagic) || string(b[:len(masterWALMagic)]) != masterWALMagic {
+	// 首次 append 时文件是先 O_CREATE 再写魔数的；硬杀可能留下 0 字节或
+	// 半截魔数的文件，这等价于"没有有效快照"，按空 WAL 处理。
+	if len(b) < len(masterWALMagic) {
+		return nil, nil
+	}
+	if string(b[:len(masterWALMagic)]) != masterWALMagic {
 		return nil, fmt.Errorf("master WAL: invalid magic")
 	}
 	off := len(masterWALMagic)
@@ -73,11 +78,12 @@ func readMasterWAL(dir string) ([]byte, error) {
 		}
 		n := int(binary.LittleEndian.Uint32(b[off : off+4]))
 		crc := binary.LittleEndian.Uint32(b[off+4 : off+8])
-		if n <= 0 || off+8+n > len(b) {
-			if off+8 >= len(b) {
-				break
-			}
-			return nil, fmt.Errorf("master WAL: truncated record")
+		if n <= 0 {
+			return nil, fmt.Errorf("master WAL: invalid record length")
+		}
+		if off+8+n > len(b) {
+			// 记录头完整但记录体被硬杀截断：忽略这条尾部记录。
+			break
 		}
 		raw := b[off+8 : off+8+n]
 		if calculateChecksum(raw) != crc {
@@ -85,9 +91,6 @@ func readMasterWAL(dir string) ([]byte, error) {
 		}
 		last = raw
 		off += 8 + n
-	}
-	if off != len(b) && len(b)-off < 8 {
-		// A partial trailing record from a crash is ignored.
 	}
 	return last, nil
 }
