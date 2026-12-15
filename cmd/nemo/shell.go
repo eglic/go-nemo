@@ -14,11 +14,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/sh-cmd"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 	"github.com/chzyer/readline"
 )
-
-var errQuit = errors.New("quit")
 
 type session struct {
 	db     *engine.DB
@@ -124,7 +123,7 @@ func (s *session) interactive(ctx context.Context, stdin io.Reader, stdout, stde
 		}
 		if strings.HasPrefix(line, ".") {
 			if err := s.meta(ctx, line, stdout); err != nil {
-				if errors.Is(err, errQuit) {
+				if errors.Is(err, shcmd.ErrQuit) {
 					return exitOK
 				}
 				printError(stderr, err)
@@ -169,7 +168,7 @@ func (s *session) interactiveLiner(ctx context.Context, stdout, stderr io.Writer
 		}
 		if strings.HasPrefix(line, ".") {
 			if err := s.meta(ctx, line, stdout); err != nil {
-				if errors.Is(err, errQuit) {
+				if errors.Is(err, shcmd.ErrQuit) {
 					return exitOK
 				}
 				printError(stderr, err)
@@ -185,186 +184,16 @@ func (s *session) meta(ctx context.Context, line string, stdout io.Writer) error
 	if len(fields) == 0 {
 		return nil
 	}
-	cmd := strings.ToLower(fields[0])
-	prefix := ""
-	if len(fields) > 1 {
-		prefix = strings.ToLower(fields[1])
-	}
-	cat, catErr := s.db.Catalog(ctx)
-	switch cmd {
-	case ".quit", ".exit":
-		return errQuit
-	case ".help":
-		shellHelp(stdout)
-		return nil
-	case ".version":
-		fmt.Fprintln(stdout, engine.EngineVersion())
-		return nil
-	case ".schemas":
-		if catErr != nil {
-			return catErr
-		}
-		seen := map[string]bool{}
-		for _, name := range append(append([]string{}, cat.Schemas...), cat.ExternalSchemas...) {
-			if !seen[name] {
-				seen[name] = true
-				fmt.Fprintln(stdout, name)
-			}
-		}
-		if !seen["metadata"] {
-			fmt.Fprintln(stdout, "metadata")
-		}
-		return nil
-	case ".tables":
-		if catErr != nil {
-			return catErr
-		}
-		for _, t := range cat.Tables {
-			schema, base := cliSplitQualified(t.Name)
-			if schema == s.schema && strings.HasPrefix(strings.ToLower(base), prefix) {
-				fmt.Fprintln(stdout, base)
-			}
-		}
-		// JSON 集合/FIFO 队列都属于 main schema，虚拟表之外单独列出。
-		if s.schema == "main" {
-			jcols, err := s.db.JSONCollections()
-			if err != nil {
-				return err
-			}
-			for _, c := range jcols {
-				if strings.HasPrefix(strings.ToLower(c.Name), prefix) {
-					fmt.Fprintf(stdout, "%s (json)\n", c.Name)
-				}
-			}
-			if fe := s.db.FIFOEngineIfAny(); fe != nil {
-				for _, q := range fe.Queues() {
-					if strings.HasPrefix(strings.ToLower(q), prefix) {
-						fmt.Fprintf(stdout, "%s (fifo)\n", q)
-					}
-				}
-			}
-			logs, _ := s.db.LogTables()
-			for _, lt := range logs {
-				if strings.HasPrefix(strings.ToLower(lt.Name), prefix) {
-					fmt.Fprintf(stdout, "%s (log)\n", lt.Name)
-				}
-			}
-			for _, kt := range s.db.KVTableDefs() {
-				if strings.HasPrefix(strings.ToLower(kt.Name), prefix) {
-					fmt.Fprintf(stdout, "%s (kv)\n", kt.Name)
-				}
-			}
-		}
-		return nil
-	case ".spaces":
-		spaces := s.db.MasterSpaces()
-		schemas := s.db.MasterSchemas()
-		tables := s.db.MasterTables()
-		fmt.Fprintln(stdout, "engine\tname\tpage\ttables\tbytes\tfile\tschemas\tstate")
-		for _, sp := range spaces {
-			var names []string
-			for _, sc := range schemas {
-				if sc.Defaults[sp.Engine] == sp.Name {
-					names = append(names, sc.Name)
-				}
-			}
-			tableCount := 0
-			for _, mt := range tables {
-				if mt.Engine == sp.Engine && mt.Space == sp.Name {
-					tableCount++
-				}
-			}
-			fmt.Fprintf(stdout, "%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\n", sp.Engine, sp.Name, sp.PageSize, tableCount, s.db.SpaceFileSize(sp.Engine, sp.Name), sp.File, strings.Join(names, ","), sp.State)
-		}
-		return nil
-	case ".archives":
-		archives := s.db.LogArchives("")
-		fmt.Fprintln(stdout, "source\tarchive\tspace\tfile\tcutoff")
-		for _, a := range archives {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%d\n", a.Source, a.Archive, a.Space, a.File, a.Cutoff)
-		}
-		return nil
-	case ".enums":
-		if catErr != nil {
-			return catErr
-		}
-		for _, e := range cat.Enums {
-			if strings.HasPrefix(strings.ToLower(e.Name), prefix) {
-				fmt.Fprintln(stdout, e.Name)
-			}
-		}
-		return nil
-	case ".sequences":
-		if catErr != nil {
-			return catErr
-		}
-		for _, q := range cat.Sequences {
-			if strings.HasPrefix(strings.ToLower(q.Name), prefix) {
-				fmt.Fprintln(stdout, q.Name)
-			}
-		}
-		return nil
-	case ".views":
-		if catErr != nil {
-			return catErr
-		}
-		for name := range cat.Views {
-			schema, base := cliSplitQualified(name)
-			if schema == s.schema && strings.HasPrefix(strings.ToLower(base), prefix) {
-				fmt.Fprintln(stdout, base)
-			}
-		}
-		return nil
-	case ".functions":
-		for _, name := range engine.FunctionNames() {
-			if strings.HasPrefix(strings.ToLower(name), prefix) {
-				fmt.Fprintln(stdout, name)
-			}
-		}
-		return nil
-	case ".mounts":
-		if catErr != nil {
-			return catErr
-		}
-		for _, name := range cat.ExternalSchemas {
-			fmt.Fprintf(stdout, "%s sqlite3\n", name)
-		}
-		return nil
-	case ".use":
-		if len(fields) < 2 {
-			s.schema = "main"
-			s.db.SetCurrentSchema("main")
-			return nil
-		}
-		if catErr != nil {
-			return catErr
-		}
-		target := strings.ToLower(fields[1])
-		ok := target == "metadata"
-		if !ok {
-			for _, name := range append(append([]string{}, cat.Schemas...), cat.ExternalSchemas...) {
-				if name == target {
-					ok = true
-					break
-				}
-			}
-		}
-		if !ok {
-			return fmt.Errorf("schema %q does not exist", target)
-		}
-		s.schema = target
-		s.db.SetCurrentSchema(target)
-		return nil
-	default:
+	cmd, ok := shcmd.Lookup(fields[0])
+	if !ok {
 		return fmt.Errorf("unknown meta command %q", fields[0])
 	}
-}
-
-func cliSplitQualified(name string) (string, string) {
-	if i := strings.IndexByte(name, '.'); i >= 0 {
-		return name[:i], name[i+1:]
+	env := &shcmd.Env{DB: s.db, Schema: s.schema}
+	if err := cmd.Run(ctx, env, fields[1:], stdout); err != nil {
+		return err
 	}
-	return "main", name
+	s.schema = env.Schema
+	return nil
 }
 
 func (s *session) run(ctx context.Context, sqlText string, bail bool, stdout, stderr io.Writer) int {
@@ -541,28 +370,6 @@ func readInteractiveLine(br *bufio.Reader, out io.Writer, prompt string) (string
 			b.WriteByte(c)
 		}
 	}
-}
-
-func shellHelp(w io.Writer) {
-	fmt.Fprint(w, `SQL shell commands:
-  .help               show this help
-  .version            show engine version
-  .quit / .exit       exit (also Ctrl+D)
-  .schemas            list schemas
-  .use [schema]       switch current schema (no arg: main)
-  .tables [prefix]    list tables in current schema
-  .spaces             list tablespaces (engine/name/page/file)
-  .archives           list LOG archive records (source/archive/space/file)
-  .enums [prefix]     list enum types
-  .sequences [prefix] list sequences
-  .views [prefix]     list views in current schema
-  .functions [prefix] list built-in functions
-  .mounts             list mounted external schemas
-
-SQL:
-  Enter SQL and press Return to execute.
-  BEGIN / COMMIT / ROLLBACK manage transactions.
-`)
 }
 
 func isTerminal(r io.Reader) bool {
