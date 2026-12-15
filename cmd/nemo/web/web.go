@@ -192,9 +192,9 @@ func (s *Server) WebFS() fs.FS { return s.webFS }
 // Prefix 返回归一化后的 URL 前缀。
 func (s *Server) Prefix() string { return s.cfg.Prefix }
 
-// Mount 把页面与 API 处理器注册进 Site：静态路径走 Tag（AddNativeHandler），
-// /db 的动态路径走 Site Mount 模式。
-func (s *Server) Mount(target *coresite.Site) error {
+// Attach 把本模块的页面与 API 处理器挂到给定站点：
+// 静态路径走 Tag（AddNativeHandler），/db 的动态路径走 Site Mount 模式。
+func (s *Server) Attach(target *coresite.Site) error {
 	if target == nil {
 		return errors.New("站点为空")
 	}

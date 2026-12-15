@@ -4,8 +4,6 @@ package web
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -16,7 +14,6 @@ import (
 	"testing"
 
 	"git.ziima.cn/eglic/nss-core/fence"
-	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/httpd/render"
 	"git.ziima.cn/eglic/nss-core/httpd/server"
 	"git.ziima.cn/eglic/nss-nemo/engine"
@@ -24,9 +21,14 @@ import (
 
 func testHandler(t *testing.T, s *Server) http.Handler {
 	t.Helper()
-	refs := httpd.RefSources{"web": s.WebFS()}
+	embedFS := func(name string) fs.FS {
+		if name == "web" {
+			return s.WebFS()
+		}
+		return nil
+	}
 	wfs := fence.NewEmpty()
-	wfs.SetSourceResolver(refs)
+	wfs.SetEmbedFSResolver(embedFS)
 	if err := wfs.MountReadonly("/db", s.cfg.Dir); err != nil {
 		t.Fatal(err)
 	}
@@ -36,27 +38,20 @@ func testHandler(t *testing.T, s *Server) http.Handler {
 	sv := server.NewServer(server.WithPrefix(s.Prefix()))
 	st := sv.DefaultSite()
 	st.SetDocRoot(wfs)
-	st.SetRefResolver(refs)
 	st.AddIndexFile("index.html")
 	rd, ok := st.GetRender("html").(*render.HTMLRender)
 	if !ok {
 		t.Fatal("html 渲染器不可用")
 	}
 	tpl := rd.GetDefaultEngine()
+	tpl.SetEmbedFSResolver(wfs.GetEmbedFSResolver())
 	if err := tpl.SetTemplateRoot("embed+web:/"); err != nil {
 		t.Fatal(err)
 	}
 	tpl.SetFileExtension("html")
-	tpl.SetFileHashComputer(func(fsys fs.FS, name string) (string, error) {
-		raw, err := fs.ReadFile(fsys, name)
-		if err != nil {
-			return "", err
-		}
-		sum := sha256.Sum256(raw)
-		return hex.EncodeToString(sum[:8]), nil
-	})
-	tpl.SetShared("head.html", "menu.html", "foot.html")
-	if err := s.Mount(st); err != nil {
+	tpl.SetFileHashComputer(render.HashFilePathStat)
+	tpl.SetShared("head", "menu", "foot")
+	if err := s.Attach(st); err != nil {
 		t.Fatal(err)
 	}
 	return sv.Handler()

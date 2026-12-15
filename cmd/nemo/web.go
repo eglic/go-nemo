@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -16,7 +14,6 @@ import (
 	"strconv"
 
 	"git.ziima.cn/eglic/nss-core/fence"
-	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/httpd/render"
 	"git.ziima.cn/eglic/nss-core/httpd/server"
 	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/web"
@@ -76,12 +73,17 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 
-	// 1. 资源引用解析器：把名字 "web" 绑定到当前模板/素材文件系统（embed 或 --dev 目录）。
-	refs := httpd.RefSources{"web": ws.WebFS()}
+	// 1. 嵌入资源解析器：应用只需要一个文件系统时，按名字返回它（这里名字 "web"）。
+	embedFS := func(name string) iofs.FS {
+		if name == "web" {
+			return ws.WebFS()
+		}
+		return nil
+	}
 
-	// 2. 站点根围栏只读视图；装入引用解析器，供 MountReadonly 解析 embed+web:// 引用。
+	// 2. 站点根围栏只读视图；装入 embed 解析器，供 MountReadonly 解析 embed+web:// 引用。
 	wfs := fence.NewEmpty()
-	wfs.SetSourceResolver(refs)
+	wfs.SetEmbedFSResolver(embedFS)
 
 	// 3. 把数据库目录只读挂到 /db（Host 层文件服务与页面路由共用同一块根围栏）。
 	if err := wfs.MountReadonly("/db", dir); err != nil {
@@ -102,9 +104,8 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	)
 	st := coreSrv.DefaultSite()
 
-	// 6. 站点装配：根围栏、引用解析器、目录默认索引文件。
+	// 6. 站点装配：根围栏、目录默认索引文件（站点不解析 embed 引用）。
 	st.SetDocRoot(wfs)
-	st.SetRefResolver(refs)
 	st.AddIndexFile("index.html")
 
 	// 7. 懒取预设 html 渲染器，再配置它挂载的模板引擎：
@@ -115,23 +116,20 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	tpl := html.GetDefaultEngine()
+	// 模板引擎复用围栏上的 embed 解析器，再解析模板根引用。
+	tpl.SetEmbedFSResolver(wfs.GetEmbedFSResolver())
 	if err := tpl.SetTemplateRoot("embed+web:/"); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
 	tpl.SetFileExtension("html")
-	tpl.SetFileHashComputer(func(fsys iofs.FS, name string) (string, error) {
-		raw, err := iofs.ReadFile(fsys, name)
-		if err != nil {
-			return "", err
-		}
-		sum := sha256.Sum256(raw)
-		return hex.EncodeToString(sum[:8]), nil
-	})
-	tpl.SetShared("head.html", "menu.html", "foot.html")
+	// 开发期模板改动后自动重新编译：路径 + Size + MTime 一起哈希。
+	tpl.SetFileHashComputer(render.HashFilePathStat)
+	// 只写名称，扩展名由 SetFileExtension("html") 补齐。
+	tpl.SetShared("head", "menu", "foot")
 
-	// 8. 注册页面/API 处理器：静态路径走 Tag，/db 动态路径走 Mount。
-	if err := ws.Mount(st); err != nil {
+	// 8. 把 web 模块的处理器挂到默认站点：静态路径走 Tag，/db 动态路径走 Mount。
+	if err := ws.Attach(st); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
