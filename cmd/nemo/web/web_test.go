@@ -14,8 +14,10 @@ import (
 	"testing"
 
 	"git.ziima.cn/eglic/nss-core/fence"
+	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/httpd/render"
 	"git.ziima.cn/eglic/nss-core/httpd/server"
+	coresite "git.ziima.cn/eglic/nss-core/httpd/site"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
 
@@ -51,8 +53,31 @@ func testHandler(t *testing.T, s *Server) http.Handler {
 	tpl.SetFileExtension("html")
 	tpl.SetFileHashComputer(render.HashFilePathStat)
 	tpl.SetShared("head", "menu", "foot")
-	if err := s.Attach(st); err != nil {
-		t.Fatal(err)
+	for path, h := range map[string]httpd.Handler{
+		"/":                   httpd.HandlerFunc(s.HandleIndex),
+		"/query":              httpd.HandlerFunc(s.HandleQuery),
+		"/events":             httpd.HandlerFunc(s.HandleEvents),
+		"/folder":             httpd.HandlerFunc(s.HandleFolder),
+		"/help":               httpd.HandlerFunc(s.HandleHelp),
+		"/spaces":             httpd.HandlerFunc(s.HandleSpaces),
+		"/db":                 httpd.HandlerFunc(s.HandleDB),
+		"/api/query":          httpd.HandlerFunc(s.HandleAPIQuery),
+		"/api/history/pin":    httpd.HandlerFunc(s.HandleHistoryPin),
+		"/api/history/delete": httpd.HandlerFunc(s.HandleHistoryDelete),
+		"/api/ping":           httpd.HandlerFunc(s.HandlePing),
+		"/api/shutdown":       httpd.HandlerFunc(s.HandleShutdown),
+	} {
+		if err := st.AddNativeHandler(path, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []coresite.Mount{
+		{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.HandlerFunc(s.HandleDB)},
+		{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.HandlerFunc(s.HandleDB)},
+	} {
+		if err := st.MountModule(m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return sv.Handler()
 }

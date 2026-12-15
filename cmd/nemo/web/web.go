@@ -21,7 +21,6 @@ import (
 
 	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/httpd/req"
-	coresite "git.ziima.cn/eglic/nss-core/httpd/site"
 	"git.ziima.cn/eglic/nss-core/result"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 	webassets "git.ziima.cn/eglic/nss-nemo/web"
@@ -192,50 +191,6 @@ func (s *Server) WebFS() fs.FS { return s.webFS }
 // Prefix 返回归一化后的 URL 前缀。
 func (s *Server) Prefix() string { return s.cfg.Prefix }
 
-// Attach 把本模块的页面与 API 处理器挂到给定站点：
-// 静态路径走 Tag（AddNativeHandler），/db 的动态路径走 Site Mount 模式。
-func (s *Server) Attach(target *coresite.Site) error {
-	if target == nil {
-		return errors.New("站点为空")
-	}
-	static := []struct {
-		path string
-		h    func(*httpd.Ctx) *result.Result
-	}{
-		{"/", s.handleIndex},
-		{"/query", s.handleQuery},
-		{"/events", s.handleEvents},
-		{"/folder", s.handleFolder},
-		{"/help", s.handleHelp},
-		{"/spaces", s.handleSpaces},
-		{"/db", s.handleDB},
-		{"/api/query", s.handleAPIQuery},
-		{"/api/history/pin", s.handleHistoryPin},
-		{"/api/history/delete", s.handleHistoryDelete},
-		{"/api/ping", s.handlePing},
-		{"/api/shutdown", s.handleShutdown},
-	}
-	for _, rt := range static {
-		if err := target.AddNativeHandler(rt.path, httpd.HandlerFunc(rt.h)); err != nil {
-			return err
-		}
-	}
-	mounts := []struct {
-		name string
-		path string
-		h    func(*httpd.Ctx) *result.Result
-	}{
-		{"db-schema", "/db/{sn}", s.handleDB},
-		{"db-table", "/db/{sn}/{sn}", s.handleDB},
-	}
-	for _, m := range mounts {
-		if err := target.MountModule(coresite.Mount{Name: m.name, Type: "handler", Path: m.path, Handler: httpd.HandlerFunc(m.h)}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Server) pageData(title, active string) pageData {
 	data := pageData{
 		Title: title, Prefix: s.cfg.Prefix, Active: active, Product: engine.ProductName,
@@ -369,7 +324,7 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 	return out, len(cat.Tables) + len(jsonCols) + len(fifoQueues) + len(logTables) + len(s.cfg.DB.KVTableDefs()), nil
 }
 
-func (s *Server) handleIndex(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleIndex(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	if r.URL.Path != "/" {
 		return s.errorResult(c, http.StatusNotFound, "页面不存在")
@@ -385,7 +340,7 @@ func (s *Server) handleIndex(c *httpd.Ctx) *result.Result {
 	return s.renderResult(c, "index", data)
 }
 
-func (s *Server) handleSpaces(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleSpaces(c *httpd.Ctx) *result.Result {
 	spaces := s.cfg.DB.MasterSpaces()
 	schemas := s.cfg.DB.MasterSchemas()
 	tables := s.cfg.DB.MasterTables()
@@ -429,7 +384,7 @@ func (s *Server) handleSpaces(c *httpd.Ctx) *result.Result {
 	return s.renderResult(c, "spaces", data)
 }
 
-func (s *Server) handleDB(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleDB(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	orig := req.OriginalPath(r)
 	if orig == "" {
@@ -654,7 +609,7 @@ func (s *Server) tablePageRows(ctx context.Context, t *tableSummary, offset, lim
 	return all[offset:end], total, nil
 }
 
-func (s *Server) handleQuery(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleQuery(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	data := s.pageData("查询", "query")
 	schemas, _, err := s.schemas()
@@ -688,7 +643,7 @@ func (s *Server) handleQuery(c *httpd.Ctx) *result.Result {
 	return s.renderResult(c, "query", data)
 }
 
-func (s *Server) handleEvents(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleEvents(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	switch limit {
@@ -704,13 +659,13 @@ func (s *Server) handleEvents(c *httpd.Ctx) *result.Result {
 	return s.renderResult(c, "events", data)
 }
 
-func (s *Server) handleHelp(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleHelp(c *httpd.Ctx) *result.Result {
 	data := s.pageData("帮助", "help")
 	data.Functions = engine.FunctionNames()
 	return s.renderResult(c, "help", data)
 }
 
-func (s *Server) handleFolder(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleFolder(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	rel, err := cleanFolderPath(r.URL.Query().Get("path"))
 	if err != nil {
@@ -792,7 +747,7 @@ func fileIcon(name string) string {
 	}
 }
 
-func (s *Server) handleAPIQuery(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleAPIQuery(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	w := c.W
 	if r.Method != http.MethodPost {
@@ -824,7 +779,7 @@ func (s *Server) handleAPIQuery(c *httpd.Ctx) *result.Result {
 	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handleHistoryPin(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleHistoryPin(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	w := c.W
 	if r.Method != http.MethodPost {
@@ -841,7 +796,7 @@ func (s *Server) handleHistoryPin(c *httpd.Ctx) *result.Result {
 	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handleHistoryDelete(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleHistoryDelete(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	w := c.W
 	if r.Method != http.MethodPost {
@@ -857,7 +812,7 @@ func (s *Server) handleHistoryDelete(c *httpd.Ctx) *result.Result {
 	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handlePing(c *httpd.Ctx) *result.Result {
+func (s *Server) HandlePing(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	w := c.W
 	if r.Method != http.MethodGet {
@@ -868,7 +823,7 @@ func (s *Server) handlePing(c *httpd.Ctx) *result.Result {
 	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handleShutdown(c *httpd.Ctx) *result.Result {
+func (s *Server) HandleShutdown(c *httpd.Ctx) *result.Result {
 	r := c.Unwrap()
 	w := c.W
 	if r.Method != http.MethodPost {

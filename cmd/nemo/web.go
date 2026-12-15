@@ -14,8 +14,10 @@ import (
 	"strconv"
 
 	"git.ziima.cn/eglic/nss-core/fence"
+	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/httpd/render"
 	"git.ziima.cn/eglic/nss-core/httpd/server"
+	coresite "git.ziima.cn/eglic/nss-core/httpd/site"
 	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/web"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -128,8 +130,61 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// 只写名称，扩展名由 SetFileExtension("html") 补齐。
 	tpl.SetShared("head", "menu", "foot")
 
-	// 8. 把 web 模块的处理器挂到默认站点：静态路径走 Tag，/db 动态路径走 Mount。
-	if err := ws.Attach(st); err != nil {
+	// 8. 显式注册页面/API Handler：静态路径走 Tag（AddNativeHandler），
+	//    /db 的动态路径走 Site 的 Mount 模式。装配集中在这里，便于 nss-ci 扫描与增删注册项。
+	if err := st.AddNativeHandler("/", httpd.HandlerFunc(ws.HandleIndex)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/query", httpd.HandlerFunc(ws.HandleQuery)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/events", httpd.HandlerFunc(ws.HandleEvents)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/folder", httpd.HandlerFunc(ws.HandleFolder)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/help", httpd.HandlerFunc(ws.HandleHelp)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/spaces", httpd.HandlerFunc(ws.HandleSpaces)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/db", httpd.HandlerFunc(ws.HandleDB)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/api/query", httpd.HandlerFunc(ws.HandleAPIQuery)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/api/history/pin", httpd.HandlerFunc(ws.HandleHistoryPin)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/api/history/delete", httpd.HandlerFunc(ws.HandleHistoryDelete)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/api/ping", httpd.HandlerFunc(ws.HandlePing)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.AddNativeHandler("/api/shutdown", httpd.HandlerFunc(ws.HandleShutdown)); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.MountModule(coresite.Mount{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.HandlerFunc(ws.HandleDB)}); err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	if err := st.MountModule(coresite.Mount{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.HandlerFunc(ws.HandleDB)}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
