@@ -9,13 +9,14 @@ package engine
 
 import (
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"math/big"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-const hiddenUniquePrefix = "__nemo_unique__"
+const hiddenUniquePrefix = consts.NEMO_HIDDEN_UNIQUE_PREFIX
 
 // primaryKeyColumns returns the PRIMARY KEY columns in declaration order,
 // including composite table-level keys.

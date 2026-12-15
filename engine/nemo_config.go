@@ -8,6 +8,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -48,7 +49,7 @@ func DefaultNemoConfig() NemoConfig {
 	}
 }
 
-const nemoConfigName = "nemo.cnf"
+const nemoConfigName = consts.NEMO_CONFIG_NAME
 
 // ReadNemoConfig loads <dir>/nemo.cnf. A missing file yields defaults with
 // exists=false. A broken symlink is an error, never a silent fallback.

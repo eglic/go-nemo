@@ -9,6 +9,7 @@ import (
 	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"io"
 	"path/filepath"
 	"reflect"
@@ -20,7 +21,7 @@ import (
 	nemo "git.ziima.cn/eglic/nss-nemo/nemo"
 )
 
-const driverName = "nss-nemo"
+const driverName = consts.NEMO_DRIVER_NAME
 
 func init() {
 	sql.Register(driverName, driver{})

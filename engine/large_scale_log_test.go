@@ -9,6 +9,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,11 +18,11 @@ import (
 )
 
 func TestLargeScaleLog(t *testing.T) {
-	if os.Getenv("NEMO_LARGE_TESTS") != "1" {
+	if os.Getenv(consts.NEMO_ENV_LARGE_TESTS) != "1" {
 		t.Skip("set NEMO_LARGE_TESTS=1")
 	}
 	rows := 500000
-	if v := os.Getenv("NEMO_LOG_ROWS"); v != "" {
+	if v := os.Getenv(consts.NEMO_ENV_LOG_ROWS); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			rows = n
 		}

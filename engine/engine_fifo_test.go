@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,7 +264,7 @@ func TestFIFOAckStateMachine(t *testing.T) {
 // TestFIFOFragmentation measures file size/free pages across enqueue/drain
 // cycles. Gated: NEMO_FIFO_FRAG=1 go test ./engine -run TestFIFOFragmentation -v
 func TestFIFOFragmentation(t *testing.T) {
-	if os.Getenv("NEMO_FIFO_FRAG") != "1" {
+	if os.Getenv(consts.NEMO_ENV_FIFO_FRAG) != "1" {
 		t.Skip("set NEMO_FIFO_FRAG=1 to run the FIFO fragmentation probe")
 	}
 	dir := t.TempDir()

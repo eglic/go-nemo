@@ -8,6 +8,7 @@ package engine
 // they are consumed when a paged file is opened, never on the hot path.
 
 import (
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"strconv"
 	"strings"
@@ -22,11 +23,11 @@ const (
 
 var (
 	// NemoCacheBytes is the NEMO page-cache budget (NEMO_CACHE_SIZE).
-	NemoCacheBytes = cacheBytesFromEnv("NEMO_CACHE_SIZE", 16<<20)
+	NemoCacheBytes = cacheBytesFromEnv(consts.NEMO_ENV_CACHE_SIZE, consts.NEMO_DEFAULT_CACHE_BYTES)
 	// JSONCacheBytes is the JSON page-cache budget (JSON_CACHE_SIZE).
-	JSONCacheBytes = cacheBytesFromEnv("JSON_CACHE_SIZE", 16<<20)
+	JSONCacheBytes = cacheBytesFromEnv(consts.NEMO_ENV_JSON_CACHE_SIZE, consts.NEMO_DEFAULT_JSON_CACHE_BYTES)
 	// FIFOCacheBytes is the FIFO page-cache budget (FIFO_CACHE_SIZE).
-	FIFOCacheBytes = cacheBytesFromEnv("FIFO_CACHE_SIZE", 4<<20)
+	FIFOCacheBytes = cacheBytesFromEnv(consts.NEMO_ENV_FIFO_CACHE_SIZE, consts.NEMO_DEFAULT_FIFO_CACHE_BYTES)
 )
 
 func cacheBytesFromEnv(name string, def int) int {

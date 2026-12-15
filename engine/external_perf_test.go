@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,7 @@ import (
 )
 
 func TestExternalVsNemoReads(t *testing.T) {
-	if os.Getenv("NEMO_EXT_BENCH") != "1" {
+	if os.Getenv(consts.NEMO_ENV_EXT_BENCH) != "1" {
 		t.Skip("set NEMO_EXT_BENCH=1 to run the external SQLite read comparison")
 	}
 	const rows = 100000

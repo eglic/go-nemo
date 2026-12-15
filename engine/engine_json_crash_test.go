@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +20,8 @@ import (
 )
 
 const (
-	jsonCrashEnvChild = "NEMO_JSON_CRASH_CHILD"
-	jsonCrashEnvDir   = "NEMO_JSON_CRASH_DIR"
+	jsonCrashEnvChild = consts.NEMO_ENV_JSON_CRASH_CHILD
+	jsonCrashEnvDir   = consts.NEMO_ENV_JSON_CRASH_DIR
 )
 
 func openJSONCrashEngine(t *testing.T, dir string) *jsonEngine {

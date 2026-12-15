@@ -2,9 +2,11 @@
 
 package engine
 
+import "git.ziima.cn/eglic/nss-core/consts"
+
 // defaultNemoSpaceID is the placeholder page-image space ID used by the
 // JSON/FIFO engines until Phase 4 gives each space file its own ID.
-const defaultNemoSpaceID uint64 = 1
+const defaultNemoSpaceID uint64 = consts.NEMO_DEFAULT_SPACE_ID
 
 // spaceImageID is the space tag written into page images. Standalone engine
 // tests open engines without a registry, so they keep the single-space

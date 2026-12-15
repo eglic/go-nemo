@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,8 +18,8 @@ import (
 )
 
 const (
-	nemoSpaceCrashChild = "NEMO_SPACE_CRASH_CHILD"
-	nemoSpaceCrashDir   = "NEMO_SPACE_CRASH_DIR"
+	nemoSpaceCrashChild = consts.NEMO_ENV_SPACE_CRASH_CHILD
+	nemoSpaceCrashDir   = consts.NEMO_ENV_SPACE_CRASH_DIR
 )
 
 func TestNemoSpaceCrashChild(t *testing.T) {

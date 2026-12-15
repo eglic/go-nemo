@@ -8,16 +8,17 @@ package engine
 import (
 	"context"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"testing"
 )
 
 func largeScaleRows(t *testing.T, def int) int {
 	t.Helper()
-	if os.Getenv("NEMO_LARGE_TESTS") != "1" {
+	if os.Getenv(consts.NEMO_ENV_LARGE_TESTS) != "1" {
 		t.Skip("set NEMO_LARGE_TESTS=1 to run large-scale stress tests")
 	}
-	if v := os.Getenv("NEMO_LARGE_ROWS"); v != "" {
+	if v := os.Getenv(consts.NEMO_ENV_LARGE_ROWS); v != "" {
 		var n int
 		if _, err := fmt.Sscan(v, &n); err == nil && n > 0 {
 			return n

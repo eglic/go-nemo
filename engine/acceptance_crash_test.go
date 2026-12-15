@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"os/exec"
 	"strings"
@@ -16,10 +17,10 @@ import (
 )
 
 const (
-	ddlCrashChildEnv  = "NEMO_DDL_CRASH_CHILD"
-	ddlCrashDirEnv    = "NEMO_DDL_CRASH_DIR"
-	logRotateChildEnv = "NEMO_ROTATE_CRASH_CHILD"
-	logRotateDirEnv   = "NEMO_ROTATE_CRASH_DIR"
+	ddlCrashChildEnv  = consts.NEMO_ENV_DDL_CRASH_CHILD
+	ddlCrashDirEnv    = consts.NEMO_ENV_DDL_CRASH_DIR
+	logRotateChildEnv = consts.NEMO_ENV_ROTATE_CRASH_CHILD
+	logRotateDirEnv   = consts.NEMO_ENV_ROTATE_CRASH_DIR
 )
 
 func TestDDLCrashChild(t *testing.T) {
@@ -52,7 +53,7 @@ func TestDDLCrashChild(t *testing.T) {
 }
 
 func TestDDLHardKillRecovery(t *testing.T) {
-	if os.Getenv("NEMO_SKIP_CRASH") == "1" {
+	if os.Getenv(consts.NEMO_ENV_SKIP_CRASH) == "1" {
 		t.Skip("crash tests disabled")
 	}
 	delays := []time.Duration{20 * time.Millisecond, 80 * time.Millisecond, 200 * time.Millisecond}
@@ -184,7 +185,7 @@ func TestLogRotateCrashChild(t *testing.T) {
 }
 
 func TestLogRotateHardKillRecovery(t *testing.T) {
-	if os.Getenv("NEMO_SKIP_CRASH") == "1" {
+	if os.Getenv(consts.NEMO_ENV_SKIP_CRASH) == "1" {
 		t.Skip("crash tests disabled")
 	}
 	for attempt := 0; attempt < 2; attempt++ {

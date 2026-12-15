@@ -12,6 +12,7 @@ package engine
 
 import (
 	"fmt"
+	"git.ziima.cn/eglic/nss-core/consts"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,10 +21,10 @@ import (
 )
 
 func TestJSONScale100k(t *testing.T) {
-	if os.Getenv("NEMO_JSON_SCALE") != "1" {
+	if os.Getenv(consts.NEMO_ENV_JSON_SCALE) != "1" {
 		t.Skip("set NEMO_JSON_SCALE=1 to run the 100k-document scale test")
 	}
-	dir := os.Getenv("NEMO_JSON_SCALE_DIR")
+	dir := os.Getenv(consts.NEMO_ENV_JSON_SCALE_DIR)
 	if dir == "" {
 		dir = t.TempDir()
 	} else {
@@ -32,12 +33,12 @@ func TestJSONScale100k(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if os.Getenv("NEMO_JSON_SCALE_KEEP") != "1" {
+	if os.Getenv(consts.NEMO_ENV_JSON_SCALE_KEEP) != "1" {
 		defer os.RemoveAll(dir)
 	}
 
 	pageSize := jsonDefaultPageSize
-	if v := os.Getenv("NEMO_JSON_PAGE_SIZE"); v != "" {
+	if v := os.Getenv(consts.NEMO_ENV_JSON_PAGE_SIZE); v != "" {
 		if _, err := fmt.Sscanf(v, "%d", &pageSize); err != nil {
 			t.Fatal(err)
 		}
@@ -154,10 +155,10 @@ func TestJSONScale100k(t *testing.T) {
 //	NEMO_JSON_ENVELOPE=1 NEMO_JSON_ENVELOPE_DIR=D:/Temp/nemo-envelope \
 //	  go test ./engine -run TestJSONEnvelopeGrowth -v
 func TestJSONEnvelopeGrowth(t *testing.T) {
-	if os.Getenv("NEMO_JSON_ENVELOPE") != "1" {
+	if os.Getenv(consts.NEMO_ENV_JSON_ENVELOPE) != "1" {
 		t.Skip("set NEMO_JSON_ENVELOPE=1 to run the envelope-growth test")
 	}
-	dir := os.Getenv("NEMO_JSON_ENVELOPE_DIR")
+	dir := os.Getenv(consts.NEMO_ENV_JSON_ENVELOPE_DIR)
 	if dir == "" {
 		dir = t.TempDir()
 	} else {
@@ -166,11 +167,11 @@ func TestJSONEnvelopeGrowth(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if os.Getenv("NEMO_JSON_ENVELOPE_KEEP") != "1" {
+	if os.Getenv(consts.NEMO_ENV_JSON_ENVELOPE_KEEP) != "1" {
 		defer os.RemoveAll(dir)
 	}
 	pageSize := jsonDefaultPageSize
-	if v := os.Getenv("NEMO_JSON_PAGE_SIZE"); v != "" {
+	if v := os.Getenv(consts.NEMO_ENV_JSON_PAGE_SIZE); v != "" {
 		if _, err := fmt.Sscanf(v, "%d", &pageSize); err != nil {
 			t.Fatal(err)
 		}
