@@ -935,7 +935,7 @@ func isReadOnlySQL(s string) bool {
 }
 
 func (s *Server) renderResult(c *httpd.Ctx, name string, data pageData) *result.Result {
-	c.View = name + ".html"
+	c.View = name
 	return &result.Result{Code: result.OK, Data: pageDataMap(data)}
 }
 

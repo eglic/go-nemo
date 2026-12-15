@@ -4,6 +4,8 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -40,10 +42,20 @@ func testHandler(t *testing.T, s *Server) http.Handler {
 	if !ok {
 		t.Fatal("html 渲染器不可用")
 	}
-	if err := rd.SetTemplateRoot("embed+web:/"); err != nil {
+	tpl := rd.GetDefaultEngine()
+	if err := tpl.SetTemplateRoot("embed+web:/"); err != nil {
 		t.Fatal(err)
 	}
-	rd.SetShared("head.html", "menu.html", "foot.html")
+	tpl.SetFileExtension("html")
+	tpl.SetFileHashComputer(func(fsys fs.FS, name string) (string, error) {
+		raw, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(raw)
+		return hex.EncodeToString(sum[:8]), nil
+	})
+	tpl.SetShared("head.html", "menu.html", "foot.html")
 	if err := s.Mount(st); err != nil {
 		t.Fatal(err)
 	}
