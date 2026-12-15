@@ -366,3 +366,30 @@ MIT，见 [LICENSE](LICENSE)。
 | 2026-12-08 | 0.4 | SQLite 只读下推、CHECKPOINT、state v7、ENUM、JSON TABLE |
 | 2026-12-08 | 0.4 | metadata 虚拟 schema、SQL Shell、口令盐与哈希函数、Web 帮助/高亮 |
 | 2026-12-09 | 0.4.1 | 0.4 收口验收：50 万行基准、崩溃注入、fuzz、多 space 回归；发布标签 v0.4.1 |
+
+## 交接状态（2026-12-15）
+
+本仓本周重点：环境变量/配置名改用 `nss-core/consts/nemo.go`，实际环境变量字符串未变；测试通过。
+
+跨仓最近完成：
+- nss-lua CLI 已迁到 nss-script：nss 主仓删除 `cmd/nss-lua`，Makefile/build.sh 移除 nss-lua/nss-luaw；Lua 工具以 `nss-script/cmd/nss-lua` 为准。
+- `nss-core/consts` 已增加 `nss.go` / `solo.go` / `httpd.go` / `nemo.go` / `script.go`；常量统一 `NSS_/SOLO_/HTTPD_/NEMO_/SCRIPT_` 前缀，环境变量用 `*_ENV_*`，默认值用 `*_DEFAULT_*`，各仓环境变量已改引用。
+- `nss-core/cache` 定义 Driver/Table/Array 抽象；`nss-core/cache/valkey` 为 go-redis 实现；`nss-script/lib/valkey` 为脚本直连与句柄绑定；`nss-script/lib/nss` 只保留 cache/database 模拟层；`nss-broker/cache` 保持原实现，未迁移。
+- `Result.Meta` 已改为强类型结构体，结构化 JSON 输出，不再兼容旧扁平 key，也不接受未知 meta；`consts/result_meta.go` 和 `HTTPD_META_*` 已删除。
+- nss-script 的 `op.Result.Meta` 同步强类型化；删除通用 `res.meta` / `ok(fail)` 的 meta 参数，新增显式 `res.render/template/status/location/content_type/content_disposition/audit/token`；脚本 `r.meta` 为结构化 table；HTTP JSON 结果 meta 按强类型解码。
+- nss-httpd render 测试已适配；nss 主仓 conformance 的旧 C-03 规则已移除；`result/meta.md` 已更新。
+- nss 主仓 gardenhost 已改用 `nss-script/lib/valkey`，移除旧 `NSSInstanceQueue` 适配；`go build ./...` 通过。
+- `nss-lua web` 已有 `--with-valkey-host/port/user/pass`（环境变量 `NSS_VALKEY_*`，默认 `127.0.0.1`/`6379`/`redis`/空）；`--with-session` 仍在评估，未实现。
+
+验证状态：
+- `nss-core` / `nss-script` / `nss-httpd`: `go test ./... -count=1` 通过。
+- `nss-nemo` / `nss-conf` / `nss-broker` / `nss`: `go build ./...` 通过；nss 的 `cmd/nss-ci`、`cmd/nss-vbs`、`cmd/nss-npy` 测试通过。
+- 已知未解决：`nss` 全量测试中 `internal/units/script-unit` 的 `TestUnitResourcesNSSNamespace` / `TestUnitResourcesWithoutValkey` 失败；测试脚本仍使用已删除的 `nss.pool.database/cache/queue`，需改为当前 `nss.database` / `nss.cache` 契约或重写测试。
+
+明天优先 / 待拍板：
+1. 修 `internal/units/script-unit` 两个测试，跑通 nss 全量测试。
+2. 评审并实现 `nss-core/httpd/session`：Session 强类型（建议 Key/ACLID/Name/CreatedAt/ExpiresAt，不用 map）；Manager 建议提供 `NewKey() (SessionKey, error)`、`Load(ctx, key) (*Session, error)`、`Save(ctx, *Session) error`、`Delete(ctx, key) error`；`impl` 提供 HostFileSessionManager（建议目录 per-key 文件，避免单文件跨进程丢写）和 InMemorySessionManager；`nss-lua` 加 `--with-session=<path>` 并注入 `web.session`。
+3. session 落地前需拍板：Session 字段范围；HostFile 路径是目录还是单文件；Cookie/HTTP 绑定由谁负责；HostServices 用可选接口注入；是否迁移 `nss/cmd/nss/auth/local.go` 的旧 session。
+4. 重新构建并发布 `nss-lua` 到 `D:\Programs\GNU\bin`（当前安装版停留在 f879fe3，早于 consts/强类型 meta 变更）。
+5. 旧文档中仍有扁平 meta key/旧 `nss.pool` 示例的地方，后续逐批同步；代码已不兼容旧协议。
+
