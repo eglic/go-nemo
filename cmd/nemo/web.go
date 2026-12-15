@@ -14,10 +14,8 @@ import (
 	"strconv"
 
 	"git.ziima.cn/eglic/nss-core/fence"
-	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/httpd/render"
 	"git.ziima.cn/eglic/nss-core/httpd/server"
-	coresite "git.ziima.cn/eglic/nss-core/httpd/site"
 	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/web"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -130,8 +128,8 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// 只写名称，扩展名由 SetFileExtension("html") 补齐。
 	tpl.SetShared("head", "menu", "foot")
 
-	// 8. 显式注册页面/API Handler：静态路径走 Tag（AddNativeHandler），
-	//    /db 的动态路径走 Site 的 Mount 模式。装配集中在这里，便于 nss-ci 扫描与增删注册项。
+	// 8. 显式注册页面/API Handler：AddNativeHandler 内部按是否有 { } 拆分静态/变量路径。
+	//    变量值通过 pathinfo(c.Params) 传递。
 	st.AddNativeHandler("/", &web.IndexHandler{S: ws})
 	st.AddNativeHandler("/query", &web.QueryHandler{S: ws})
 	st.AddNativeHandler("/events", &web.EventsHandler{S: ws})
@@ -144,14 +142,10 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	st.AddNativeHandler("/api/history/delete", &web.HistoryDeleteHandler{S: ws})
 	st.AddNativeHandler("/api/ping", &web.PingHandler{S: ws})
 	st.AddNativeHandler("/api/shutdown", &web.ShutdownHandler{S: ws})
-	if err := st.MountModule(coresite.Mount{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.NewEndpointHandler(&web.DBHandler{S: ws})}); err != nil {
-		printError(stderr, err)
-		return exitError
-	}
-	if err := st.MountModule(coresite.Mount{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.NewEndpointHandler(&web.DBHandler{S: ws})}); err != nil {
-		printError(stderr, err)
-		return exitError
-	}
+	// /db/{schema} 与 /db/{schema}/{table} 是带变量的原生 Handler；
+	// 变量通过 pathinfo(c.Params.Get) 传递，URL 形状不含变量名。
+	st.AddNativeHandler("/db/{schema}", &web.DBHandler{S: ws})
+	st.AddNativeHandler("/db/{schema}/{table}", &web.DBHandler{S: ws})
 	fmt.Fprintf(stdout, "web: %s\n", ws.URL())
 
 	// 9. 启动服务；收到中断信号后由 Server 优雅退出。

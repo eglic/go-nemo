@@ -17,7 +17,6 @@ import (
 	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/httpd/render"
 	"git.ziima.cn/eglic/nss-core/httpd/server"
-	coresite "git.ziima.cn/eglic/nss-core/httpd/site"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
 
@@ -69,14 +68,8 @@ func testHandler(t *testing.T, s *Server) http.Handler {
 	} {
 		st.AddNativeHandler(path, h)
 	}
-	for _, m := range []coresite.Mount{
-		{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.NewEndpointHandler(&DBHandler{S: s})},
-		{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.NewEndpointHandler(&DBHandler{S: s})},
-	} {
-		if err := st.MountModule(m); err != nil {
-			t.Fatal(err)
-		}
-	}
+	st.AddNativeHandler("/db/{schema}", &DBHandler{S: s})
+	st.AddNativeHandler("/db/{schema}/{table}", &DBHandler{S: s})
 	return sv.Handler()
 }
 

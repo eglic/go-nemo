@@ -14,7 +14,6 @@ import (
 	"time"
 
 	httpd "git.ziima.cn/eglic/nss-core/httpd"
-	"git.ziima.cn/eglic/nss-core/httpd/req"
 	"git.ziima.cn/eglic/nss-core/result"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -101,20 +100,14 @@ type DBHandler struct {
 func (h *DBHandler) GET(c *httpd.Ctx) *result.Result {
 	s := h.S
 	r := c.Unwrap()
-	orig := req.OriginalPath(r)
-	if orig == "" {
-		orig = r.URL.Path
-	}
-	rest := strings.TrimPrefix(strings.TrimPrefix(orig, "/db"), "/")
-	parts := strings.Split(rest, "/")
-	if len(parts) == 0 || parts[0] == "" {
+	schemaName := c.Params.Get("schema")
+	if schemaName == "" {
 		return s.errorResult(c, http.StatusNotFound, "缺少 schema")
 	}
 	schemas, _, err := s.schemas()
 	if err != nil {
 		return s.errorResult(c, http.StatusInternalServerError, err.Error())
 	}
-	schemaName := parts[0]
 	var schema *schemaView
 	for i := range schemas {
 		if schemas[i].Name == schemaName {
@@ -125,13 +118,13 @@ func (h *DBHandler) GET(c *httpd.Ctx) *result.Result {
 	if schema == nil {
 		return s.errorResult(c, http.StatusNotFound, "schema 不存在: "+schemaName)
 	}
-	if len(parts) == 1 {
+	tableName := c.Params.Get("table")
+	if tableName == "" {
 		data := s.pageData("模式 "+schemaName, "")
 		data.Schemas = schemas
 		data.Schema = schema
 		return s.renderResult(c, "schema", data)
 	}
-	tableName := parts[1]
 	lookupName := tableName
 	if schemaName != "main" {
 		lookupName = schemaName + "." + tableName
