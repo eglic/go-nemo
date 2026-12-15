@@ -7,7 +7,7 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 
 它作为库链接进 Go 应用，不启动独立数据库服务；自带 SQL Shell、Web 控制台和自有磁盘格式。
 
-> 仓库名和可执行文件名仍为 `nss-nemo`；程序内显示名统一为 **nemo**。
+> 仓库名仍为 `nss-nemo`；可执行文件名与程序内显示名统一为 **nemo**。
 
 > 当前为 0.4 开发线（发布标签 v0.4.1），0.5 的脚本数据层底座与 KV 表引擎已落地；SQL 可见版本仍为
 > `nemo/0.4.0`，尚未随发布标签更新。不建议直接承载生产数据。
@@ -35,9 +35,9 @@ nemo 是用 Go 实现的嵌入式关系型数据库。
 go test ./...
 go vet ./...
 
-go build -o nss-nemo ./cmd/nemo
-./nss-nemo --create ./data/mydb
-./nss-nemo ./data/mydb
+go build -o nemo ./cmd/nemo
+./nemo --create ./data/mydb
+./nemo ./data/mydb
 ```
 
 进入 SQL Shell：
@@ -52,7 +52,7 @@ Shell 支持 readline：方向键、历史记录、`Ctrl+U`、`Ctrl+D` 退出。
 ### Web 控制台
 
 ```bash
-./nss-nemo web ./data/mydb
+./nemo web ./data/mydb
 ```
 
 默认地址：
@@ -276,7 +276,7 @@ CHECKPOINT;
 或：
 
 ```bash
-./nss-nemo checkpoint ./data/mydb
+./nemo checkpoint ./data/mydb
 ```
 
 checkpoint 刷新 state/header/master，写 checkpoint 记录并截断安全 WAL；不重写表页，也不压缩删除空间。压缩使用 `VACUUM`。

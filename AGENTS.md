@@ -5,8 +5,7 @@ module 路径：`git.ziima.cn/eglic/nss-nemo`　Go 版本：1.27.1
 
 ## 定位
 
-`nss-nemo` 是嵌入式关系型数据库 **nemo** 的实现仓库，仓库名/可执行文件名仍为
-`nss-nemo`，程序内显示名为 `nemo`。
+`nss-nemo` 是嵌入式关系型数据库 **nemo** 的实现仓库，仓库名仍为 `nss-nemo`，可执行文件名与程序内显示名统一为 `nemo`。
 
 - 作为库链接进 Go 应用，不启动独立数据库服务；
 - 自带 SQL Shell、本地 Web 控制台和自有磁盘格式；

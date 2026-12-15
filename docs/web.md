@@ -5,7 +5,7 @@
 ## 启动
 
 ```bash
-nss-nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] [--dev <dir>]
+nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] [--dev <dir>]
 ```
 
 | 参数 | 默认 | 说明 |

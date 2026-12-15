@@ -1,6 +1,6 @@
 # nss-nemo 命令行工具
 
-读者是使用 `nss-nemo` 排查数据、导入导出或做本地维护的开发者与运维人员。本文记录 CLI 的用法、边界与开发进展；SQL 语法见[SQL 参考](sql.md)，函数见[函数参考](functions.md)，存储设计见[架构](architecture.md)。
+读者是使用 `nemo` 排查数据、导入导出或做本地维护的开发者与运维人员。本文记录 CLI 的用法、边界与开发进展；SQL 语法见[SQL 参考](sql.md)，函数见[函数参考](functions.md)，存储设计见[架构](architecture.md)。
 
 ## 适用对象与前置条件
 
@@ -15,11 +15,11 @@
 在仓库根目录执行：
 
 ```bash
-go build -o nss-nemo ./cmd/nemo
+go build -o nemo ./cmd/nemo
 go test ./cmd/nemo
 ```
 
-Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
+Windows 产物为 `nemo.exe`。CLI 已合并到 master 0.4 线。
 
 ## 数据库路径
 
@@ -36,8 +36,8 @@ Windows 产物为 `nss-nemo.exe`。CLI 已合并到 master 0.4 线。
 可选项大小写不敏感，范围 512..65536；未知选项直接报错。例子：
 
 ```bash
-nss-nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
-nss-nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
+nemo "nss-nemo://D:/data/mydb?NemoPageSize=8192&JsonPageSize=2048" --create
+nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 ```
 
 裸名字会落到当前目录的 `.nemo` 下；路径含 `/` 或 `\` 时按路径处理。数据库目录包含 `main.nm`（NEMO）、`main.jb`（JSON）、`main.mq`（FIFO）、`main.lg`（LOG）、`main.kv`（KV 表 AOF）、自定义 tablespace 文件（`<space>.nm/.jb/.mq/.lg`）、`master.ms`（MST1 注册表 + M WAL）、`master.nm`（32B checkpoint 指针）、`nemo.cnf`（数据库参数）、`wal/`、`lock`，以及可选的 `*.db` 外部只读 SQLite 和 `error.log`。WAL 段按引擎前缀命名：NEMO 为 `N*.wal`、JSON 为 `J*.wal`、FIFO 为 `F*.wal`，`lock` 保存占用进程 PID；只读打开同样不能绕过独占锁。
@@ -97,11 +97,11 @@ driver/应用自己负责，改完用 `remount`（或重新打开数据库）刷
 ## 快速开始
 
 ```bash
-./nss-nemo --create mydb
-./nss-nemo -c "SELECT 1" mydb
-./nss-nemo -f schema.sql mydb
-./nss-nemo dump mydb --ddl -o schema.sql
-./nss-nemo load mydb --table users --csv users.csv --header
+./nemo --create mydb
+./nemo -c "SELECT 1" mydb
+./nemo -f schema.sql mydb
+./nemo dump mydb --ddl -o schema.sql
+./nemo load mydb --table users --csv users.csv --header
 ```
 
 ## 命令参考
@@ -168,8 +168,8 @@ CSV 值先按文本读入，再由引擎按列类型转换。日期时间列使�
 ### archive 与 extract
 
 ```bash
-nss-nemo archive <db> [-o out.nmz]
-nss-nemo extract out.nmz -o <dir> [--force]
+nemo archive <db> [-o out.nmz]
+nemo extract out.nmz -o <dir> [--force]
 ```
 
 `archive` 以独占锁打开数据库、先 checkpoint，然后只收 master 登记的成员：`master.ms`、`master.nm`、全部 tablespace 文件（默认与自定义）和 LOG archive 文件，写入 zip（deflate level 5）。同目录里未登记的文件即使带引擎扩展名也不入档（`stray.nm` 之类的残留不会污染归档）。`wal/` 和 `lock` 不打包；各引擎元数据仍在各自文件内，逻辑注册表在 `master.ms`。默认文件名 `<db>-v<contentVersion>-<sha8>.nmz`，`-o` 可指定路径。
@@ -207,7 +207,7 @@ CLI 拦截 `BEGIN`、`COMMIT`、`ROLLBACK` 并驱动引擎事务；`SAVEPOINT` �
 
 ### web
 
-`nss-nemo web <db>` 启动本地 Web 控制台，参数与页面见 [Web 控制台](web.md)。`--version` 输出引擎版本、版权和源码地址。
+`nemo web <db>` 启动本地 Web 控制台，参数与页面见 [Web 控制台](web.md)。`--version` 输出引擎版本、版权和源码地址。
 
 ## 开发进展
 
@@ -251,7 +251,7 @@ DDL 失败或需要回退时，使用 checkpoint 后的目录副本恢复；整�
 
 | 现象 | 处理 |
 | --- | --- |
-| `command not found` | 用 `go build -o nss-nemo ./cmd/nemo` 或加 `./` 前缀 |
+| `command not found` | 用 `go build -o nemo ./cmd/nemo` 或加 `./` 前缀 |
 | `database is locked` | 另一个进程持有锁；退出对方进程或换数据库 |
 | `unexpected trailing token` | 当前引擎语法限制，拆成单条语句或用 `-f` |
 | `load` 列数不匹配 | 检查 `--header`、`--null` 与表列顺序 |

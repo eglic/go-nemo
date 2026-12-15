@@ -61,9 +61,9 @@ VACUUM FULL NEMO;
 CLI：
 
 ```bash
-nss-nemo vacuum <db>                  # 全部引擎，快速
-nss-nemo vacuum <db> --engine json    # 只 JSON
-nss-nemo vacuum <db> --engine json --full
+nemo vacuum <db>                  # 全部引擎，快速
+nemo vacuum <db> --engine json    # 只 JSON
+nemo vacuum <db> --engine json --full
 ```
 
 语义要点：
