@@ -132,59 +132,59 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	// 8. 显式注册页面/API Handler：静态路径走 Tag（AddNativeHandler），
 	//    /db 的动态路径走 Site 的 Mount 模式。装配集中在这里，便于 nss-ci 扫描与增删注册项。
-	if err := st.AddNativeHandler("/", httpd.HandlerFunc(ws.HandleIndex)); err != nil {
+	if err := st.AddNativeHandler("/", &web.IndexHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/query", httpd.HandlerFunc(ws.HandleQuery)); err != nil {
+	if err := st.AddNativeHandler("/query", &web.QueryHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/events", httpd.HandlerFunc(ws.HandleEvents)); err != nil {
+	if err := st.AddNativeHandler("/events", &web.EventsHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/folder", httpd.HandlerFunc(ws.HandleFolder)); err != nil {
+	if err := st.AddNativeHandler("/folder", &web.FolderHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/help", httpd.HandlerFunc(ws.HandleHelp)); err != nil {
+	if err := st.AddNativeHandler("/help", &web.HelpHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/spaces", httpd.HandlerFunc(ws.HandleSpaces)); err != nil {
+	if err := st.AddNativeHandler("/spaces", &web.SpacesHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/db", httpd.HandlerFunc(ws.HandleDB)); err != nil {
+	if err := st.AddNativeHandler("/db", &web.DBHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/api/query", httpd.HandlerFunc(ws.HandleAPIQuery)); err != nil {
+	if err := st.AddNativeHandler("/api/query", &web.APIQueryHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/api/history/pin", httpd.HandlerFunc(ws.HandleHistoryPin)); err != nil {
+	if err := st.AddNativeHandler("/api/history/pin", &web.HistoryPinHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/api/history/delete", httpd.HandlerFunc(ws.HandleHistoryDelete)); err != nil {
+	if err := st.AddNativeHandler("/api/history/delete", &web.HistoryDeleteHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/api/ping", httpd.HandlerFunc(ws.HandlePing)); err != nil {
+	if err := st.AddNativeHandler("/api/ping", &web.PingHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.AddNativeHandler("/api/shutdown", httpd.HandlerFunc(ws.HandleShutdown)); err != nil {
+	if err := st.AddNativeHandler("/api/shutdown", &web.ShutdownHandler{S: ws}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.MountModule(coresite.Mount{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.HandlerFunc(ws.HandleDB)}); err != nil {
+	if err := st.MountModule(coresite.Mount{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.NewEndpointHandler(&web.DBHandler{S: ws})}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
-	if err := st.MountModule(coresite.Mount{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.HandlerFunc(ws.HandleDB)}); err != nil {
+	if err := st.MountModule(coresite.Mount{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.NewEndpointHandler(&web.DBHandler{S: ws})}); err != nil {
 		printError(stderr, err)
 		return exitError
 	}

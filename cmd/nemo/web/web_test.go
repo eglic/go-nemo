@@ -53,27 +53,27 @@ func testHandler(t *testing.T, s *Server) http.Handler {
 	tpl.SetFileExtension("html")
 	tpl.SetFileHashComputer(render.HashFilePathStat)
 	tpl.SetShared("head", "menu", "foot")
-	for path, h := range map[string]httpd.Handler{
-		"/":                   httpd.HandlerFunc(s.HandleIndex),
-		"/query":              httpd.HandlerFunc(s.HandleQuery),
-		"/events":             httpd.HandlerFunc(s.HandleEvents),
-		"/folder":             httpd.HandlerFunc(s.HandleFolder),
-		"/help":               httpd.HandlerFunc(s.HandleHelp),
-		"/spaces":             httpd.HandlerFunc(s.HandleSpaces),
-		"/db":                 httpd.HandlerFunc(s.HandleDB),
-		"/api/query":          httpd.HandlerFunc(s.HandleAPIQuery),
-		"/api/history/pin":    httpd.HandlerFunc(s.HandleHistoryPin),
-		"/api/history/delete": httpd.HandlerFunc(s.HandleHistoryDelete),
-		"/api/ping":           httpd.HandlerFunc(s.HandlePing),
-		"/api/shutdown":       httpd.HandlerFunc(s.HandleShutdown),
+	for path, h := range map[string]httpd.Endpoint{
+		"/":                   &IndexHandler{S: s},
+		"/query":              &QueryHandler{S: s},
+		"/events":             &EventsHandler{S: s},
+		"/folder":             &FolderHandler{S: s},
+		"/help":               &HelpHandler{S: s},
+		"/spaces":             &SpacesHandler{S: s},
+		"/db":                 &DBHandler{S: s},
+		"/api/query":          &APIQueryHandler{S: s},
+		"/api/history/pin":    &HistoryPinHandler{S: s},
+		"/api/history/delete": &HistoryDeleteHandler{S: s},
+		"/api/ping":           &PingHandler{S: s},
+		"/api/shutdown":       &ShutdownHandler{S: s},
 	} {
 		if err := st.AddNativeHandler(path, h); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, m := range []coresite.Mount{
-		{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.HandlerFunc(s.HandleDB)},
-		{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.HandlerFunc(s.HandleDB)},
+		{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.NewEndpointHandler(&DBHandler{S: s})},
+		{Name: "db-table", Type: "handler", Path: "/db/{sn}/{sn}", Handler: httpd.NewEndpointHandler(&DBHandler{S: s})},
 	} {
 		if err := st.MountModule(m); err != nil {
 			t.Fatal(err)
@@ -260,6 +260,30 @@ func TestPingAndFolderTraversal(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("folder traversal = %d, want 400", rec.Code)
+	}
+}
+
+func TestHandlersFollowEndpointMethods(t *testing.T) {
+	srv, done := testServer(t)
+	defer done()
+	h := testHandler(t, srv)
+	cases := []struct {
+		method, target string
+		want           int
+	}{
+		{http.MethodGet, "/api/ping", http.StatusOK},
+		{http.MethodPost, "/api/ping", http.StatusBadRequest},
+		{http.MethodGet, "/api/query", http.StatusBadRequest},
+		{http.MethodPost, "/", http.StatusBadRequest},
+		{http.MethodGet, "/query", http.StatusOK},
+		{http.MethodPost, "/query", http.StatusOK},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.target, nil))
+		if rec.Code != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.target, rec.Code, tc.want)
+		}
 	}
 }
 
