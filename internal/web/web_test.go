@@ -41,7 +41,7 @@ func testServer(t *testing.T) (*Server, func()) {
 func TestPagesAndAPIQuery(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
-	h := srv.routes()
+	h := srv.Routes()
 	for _, path := range []string{"/", "/spaces", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal", "/help"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
@@ -165,7 +165,7 @@ func TestPrefixNormalization(t *testing.T) {
 func TestPingAndFolderTraversal(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
-	h := srv.routes()
+	h := srv.Routes()
 	req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -193,13 +193,13 @@ func TestEmbeddedWebSource(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
-	srv.routes().ServeHTTP(rec, req)
+	srv.Routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("embedded home = %d: %s", rec.Code, rec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodGet, "/assets/img/favicon.png", nil)
 	rec = httptest.NewRecorder()
-	srv.routes().ServeHTTP(rec, req)
+	srv.Routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
 		t.Fatalf("embedded favicon = %d, %d bytes", rec.Code, rec.Body.Len())
 	}
@@ -248,7 +248,7 @@ func TestJSONCollectionPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.routes()
+	h := srv.Routes()
 
 	req := httptest.NewRequest(http.MethodGet, "/db/main", nil)
 	rec := httptest.NewRecorder()
@@ -319,7 +319,7 @@ func TestJSONReadOnlyWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.routes()
+	h := srv.Routes()
 
 	req := httptest.NewRequest(http.MethodGet, "/db/main", nil)
 	rec := httptest.NewRecorder()
@@ -391,7 +391,7 @@ func TestJSONTablePagePagination(t *testing.T) {
 	if rows[0][0] != "101" {
 		t.Fatalf("page starts at %q, want 101", rows[0][0])
 	}
-	h := srv.routes()
+	h := srv.Routes()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/c?offset=200", nil))
 	if rec.Code != http.StatusOK {
@@ -422,7 +422,7 @@ func TestFIFOCollectionPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.routes()
+	h := srv.Routes()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") || !strings.Contains(rec.Body.String(), "q") {
@@ -461,7 +461,7 @@ func TestFIFOReadOnlyWeb(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.routes()
+	h := srv.Routes()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "FIFO") {
@@ -492,7 +492,7 @@ func TestLogTablePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.routes()
+	h := srv.Routes()
 	for _, path := range []string{"/db/main", "/db/main/demo_log"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -529,7 +529,7 @@ func TestSchemaPageListsDefaultAndOtherSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	srv.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("schema page = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -557,7 +557,7 @@ func TestTablePageShowsColumnDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	srv.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/cols", nil))
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/db/main/cols", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("table page = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -587,7 +587,7 @@ func TestKVTablePages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := srv.routes()
+	h := srv.Routes()
 	for _, path := range []string{"/db/main", "/db/main/kv", "/spaces"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))

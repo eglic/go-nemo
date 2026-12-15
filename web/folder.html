@@ -1,4 +1,4 @@
-{{define "folder"}}{{template "head" .}}
+{{template "head" .}}
 <nav class="breadcrumb" aria-label="面包屑">
 <a href="{{.Prefix}}/">数据库概览</a><span class="sep">/</span><span class="current">数据库目录</span>
 </nav>
@@ -37,4 +37,4 @@
 <div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>目录为空</strong><span>这个目录下还没有文件。</span></div>
 {{end}}
 </section>
-{{template "foot" .}}{{end}}
+{{template "foot" .}}

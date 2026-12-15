@@ -1,4 +1,4 @@
-{{define "table"}}{{template "head" .}}
+{{template "head" .}}
 <nav class="breadcrumb" aria-label="面包屑">
 <a href="{{.Prefix}}/">数据库概览</a><span class="sep">/</span>
 <a href="{{.Prefix}}/db/{{.Schema.Name}}">{{.Schema.Name}}</a><span class="sep">/</span>
@@ -74,4 +74,4 @@
 </div>
 {{end}}
 </section>
-{{template "foot" .}}{{end}}
+{{template "foot" .}}

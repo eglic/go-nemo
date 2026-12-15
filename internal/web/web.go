@@ -8,19 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	httpd "git.ziima.cn/eglic/nss-core/httpd"
+	httpdrender "git.ziima.cn/eglic/nss-core/httpd/render"
+	"git.ziima.cn/eglic/nss-core/result"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 	webassets "git.ziima.cn/eglic/nss-nemo/web"
 )
@@ -34,15 +36,15 @@ type Config struct {
 	ReadOnly bool
 	Dev      string
 	Stdout   func(string, ...any)
+	Shutdown func()
 }
 
 type Server struct {
-	cfg       Config
-	webFS     fs.FS
-	templates *template.Template
-	history   *History
-	http      *http.Server
-	shutdown  sync.Once
+	cfg      Config
+	webFS    fs.FS
+	rd       httpd.Render
+	history  *History
+	shutdown sync.Once
 }
 
 type schemaView struct {
@@ -170,21 +172,15 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := loadTemplates(webFS)
-	if err != nil {
-		return nil, err
+	rd := &httpdrender.HTMLRender{
+		FS:     webFS,
+		Shared: []string{"head.html", "menu.html", "foot.html"},
 	}
 	h, err := newHistory(cfg.Dir)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, webFS: webFS, templates: tmpl, history: h}
-	s.http = &http.Server{
-		Addr:              net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)),
-		Handler:           s.routes(),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	return s, nil
+	return &Server{cfg: cfg, webFS: webFS, rd: rd, history: h}, nil
 }
 
 func (s *Server) URL() string {
@@ -195,36 +191,26 @@ func (s *Server) URL() string {
 	return fmt.Sprintf("http://%s:%d%s", host, s.cfg.Port, s.cfg.Prefix)
 }
 
-func (s *Server) Serve(ctx context.Context) error {
-	ln, err := net.Listen("tcp", s.http.Addr)
-	if err != nil {
-		return err
-	}
-	go func() {
-		<-ctx.Done()
-		_ = s.http.Shutdown(context.Background())
-	}()
-	err = s.http.Serve(ln)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
-}
-
-func (s *Server) routes() http.Handler {
+func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", s.handleIndex)
-	mux.HandleFunc("/query", s.handleQuery)
-	mux.HandleFunc("/events", s.handleEvents)
-	mux.HandleFunc("/folder", s.handleFolder)
-	mux.HandleFunc("/help", s.handleHelp)
-	mux.HandleFunc("/spaces", s.handleSpaces)
-	mux.HandleFunc("/db/", s.handleDB)
-	mux.HandleFunc("/api/query", s.handleAPIQuery)
-	mux.HandleFunc("/api/history/pin", s.handleHistoryPin)
-	mux.HandleFunc("/api/history/delete", s.handleHistoryDelete)
-	mux.HandleFunc("/api/ping", s.handlePing)
-	mux.HandleFunc("/api/shutdown", s.handleShutdown)
+	add := func(pattern string, fn func(*httpd.Ctx) *result.Result) {
+		node := httpd.Terminal(fn)
+		mux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = httpd.Serve(node, w, r, httpd.Options{}, s.rd)
+		}))
+	}
+	add("/", s.handleIndex)
+	add("/query", s.handleQuery)
+	add("/events", s.handleEvents)
+	add("/folder", s.handleFolder)
+	add("/help", s.handleHelp)
+	add("/spaces", s.handleSpaces)
+	add("/db/", s.handleDB)
+	add("/api/query", s.handleAPIQuery)
+	add("/api/history/pin", s.handleHistoryPin)
+	add("/api/history/delete", s.handleHistoryDelete)
+	add("/api/ping", s.handlePing)
+	add("/api/shutdown", s.handleShutdown)
 	assets, err := fs.Sub(s.webFS, "assets")
 	if err != nil {
 		panic(err)
@@ -369,24 +355,23 @@ func (s *Server) schemas() ([]schemaView, int, error) {
 	return out, len(cat.Tables) + len(jsonCols) + len(fifoQueues) + len(logTables) + len(s.cfg.DB.KVTableDefs()), nil
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleIndex(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
 	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
+		return s.errorResult(c, http.StatusNotFound, "页面不存在")
 	}
 	schemas, tableCount, err := s.schemas()
 	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
+		return s.errorResult(c, http.StatusInternalServerError, err.Error())
 	}
 	data := s.pageData("首页", "home")
 	data.Schemas = schemas
 	data.TableCount = tableCount
 	data.Globals = s.cfg.DB.SystemVariables()
-	s.render(w, r, "index", data)
+	return s.renderResult(c, "index", data)
 }
 
-func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSpaces(c *httpd.Ctx) *result.Result {
 	spaces := s.cfg.DB.MasterSpaces()
 	schemas := s.cfg.DB.MasterSchemas()
 	tables := s.cfg.DB.MasterTables()
@@ -427,20 +412,19 @@ func (s *Server) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Archives = append(data.Archives, archiveView{Source: a.Source, Archive: a.Archive, Space: a.Space, File: a.File, Cutoff: cutoff})
 	}
-	s.render(w, r, "spaces", data)
+	return s.renderResult(c, "spaces", data)
 }
 
-func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDB(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
 	rest := strings.TrimPrefix(r.URL.Path, "/db/")
 	parts := strings.Split(rest, "/")
 	if len(parts) == 0 || parts[0] == "" {
-		s.renderError(w, r, http.StatusNotFound, "缺少 schema")
-		return
+		return s.errorResult(c, http.StatusNotFound, "缺少 schema")
 	}
 	schemas, _, err := s.schemas()
 	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
+		return s.errorResult(c, http.StatusInternalServerError, err.Error())
 	}
 	schemaName := parts[0]
 	var schema *schemaView
@@ -451,15 +435,13 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if schema == nil {
-		s.renderError(w, r, http.StatusNotFound, "schema 不存在: "+schemaName)
-		return
+		return s.errorResult(c, http.StatusNotFound, "schema 不存在: "+schemaName)
 	}
 	if len(parts) == 1 {
 		data := s.pageData("模式 "+schemaName, "")
 		data.Schemas = schemas
 		data.Schema = schema
-		s.render(w, r, "schema", data)
-		return
+		return s.renderResult(c, "schema", data)
 	}
 	tableName := parts[1]
 	lookupName := tableName
@@ -474,8 +456,7 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if summary == nil {
-		s.renderError(w, r, http.StatusNotFound, "表不存在: "+lookupName)
-		return
+		return s.errorResult(c, http.StatusNotFound, "表不存在: "+lookupName)
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	if offset < 0 {
@@ -484,8 +465,7 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 	const pageSize = 100
 	rows, total, err := s.tablePageRows(context.Background(), summary, offset, pageSize)
 	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
+		return s.errorResult(c, http.StatusInternalServerError, err.Error())
 	}
 	if offset > total {
 		offset = total
@@ -509,7 +489,7 @@ func (s *Server) handleDB(w http.ResponseWriter, r *http.Request) {
 	data.Schemas = schemas
 	data.Schema = schema
 	data.Table = tv
-	s.render(w, r, "table", data)
+	return s.renderResult(c, "table", data)
 }
 
 // tablePageRows fetches one page of rows. JSON collections use SQL
@@ -656,12 +636,12 @@ func (s *Server) tablePageRows(ctx context.Context, t *tableSummary, offset, lim
 	return all[offset:end], total, nil
 }
 
-func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleQuery(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
 	data := s.pageData("查询", "query")
 	schemas, _, err := s.schemas()
 	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
+		return s.errorResult(c, http.StatusInternalServerError, err.Error())
 	}
 	data.Schemas = schemas
 	data.QuerySchema = "main"
@@ -687,10 +667,11 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data.History = s.history.List()
-	s.render(w, r, "query", data)
+	return s.renderResult(c, "query", data)
 }
 
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleEvents(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	switch limit {
 	case 20, 50, 100, 200:
@@ -702,30 +683,28 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	data.EventLimit = limit
 	data.ErrorLogPath = filepath.Join(s.cfg.Dir, "error.log")
 	data.Events = tailLines(data.ErrorLogPath, limit)
-	s.render(w, r, "events", data)
+	return s.renderResult(c, "events", data)
 }
 
-func (s *Server) handleHelp(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHelp(c *httpd.Ctx) *result.Result {
 	data := s.pageData("帮助", "help")
 	data.Functions = engine.FunctionNames()
-	s.render(w, r, "help", data)
+	return s.renderResult(c, "help", data)
 }
 
-func (s *Server) handleFolder(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleFolder(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
 	rel, err := cleanFolderPath(r.URL.Query().Get("path"))
 	if err != nil {
-		s.renderError(w, r, http.StatusBadRequest, err.Error())
-		return
+		return s.errorResult(c, http.StatusBadRequest, err.Error())
 	}
 	full := filepath.Join(s.cfg.Dir, filepath.FromSlash(rel))
 	if st, err := os.Stat(full); err != nil || !st.IsDir() {
-		s.renderError(w, r, http.StatusNotFound, "目录不存在")
-		return
+		return s.errorResult(c, http.StatusNotFound, "目录不存在")
 	}
 	entries, err := os.ReadDir(full)
 	if err != nil {
-		s.renderError(w, r, http.StatusInternalServerError, err.Error())
-		return
+		return s.errorResult(c, http.StatusInternalServerError, err.Error())
 	}
 	data := s.pageData("文件", "folder")
 	data.FolderPath = rel
@@ -756,7 +735,7 @@ func (s *Server) handleFolder(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Folder = append(data.Folder, item)
 	}
-	s.render(w, r, "folder", data)
+	return s.renderResult(c, "folder", data)
 }
 
 func cleanFolderPath(raw string) (string, error) {
@@ -795,10 +774,12 @@ func fileIcon(name string) string {
 	}
 }
 
-func (s *Server) handleAPIQuery(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAPIQuery(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
+	w := c.W
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	var req struct {
 		SQL    string `json:"sql"`
@@ -807,7 +788,7 @@ func (s *Server) handleAPIQuery(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
+			return &result.Result{Code: result.PASS}
 		}
 	} else {
 		_ = r.ParseForm()
@@ -819,58 +800,73 @@ func (s *Server) handleAPIQuery(w http.ResponseWriter, r *http.Request) {
 	res, err := s.execute(req.SQL, req.Schema)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "columns": res.Columns, "rows": res.Rows, "affected": res.Affected})
+	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handleHistoryPin(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHistoryPin(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
+	w := c.W
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	_ = r.ParseForm()
 	top := r.FormValue("top") == "1"
 	if err := s.history.Pin(r.FormValue("id"), top); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	http.Redirect(w, r, s.cfg.Prefix+"/query", http.StatusSeeOther)
+	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handleHistoryDelete(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHistoryDelete(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
+	w := c.W
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	_ = r.ParseForm()
 	if err := s.history.Delete(r.FormValue("id")); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	http.Redirect(w, r, s.cfg.Prefix+"/query", http.StatusSeeOther)
+	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePing(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
+	w := c.W
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET required"})
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "time": time.Now().Format(time.RFC3339)})
+	return &result.Result{Code: result.PASS}
 }
 
-func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleShutdown(c *httpd.Ctx) *result.Result {
+	r := c.Unwrap()
+	w := c.W
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
-		return
+		return &result.Result{Code: result.PASS}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	s.shutdown.Do(func() {
-		go func() {
-			time.Sleep(50 * time.Millisecond)
-			_ = s.http.Shutdown(context.Background())
-		}()
+		if s.cfg.Shutdown != nil {
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				s.cfg.Shutdown()
+			}()
+		}
 	})
+	return &result.Result{Code: result.PASS}
 }
 
 func (s *Server) execute(sqlText, schema string) (*queryResult, error) {
@@ -920,31 +916,45 @@ func isReadOnlySQL(s string) bool {
 	return strings.HasPrefix(q, "SELECT") || strings.HasPrefix(q, "WITH") || strings.HasPrefix(q, "EXPLAIN")
 }
 
-func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data pageData) {
-	var buf bytes.Buffer
-	if err := s.templates.ExecuteTemplate(&buf, name, data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(buf.Bytes())
+func (s *Server) renderResult(c *httpd.Ctx, name string, data pageData) *result.Result {
+	c.View = name + ".html"
+	return &result.Result{Code: result.OK, Data: pageDataMap(data)}
 }
 
-func (s *Server) renderError(w http.ResponseWriter, r *http.Request, code int, msg string) {
+func (s *Server) errorResult(c *httpd.Ctx, code int, msg string) *result.Result {
 	data := s.pageData("错误", "")
 	data.Message = msg
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(code)
-	_ = s.templates.ExecuteTemplate(w, "error", data)
+	res := &result.Result{Code: result.OK, Data: pageDataMap(data)}
+	cap := &captureResponse{header: make(http.Header)}
+	if err := s.rd.Run(cap, &httpd.RenderContext{View: "error.html"}, res); err != nil {
+		c.W.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		c.W.WriteHeader(code)
+		_, _ = c.W.Write([]byte(msg))
+		return &result.Result{Code: result.PASS}
+	}
+	c.W.Header().Set("Content-Type", "text/html; charset=utf-8")
+	c.W.WriteHeader(code)
+	_, _ = c.W.Write(cap.buf.Bytes())
+	return &result.Result{Code: result.PASS}
 }
 
-func loadTemplates(webFS fs.FS) (*template.Template, error) {
-	files := []string{"head.html", "foot.html", "menu.html", "error.html", "index.html", "schema.html", "table.html", "query.html", "events.html", "folder.html", "help.html", "spaces.html"}
-	t, err := template.New("").ParseFS(webFS, files...)
-	if err != nil {
-		return nil, fmt.Errorf("load templates: %w", err)
+type captureResponse struct {
+	header http.Header
+	buf    bytes.Buffer
+}
+
+func (c *captureResponse) Header() http.Header         { return c.header }
+func (c *captureResponse) Write(p []byte) (int, error) { return c.buf.Write(p) }
+func (c *captureResponse) WriteHeader(int)             {}
+
+func pageDataMap(d pageData) map[string]any {
+	m := make(map[string]any)
+	v := reflect.ValueOf(d)
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		m[t.Field(i).Name] = v.Field(i).Interface()
 	}
-	return t, nil
+	return m
 }
 
 func resolveWebSource(dev string) (fs.FS, error) {

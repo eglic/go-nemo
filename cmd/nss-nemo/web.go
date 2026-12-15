@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MIT
 
-package cli
+package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
 	"git.ziima.cn/eglic/nss-nemo/internal/web"
@@ -52,18 +57,38 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "WARNING: web is listening on a non-loopback address without authentication")
 	}
 
+	var httpSrv *http.Server
 	srv, err := web.New(web.Config{
 		DB: db, Dir: dir, Bind: *bind, Port: *port,
 		Prefix: *prefix, ReadOnly: *readonly, Dev: *dev,
+		Shutdown: func() {
+			if httpSrv != nil {
+				_ = httpSrv.Shutdown(context.Background())
+			}
+		},
 	})
 	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(*bind, strconv.Itoa(*port)))
+	if err != nil {
+		printError(stderr, err)
+		return exitError
+	}
+	httpSrv = &http.Server{
+		Addr:              ln.Addr().String(),
+		Handler:           srv.Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	fmt.Fprintf(stdout, "web: %s\n", srv.URL())
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
-	if err := srv.Serve(ctx); err != nil {
+	go func() {
+		<-ctx.Done()
+		_ = httpSrv.Shutdown(context.Background())
+	}()
+	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		printError(stderr, err)
 		return exitError
 	}

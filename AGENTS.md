@@ -19,7 +19,7 @@ module 路径：`git.ziima.cn/eglic/nss-nemo`　Go 版本：1.27.1
 ## 依赖方向
 
 - 只依赖 Go 标准库与少量成熟第三方库；新增依赖需在 README 或本文件登记理由。
-- 本仓库不依赖 nss 主仓、nss-core、nss-script、nss-httpd、nss-broker 等上层 module。
+- 本仓库只依赖 nss-core（httpd/render/result/template 等）；不依赖 nss 主仓、nss-script、nss-httpd、nss-broker 等上层 module。
 - nss 主仓通过 `internal/workspace/nemo` / `nss-nemo` 适配层使用本引擎；反向不成立。
 - `driver` 提供 managed `database/sql` 适配；`nemo.Runtime` 负责每目录共享 engine、
   引用计数、串行执行器与逻辑连接，不把 Runtime 逻辑复制到调用方。
@@ -32,9 +32,8 @@ module 路径：`git.ziima.cn/eglic/nss-nemo`　Go 版本：1.27.1
 | `nemo` | `Runtime`、`nemo.cnf`、逻辑连接、共享 engine |
 | `driver` | `database/sql` managed driver |
 | `exclusive` | 维护期独占打开 |
-| `internal/cli` | `nss-nemo` 子命令、SQL Shell、导入导出、归档/恢复 |
 | `internal/web` | 本地 Web 控制台 |
-| `cmd/nss-nemo` | 命令行入口 |
+| `cmd/nss-nemo` | 命令入口、子命令、SQL Shell、导入导出、归档/恢复、Web 启动装配 |
 | `docs/` | 格式、SQL、CLI/Web、兼容性、性能等文档 |
 | `web/` | `go:embed` 的控制台模板与静态资源 |
 

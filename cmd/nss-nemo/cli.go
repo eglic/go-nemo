@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package cli implements the nss-nemo command line tool.
-package cli
+package main
 
 import (
 	"context"
