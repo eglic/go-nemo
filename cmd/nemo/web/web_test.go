@@ -67,9 +67,7 @@ func testHandler(t *testing.T, s *Server) http.Handler {
 		"/api/ping":           &PingHandler{S: s},
 		"/api/shutdown":       &ShutdownHandler{S: s},
 	} {
-		if err := st.AddNativeHandler(path, h); err != nil {
-			t.Fatal(err)
-		}
+		st.AddNativeHandler(path, h)
 	}
 	for _, m := range []coresite.Mount{
 		{Name: "db-schema", Type: "handler", Path: "/db/{sn}", Handler: httpd.NewEndpointHandler(&DBHandler{S: s})},
