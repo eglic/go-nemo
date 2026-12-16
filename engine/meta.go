@@ -26,6 +26,14 @@ const (
 	engineVersionString = ProductName + "/0.4.0"
 )
 
+const (
+	// DefaultEngineIdleTime is the default engine keep-alive after the last
+	// managedRuntime reference is released, in seconds.
+	DefaultEngineIdleTime int64 = 5
+	// MaxEngineIdleTime is the maximum accepted idle time, in seconds.
+	MaxEngineIdleTime int64 = 86400
+)
+
 // systemVariable resolves @@name expressions.
 func (d *DB) systemVariable(name string) (Value, bool) {
 	dbName := filepath.Base(d.dir)
@@ -46,6 +54,8 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 			return StringValue("on"), true
 		}
 		return StringValue("off"), true
+	case "@@engine_idle_time":
+		return IntValue(d.engineIdleTime.Load()), true
 	case "@@nemo_page_size":
 		return IntValue(int64(d.nemo.pf.pageSize)), true
 	case "@@json_page_size":
@@ -103,7 +113,7 @@ type SystemVariable struct {
 // SystemVariables returns the current database-level variables. The order is
 // stable so web pages and tooling can render it directly.
 func (d *DB) SystemVariables() []SystemVariable {
-	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_strict", "nemo_page_size", "json_page_size", "fifo_page_size", "nemo_cache_size", "json_cache_size", "fifo_cache_size", "kv_fsync_gate", "kv_garbage_percent", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
+	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_strict", "engine_idle_time", "nemo_page_size", "json_page_size", "fifo_page_size", "nemo_cache_size", "json_cache_size", "fifo_cache_size", "kv_fsync_gate", "kv_garbage_percent", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
 	out := make([]SystemVariable, 0, len(names))
 	for _, name := range names {
 		v, ok := d.systemVariable("@@" + name)
@@ -112,10 +122,16 @@ func (d *DB) SystemVariables() []SystemVariable {
 		}
 		out = append(out, SystemVariable{
 			Name: "@@" + name, Value: v.String(),
-			Writable: name == "error_log" || name == "point_precision" || name == "decimal_precision" || name == "length_strict" || name == "kv_fsync_gate",
+			Writable: name == "error_log" || name == "point_precision" || name == "decimal_precision" || name == "length_strict" || name == "engine_idle_time" || name == "kv_fsync_gate",
 		})
 	}
 	return out
+}
+
+// EngineIdleTime returns how long the managed runtime keeps the engine open
+// after its last reference is closed.
+func (d *DB) EngineIdleTime() time.Duration {
+	return time.Duration(d.engineIdleTime.Load()) * time.Second
 }
 
 // SetSecretsVisible controls whether @@password_salt is returned in clear.

@@ -374,6 +374,16 @@ func (d *DB) controlX(s *xcontrol, args []any, tx *Tx) (Result, error) {
 			}
 			d.lengthStrict.Store(strict)
 			return Result{}, nil
+		case "engine_idle_time":
+			n, err := strconv.Atoi(strings.TrimSpace(s.Value))
+			if err != nil {
+				return Result{}, fmt.Errorf("@@engine_idle_time expects an integer number of seconds, got %q", s.Value)
+			}
+			if n < 0 || int64(n) > MaxEngineIdleTime {
+				return Result{}, fmt.Errorf("@@engine_idle_time must be between 0 and %d seconds", MaxEngineIdleTime)
+			}
+			d.engineIdleTime.Store(int64(n))
+			return Result{}, nil
 		case "kv_fsync_gate":
 			n, err := strconv.Atoi(strings.TrimSpace(s.Value))
 			if err != nil {

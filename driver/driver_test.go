@@ -7,10 +7,13 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"git.ziima.cn/eglic/nss-nemo/nemo"
 )
 
 func TestDatabaseSQLDriver(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "db")
+	t.Cleanup(func() { _ = nemo.Shutdown(dsn) })
 	db, err := sql.Open("nss-nemo", dsn)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
@@ -72,6 +75,7 @@ func TestDatabaseSQLDriver(t *testing.T) {
 
 func TestDriverTypesAndLastInsertID(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "db")
+	t.Cleanup(func() { _ = nemo.Shutdown(dsn) })
 	db, err := sql.Open("nss-nemo", dsn)
 	if err != nil {
 		t.Fatal(err)

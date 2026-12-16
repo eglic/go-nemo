@@ -59,6 +59,10 @@ func TestRuntimeSharedConnectionsAndExclusive(t *testing.T) {
 	if err := rt.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Default idle time keeps the engine alive; explicit shutdown releases it.
+	if err := rt.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
 
 	db, err := exclusive.Open(dir, engine.OpenOptions{})
 	if err != nil {
@@ -78,7 +82,7 @@ func TestRuntimeConcurrentConnectionsSerialized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rt.Close()
+	defer rt.Shutdown()
 	ctx := context.Background()
 	c, err := rt.Acquire(ctx)
 	if err != nil {
@@ -139,7 +143,7 @@ func TestRuntimeMaxActiveFromConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rt.Close()
+	defer rt.Shutdown()
 	c1, err := rt.Acquire(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -155,4 +159,56 @@ func TestRuntimeMaxActiveFromConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = c2.Close()
+}
+
+// Engine idle time is SQL-writable: default 5s keeps the runtime reusable after
+// its last reference closes, while 0 closes the engine immediately.
+func TestRuntimeEngineIdleTime(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = Shutdown(dir) })
+	rt, err := OpenRuntime(dir, engine.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	c, err := rt.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := c.Query(ctx, "SELECT @@ENGINE_IDLE_TIME", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != engine.DefaultEngineIdleTime {
+		t.Fatalf("default engine idle time = %+v (err %v)", rs.Rows, err)
+	}
+	_ = c.Close()
+
+	if err := rt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rt2, err := OpenRuntime(dir, engine.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt2 != rt {
+		t.Fatal("runtime was closed despite non-zero engine idle time")
+	}
+
+	c, err = rt2.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "SET @@ENGINE_IDLE_TIME = 0", nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	if err := rt2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := exclusive.Open(dir, engine.OpenOptions{})
+	if err != nil {
+		t.Fatalf("exclusive after idle_time=0: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

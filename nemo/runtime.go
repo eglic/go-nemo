@@ -13,6 +13,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
@@ -29,12 +30,14 @@ type Runtime struct {
 	exec *executor
 	sem  chan struct{}
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	openRefs int
-	conns    int
-	closing  bool
-	closed   bool
+	mu        sync.Mutex
+	cond      *sync.Cond
+	openRefs  int
+	conns     int
+	closing   bool
+	closed    bool
+	idleTimer *time.Timer
+	idleGen   uint64
 }
 
 var registry = struct {
@@ -61,6 +64,7 @@ func OpenRuntime(dir string, opts engine.OpenOptions) (*Runtime, error) {
 			rt.mu.Unlock()
 			return nil, ErrClosed
 		}
+		rt.cancelIdleLocked()
 		rt.openRefs++
 		rt.mu.Unlock()
 		return rt, nil
@@ -91,14 +95,15 @@ func (r *Runtime) Config() engine.NemoConfig { return r.cfg }
 // exclusive package.
 func (r *Runtime) Engine() *engine.DB { return r.db }
 
-// Close releases one OpenRuntime reference. The engine closes after the last
-// reference and all logical connections are done.
+// Close releases one OpenRuntime reference. If it was the last reference, the
+// engine stays open for @@engine_idle_time seconds (zero closes immediately);
+// a later OpenRuntime cancels that idle timer and reuses the engine.
 func (r *Runtime) Close() error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
-	if r.closed {
+	if r.closed || r.closing {
 		r.mu.Unlock()
 		return nil
 	}
@@ -109,12 +114,46 @@ func (r *Runtime) Close() error {
 		r.mu.Unlock()
 		return nil
 	}
+	if r.idleTimer != nil {
+		r.mu.Unlock()
+		return nil
+	}
+	if idle := r.db.EngineIdleTime(); idle > 0 {
+		r.scheduleIdleLocked(idle)
+		r.mu.Unlock()
+		return nil
+	}
 	r.closing = true
+	r.cancelIdleLocked()
 	for r.conns > 0 {
 		r.cond.Wait()
 	}
 	r.mu.Unlock()
+	return r.finishClose()
+}
 
+// Shutdown closes the engine immediately, cancelling any idle timer. It is the
+// explicit process/shutdown path; ordinary callers release references with
+// Close.
+func (r *Runtime) Shutdown() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if r.closed || r.closing {
+		r.mu.Unlock()
+		return nil
+	}
+	r.closing = true
+	r.cancelIdleLocked()
+	for r.conns > 0 {
+		r.cond.Wait()
+	}
+	r.mu.Unlock()
+	return r.finishClose()
+}
+
+func (r *Runtime) finishClose() error {
 	r.exec.close()
 	err := r.db.Close()
 
@@ -127,6 +166,70 @@ func (r *Runtime) Close() error {
 	}
 	registry.Unlock()
 	return err
+}
+
+func (r *Runtime) scheduleIdleLocked(d time.Duration) {
+	r.cancelIdleLocked()
+	gen := r.idleGen
+	r.idleTimer = time.AfterFunc(d, func() {
+		r.mu.Lock()
+		if r.idleGen != gen || r.openRefs > 0 || r.closing || r.closed {
+			r.mu.Unlock()
+			return
+		}
+		r.idleTimer = nil
+		r.closing = true
+		for r.conns > 0 {
+			r.cond.Wait()
+		}
+		r.mu.Unlock()
+		_ = r.finishClose()
+	})
+}
+
+func (r *Runtime) cancelIdleLocked() {
+	r.idleGen++
+	if r.idleTimer != nil {
+		r.idleTimer.Stop()
+		r.idleTimer = nil
+	}
+}
+
+// Shutdown closes the managed runtime for dir immediately. It is used by
+// hosts that want to release the engine and its directory lock on process
+// shutdown instead of waiting for the idle timer.
+func Shutdown(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	registry.Lock()
+	rt := registry.m[abs]
+	registry.Unlock()
+	if rt == nil {
+		return nil
+	}
+	return rt.Shutdown()
+}
+
+// ShutdownAll closes every managed runtime immediately.
+func ShutdownAll() error {
+	registry.Lock()
+	all := make([]*Runtime, 0, len(registry.m))
+	for _, rt := range registry.m {
+		all = append(all, rt)
+	}
+	registry.Unlock()
+	var first error
+	for _, rt := range all {
+		if err := rt.Shutdown(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // Acquire returns a logical connection. The connection must be closed.

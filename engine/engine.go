@@ -159,6 +159,10 @@ type DB struct {
 	// lengthStrict is the @@length_strict switch: on (default) raises
 	// value-too-long, off silently truncates CHAR/VARCHAR/BYTEA values.
 	lengthStrict atomic.Bool
+	// engineIdleTime is the @@engine_idle_time value in seconds. It controls
+	// how long the managed runtime keeps the engine open after its last
+	// reference is closed; zero closes immediately.
+	engineIdleTime atomic.Int64
 	// json engine is opened lazily; jsonMu guards the lazy open.
 	jsonMu             sync.Mutex
 	jsonEng            *jsonEngine
@@ -354,6 +358,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	d.pointPrecision.Store(6)
 	d.decimalPrecision.Store(8)
 	d.lengthStrict.Store(true)
+	d.engineIdleTime.Store(DefaultEngineIdleTime)
 	mcat, merr := loadMaster(dir, opts)
 	if merr != nil {
 		return fail(merr)

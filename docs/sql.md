@@ -81,6 +81,7 @@ SELECT __id, __version FROM c;
 | `@@point_precision` | 读写 | POINT 显示精度 |
 | `@@decimal_precision` | 读写 | NUMERIC 显示精度 |
 | `@@length_strict` | 读写 | 长度检查开关：`on`（缺省，超长报 `value too long`）或 `off`（静默按声明长度截断） |
+| `@@engine_idle_time` | 读写 | 最后一个 Runtime 引用关闭后引擎的空闲保活秒数，缺省 5；`0` 立即关闭，上限 86400（一天） |
 | `@@nemo_page_size` | 只读 | `main.nm` 的页大小（字节） |
 | `@@json_page_size` | 只读 | `main.jb` 的页大小（字节）；未创建时返回创建默认值 |
 | `@@fifo_page_size` | 只读 | `main.mq` 的页大小（字节）；未创建时返回创建默认值 |
