@@ -126,8 +126,6 @@ func serializeValue(v Value) ([]byte, error) {
 	case TypeEnum:
 		e, _ := v.Extra.(EnumValue)
 		put(e.ID)
-		put(uint32(len(e.Label)))
-		b = append(b, []byte(e.Label)...)
 	case TypeBit, TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypeRange:
 		b = append(b, []byte(v.S)...)
 	case TypePoint:
@@ -147,6 +145,13 @@ func serializeValue(v Value) ([]byte, error) {
 }
 
 func deserializeValue(b []byte, t Type) (Value, error) {
+	return deserializeValueWithEnum(b, t, "", nil)
+}
+
+// deserializeValueWithEnum decodes a value. Enum values are stored as a stable
+// case id; when enums is non-nil the definition label is resolved from the
+// column's enum name.
+func deserializeValueWithEnum(b []byte, t Type, enumName string, enums map[string]*EnumDef) (Value, error) {
 	if t == TypeNull {
 		return NullValue(), nil
 	}
@@ -275,7 +280,7 @@ func deserializeValue(b []byte, t Type) (Value, error) {
 			if err != nil {
 				return NullValue(), err
 			}
-			e, err := deserializeValue(payload, elemType)
+			e, err := deserializeValueWithEnum(payload, elemType, enumName, enums)
 			if err != nil {
 				return NullValue(), err
 			}
@@ -313,7 +318,7 @@ func deserializeValue(b []byte, t Type) (Value, error) {
 			if err != nil {
 				return NullValue(), err
 			}
-			e, err := deserializeValue(payload, elemType)
+			e, err := deserializeValueWithEnum(payload, elemType, enumName, enums)
 			if err != nil {
 				return NullValue(), err
 			}
@@ -321,17 +326,24 @@ func deserializeValue(b []byte, t Type) (Value, error) {
 		}
 		return Value{Kind: t, Extra: m}, nil
 	case TypeEnum:
-		p, err := take(8)
+		p, err := take(4)
 		if err != nil {
 			return NullValue(), err
 		}
 		id := binary.LittleEndian.Uint32(p[0:4])
-		n := binary.LittleEndian.Uint32(p[4:8])
-		label, err := take(int(n))
-		if err != nil {
-			return NullValue(), err
+		label := ""
+		if enums != nil && enumName != "" {
+			def := enums[enumName]
+			if def == nil {
+				return NullValue(), fmt.Errorf("unknown enum type %q", enumName)
+			}
+			l, ok := def.LabelByID(id)
+			if !ok {
+				return NullValue(), fmt.Errorf("invalid %s case id %d", enumName, id)
+			}
+			label = l
 		}
-		return Value{Kind: t, Extra: EnumValue{ID: id, Label: string(label)}}, nil
+		return Value{Kind: t, Extra: EnumValue{ID: id, Label: label}}, nil
 	default:
 		return NullValue(), fmt.Errorf("deserialization not implemented for %s", t)
 	}

@@ -26,7 +26,21 @@ func runEnums(ctx context.Context, env *Env, args []string, out io.Writer) error
 	}
 	for _, e := range cat.Enums {
 		if strings.HasPrefix(strings.ToLower(e.Name), prefix) {
-			fmt.Fprintln(out, e.Name)
+			line := e.Name
+			if e.CaseMode != "" {
+				line += "\t" + e.CaseMode
+			}
+			if e.Comment != "" {
+				line += "\t" + e.Comment
+			}
+			fmt.Fprintln(out, line)
+			for _, v := range e.Values {
+				valueLine := "  " + v.Value
+				if v.Comment != "" {
+					valueLine += "\t" + v.Comment
+				}
+				fmt.Fprintln(out, valueLine)
+			}
 		}
 	}
 	return nil

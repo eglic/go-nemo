@@ -75,6 +75,9 @@ func (d *DB) createLogTableSQL(s *xddl) (Result, error) {
 	cols := make([]Column, 0, len(s.Columns))
 	for _, c := range s.Columns {
 		c.Table = s.Name
+		if c.Type == TypeEnum || (c.Type == TypeArray && c.ElemType == TypeEnum) {
+			return Result{}, fmt.Errorf("LOG tables do not support ENUM")
+		}
 		if err := tableColumnError(c); err != nil {
 			return Result{}, err
 		}

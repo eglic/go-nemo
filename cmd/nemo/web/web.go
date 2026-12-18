@@ -115,6 +115,7 @@ type pageData struct {
 	Globals                                []engine.SystemVariable
 	Functions                              []string
 	Spaces                                 []spaceView
+	Enums                                  []engine.EnumInfo
 	Archives                               []archiveView
 }
 

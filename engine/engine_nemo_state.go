@@ -27,7 +27,7 @@ var (
 )
 
 const (
-	stateFormatVersion = 10
+	stateFormatVersion = 12
 	catalogVersion     = 2
 )
 
@@ -173,11 +173,11 @@ type Sequence struct {
 
 // IndexMeta mirrors nemo::api::InMemoryIndex metadata.
 type IndexMeta struct {
-	Name   string
-	Table  string
-	Column string   // single-column spelling (kept for compatibility)
+	Name    string
+	Table   string
+	Column  string   // single-column spelling (kept for compatibility)
 	Columns []string // composite index columns in key order
-	Unique bool
+	Unique  bool
 	// RootPage is the on-disk B+ tree root. It is serialized in the state
 	// payload with the index metadata.
 	RootPage uint64
@@ -453,9 +453,18 @@ func serializeSpaceState(d *DB, ns *nemoSpace, overrides map[string]*Table) ([]b
 	for _, name := range enumNames {
 		e := d.enums[name]
 		w.str(e.Name)
+		w.str(e.CaseMode)
+		w.str(e.Comment)
+		w.u32(e.NextCaseID)
 		w.u32(uint32(len(e.Values)))
-		for _, v := range e.Values {
+		for i, v := range e.Values {
 			w.str(v)
+			comment := ""
+			if i < len(e.Comments) {
+				comment = e.Comments[i]
+			}
+			w.str(comment)
+			w.u32(e.IDByIndex(i))
 		}
 	}
 	if globals {
@@ -751,14 +760,29 @@ func (d *DB) deserializeSpaceState(b []byte, ns *nemoSpace) (map[string]*Sequenc
 		if e.Name, err = r.str(); err != nil {
 			return nil, nil, nil, nil, nil, nil, nil, "", err
 		}
+		if e.CaseMode, err = r.str(); err != nil {
+			return nil, nil, nil, nil, nil, nil, nil, "", err
+		}
+		if e.Comment, err = r.str(); err != nil {
+			return nil, nil, nil, nil, nil, nil, nil, "", err
+		}
+		e.NextCaseID = r.u32()
 		count := r.u32()
 		e.Values = make([]string, 0, count)
+		e.Comments = make([]string, 0, count)
 		for j := uint32(0); j < count; j++ {
 			v, err := r.str()
 			if err != nil {
 				return nil, nil, nil, nil, nil, nil, nil, "", err
 			}
 			e.Values = append(e.Values, v)
+			comment, err := r.str()
+			if err != nil {
+				return nil, nil, nil, nil, nil, nil, nil, "", err
+			}
+			e.Comments = append(e.Comments, comment)
+			id := r.u32()
+			e.IDs = append(e.IDs, id)
 		}
 		enums[e.Name] = e
 	}

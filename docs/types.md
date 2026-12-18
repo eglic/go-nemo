@@ -56,14 +56,43 @@ NEMO 表的声明长度上限（已强制）：`CHAR(N)` N ≤ 512、`VARCHAR(N)
 
 ### ENUM 类型
 
-ENUM 是全局类型，普通表可以直接使用：
+ENUM 是数据库级全局类型（不按 schema 隔离），普通表可以直接使用：
 
 ```sql
 CREATE TYPE mood AS ENUM ('happy', 'sad');
 CREATE TABLE t (id INT PRIMARY KEY, m mood);
 ```
 
-不接受内联匿名 `ENUM(...)` 列定义；ENUM 定义随 state 持久化，`dump --ddl` 会输出 `CREATE TYPE`。
+完整写法支持逐值/枚举级 COMMENT 与大小写模式：
+
+```sql
+CREATE TYPE mood AS ENUM (
+    CASE 'happy' COMMENT '开心',
+    CASE 'sad' COMMENT '悲伤'
+) UPPER COMMENT '心情';
+```
+
+- `CASE` 可省略；值的 `COMMENT`、枚举级 `COMMENT` 可省略
+- 默认匹配不区分大小写，存储与显示保持定义时的标签拼写；输入若匹配会统一存为定义里的 label
+- `UPPER`：插入值必须全大写；`LOWER`：插入值必须全小写
+- 同一枚举内标签不区分大小写去重
+- 不接受内联匿名 `ENUM(...)` 列定义；ENUM 定义随 state 持久化，`dump --ddl` 会输出 `CREATE TYPE`
+
+枚举演进语法：
+
+```sql
+CREATE TYPE IF NOT EXISTS moon AS ENUM ('happy', 'sad');
+ALTER TYPE moon ADD CASE 'cry' COMMENT '哭泣';
+ALTER TYPE moon RENAME CASE 'happy' TO 'smile' COMMENT '微笑';
+ALTER TYPE moon DROP CASE 'sad' REPLACE WITH 'smile';
+DROP TYPE moon REPLACE WITH VARCHAR;
+```
+
+- 每个 case 有稳定 ID；行数据只存 case ID，label 从枚举定义解析
+- `ADD CASE` 只能追加到末尾（不支持 `AFTER`），已在使用的 case 不允许无替换删除
+- `DROP CASE ... REPLACE WITH` 会把现有数据里的旧 case 改写为替换 case；替换目标必须存在
+- `DROP TYPE` 被列引用时拒绝；`REPLACE WITH VARCHAR` 强制删除并把相关标量枚举列转成 VARCHAR，长度按枚举标签与现存数据的最大 UTF-8 码点长度自动计算（超过 1024 拒绝）；`ARRAY(ENUM)` 列拒绝转换
+- 改写只覆盖行数据与列默认值；CHECK/view 文本里的旧标签字面量不会自动改写
 
 
 ### POINT 与输出精度
@@ -85,4 +114,3 @@ SELECT @@POINT_PRECISION, @@DECIMAL_PRECISION;
 ```
 
 `POINT` 输出形如 `POINT(0.100000, 0.200000)`。`@@DECIMAL_PRECISION` 只影响 `NUMERIC` 的显示，不影响内部计算或索引键。两个变量是进程内数据库设置，重新打开数据库回到默认值。
-

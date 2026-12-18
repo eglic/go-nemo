@@ -136,6 +136,7 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	st.AddNativeHandler("/folder", &web.FolderHandler{S: ws})
 	st.AddNativeHandler("/help", &web.HelpHandler{S: ws})
 	st.AddNativeHandler("/spaces", &web.SpacesHandler{S: ws})
+	st.AddNativeHandler("/enums", &web.EnumsHandler{S: ws})
 	st.AddNativeHandler("/db", &web.DBHandler{S: ws})
 	st.AddNativeHandler("/api/query", &web.APIQueryHandler{S: ws})
 	st.AddNativeHandler("/api/history/pin", &web.HistoryPinHandler{S: ws})

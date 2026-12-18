@@ -245,8 +245,76 @@ type EnumValue struct {
 // are zero. Coordinates are stored at full float64 precision; display
 // precision is controlled separately by @@POINT_PRECISION.
 type EnumDef struct {
-	Name   string
-	Values []string
+	Name       string
+	Values     []string
+	Comments   []string
+	IDs        []uint32
+	NextCaseID uint32
+	CaseMode   string // "", "UPPER", "LOWER"
+	Comment    string
+}
+
+// IndexByLabel finds a case by label ignoring case, regardless of CaseMode.
+// DDL statements use this to refer to a defined label.
+func (e *EnumDef) IndexByLabel(label string) int {
+	for i, v := range e.Values {
+		if strings.EqualFold(v, label) {
+			return i
+		}
+	}
+	return -1
+}
+
+// LabelByID resolves a stable case id to its definition label.
+func (e *EnumDef) LabelByID(id uint32) (string, bool) {
+	for i, cid := range e.IDs {
+		if cid == id {
+			return e.Values[i], true
+		}
+	}
+	return "", false
+}
+
+// IDByIndex returns the stable case id at a definition-order index.
+func (e *EnumDef) IDByIndex(i int) uint32 {
+	if i < 0 || i >= len(e.IDs) {
+		return 0
+	}
+	return e.IDs[i]
+}
+
+// AddCase appends a case and allocates its stable id.
+func (e *EnumDef) AddCase(label, comment string) uint32 {
+	id := e.NextCaseID
+	if id == 0 {
+		id = 1
+	}
+	e.NextCaseID = id + 1
+	e.Values = append(e.Values, label)
+	e.Comments = append(e.Comments, comment)
+	e.IDs = append(e.IDs, id)
+	return id
+}
+
+// Lookup resolves a label against the enum. Labels are case-insensitive by
+// default; UPPER/LOWER additionally require the input to be all upper/all lower.
+func (e *EnumDef) Lookup(label string) (uint32, string, bool) {
+	switch e.CaseMode {
+	case "UPPER":
+		if label != strings.ToUpper(label) {
+			return 0, "", false
+		}
+	case "LOWER":
+		if label != strings.ToLower(label) {
+			return 0, "", false
+		}
+	}
+	for i, v := range e.Values {
+		if strings.EqualFold(v, label) {
+			return e.IDs[i], v, true
+		}
+	}
+	return 0, "", false
 }
 
 type PointValue struct {
@@ -826,8 +894,8 @@ func equalValues(a, b Value) bool {
 	if a.Kind == TypeJSONB && b.Kind == TypeJSONB {
 		return a.String() == b.String()
 	}
-	if isTextKind(a.Kind) && isTextKind(b.Kind) {
-		return a.S == b.S
+	if (isTextKind(a.Kind) || a.Kind == TypeEnum) && (isTextKind(b.Kind) || b.Kind == TypeEnum) {
+		return a.String() == b.String()
 	}
 	if a.Kind != b.Kind {
 		return false

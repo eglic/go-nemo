@@ -212,6 +212,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 
 - 列级/表级 `PRIMARY KEY`（含复合）自动建隐藏唯一索引；等值全键、最左前缀、以及后续列的范围/等值过滤（含跳过中间列）都走索引；多列 `UNIQUE INDEX` 同样支持，唯一性由约束校验强制。
 - 列级 `CHECK` 会执行；表级 `CHECK` 目前只解析、不执行。
+- `CHECK` 内可用 `MATCH` 运算符（`expr MATCH 'regex'` / `expr NOT MATCH 'regex'`）做正则匹配；使用 Go `regexp` 语法，按子串匹配（整串匹配请自行加 `^$`），pattern 必须是字符串字面量，其它 SQL 语句中不可用。
 - `UNIQUE` 的 NULL 语义按当前实现处理：含 NULL 的复合键不参与冲突。
 - `VARCHAR(n)`/`CHAR(n)` 的 `n` 会持久化并在 INSERT/UPDATE 时按字符数校验。
 - `CHAR`/`VARCHAR`/`TEXT` 支持 `LOWER` / `UPPER` 列修饰；写入和更新时自动规范化，索引使用规范化后的值。
@@ -270,6 +271,7 @@ nemo 没有 SQL Server 式的批处理 `IF ... ELSE`，也没有存储过程内�
 | 空值判断 | `IS [NOT] NULL`、`IS [NOT] TRUE/FALSE` |
 | 集合判断 | `[NOT] IN (...)`、`[NOT] BETWEEN ... AND ...` |
 | 模式匹配 | `[NOT] LIKE`、`[NOT] ILIKE`；无 `ESCAPE` 子句 |
+| 正则匹配 | `expr MATCH 'regex'`、`expr NOT MATCH 'regex'`；仅 CHECK 列约束内可用，Go regexp 语法，pattern 必须是字符串字面量 |
 | 条件 | `CASE WHEN ... THEN ... ELSE ... END` |
 | 转换 | `CAST(expr AS type)`、`TRY_CAST(expr AS type)` |
 | 时间提取 | `EXTRACT(field FROM expr)` |

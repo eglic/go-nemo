@@ -90,7 +90,7 @@ store.TTL(def, key)
 
 ## 类型
 
-- NEMO 标量类型；
+- NEMO 标量类型（不含 ENUM；枚举类型仅用于 NEMO 表）；
 - 额外允许 `TEXT`、`BYTEA`（BLOB 别名）、`DICT`；
 - 禁止 `JSON/JSONB`、`ARRAY`、`RANGE`；
 - 不允许列名 `__key`/`__val`/`__ttl`（隐藏列）；

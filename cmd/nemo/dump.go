@@ -187,7 +187,7 @@ func writeDDL(w io.Writer, cat engine.Catalog, onlyTable string) error {
 	}
 	if onlyTable == "" {
 		for _, e := range cat.Enums {
-			fmt.Fprintf(w, "CREATE TYPE %s AS ENUM (%s);\n", e.Name, quoteList(e.Values))
+			fmt.Fprintln(w, enumDDL(e))
 		}
 		for _, name := range cat.Schemas {
 			if name == "main" || name == "" || externalSchemas[name] {
@@ -426,6 +426,36 @@ func quoteList(v []string) string {
 		parts[i] = quoteSQL(s)
 	}
 	return strings.Join(parts, ", ")
+}
+
+func enumDDL(e engine.EnumInfo) string {
+	values := make([]string, len(e.Values))
+	hasDetail := e.CaseMode != "" || e.Comment != ""
+	for i, v := range e.Values {
+		values[i] = v.Value
+		if v.Comment != "" {
+			hasDetail = true
+		}
+	}
+	if !hasDetail {
+		return fmt.Sprintf("CREATE TYPE %s AS ENUM (%s);", e.Name, quoteList(values))
+	}
+	lines := make([]string, len(e.Values))
+	for i, v := range e.Values {
+		part := "CASE " + quoteSQL(v.Value)
+		if v.Comment != "" {
+			part += " COMMENT " + quoteSQL(v.Comment)
+		}
+		lines[i] = part
+	}
+	out := fmt.Sprintf("CREATE TYPE %s AS ENUM (\n    %s\n)", e.Name, strings.Join(lines, ",\n    "))
+	if e.CaseMode != "" {
+		out += " " + strings.ToUpper(e.CaseMode)
+	}
+	if e.Comment != "" {
+		out += " COMMENT " + quoteSQL(e.Comment)
+	}
+	return out + ";"
 }
 
 // jsonTableDDL renders a JSON collection prototype back to DDL.

@@ -69,3 +69,24 @@ func TestAutoMountSQLiteZero(t *testing.T) {
 		t.Fatalf("mounted = %d, want 0", got)
 	}
 }
+
+func TestAutoMountSQLiteConfigZero(t *testing.T) {
+	dir := t.TempDir()
+	makeSQLiteDB(t, dir, "a.db")
+	makeSQLiteDB(t, dir, "b.db")
+	if err := os.WriteFile(filepath.Join(dir, "nemo.cnf"), []byte("nemo {\n    auto_mount_sqlite : 0\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got := len(db.ExternalSpaces()); got != 0 {
+		t.Fatalf("mounted = %d, want 0", got)
+	}
+	rs, err := db.Query(context.Background(), "SELECT @@auto_mount_sqlite", nil)
+	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][0].I != 0 {
+		t.Fatalf("global = %+v (err %v)", rs.Rows, err)
+	}
+}

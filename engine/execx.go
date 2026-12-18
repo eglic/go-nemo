@@ -517,17 +517,11 @@ func (d *DB) normalizeEnums(cols []Column, row Row) error {
 			return fmt.Errorf("unknown enum type %q", c.EnumName)
 		}
 		label := row[i].String()
-		idx := -1
-		for j, v := range def.Values {
-			if v == label {
-				idx = j
-				break
-			}
-		}
-		if idx < 0 {
+		id, canonical, ok := def.Lookup(label)
+		if !ok {
 			return wrapError(ErrorConstraint, ErrConstraint, "invalid %s value %q", c.EnumName, label)
 		}
-		row[i] = Value{Kind: TypeEnum, Extra: EnumValue{ID: uint32(idx), Label: label}}
+		row[i] = Value{Kind: TypeEnum, Extra: EnumValue{ID: id, Label: canonical}}
 	}
 	return nil
 }
@@ -808,18 +802,43 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			return Result{}, fmt.Errorf("ENUM %q must have at least one value", s.Name)
 		}
 		seen := map[string]bool{}
+		keys := map[string]bool{}
 		for _, v := range s.EnumValues {
 			if seen[v] {
 				return Result{}, fmt.Errorf("duplicate ENUM value %q", v)
 			}
+			key := strings.ToLower(v)
+			if keys[key] {
+				return Result{}, fmt.Errorf("duplicate ENUM value %q", v)
+			}
 			seen[v] = true
+			keys[key] = true
 		}
 		d.mu.Lock()
 		if _, exists := d.enums[s.Name]; exists {
 			d.mu.Unlock()
+			if s.IfNotExists {
+				return Result{}, nil
+			}
 			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "type %q already exists", s.Name)
 		}
-		d.enums[s.Name] = &EnumDef{Name: s.Name, Values: append([]string(nil), s.EnumValues...)}
+		comments := append([]string(nil), s.EnumComments...)
+		for len(comments) < len(s.EnumValues) {
+			comments = append(comments, "")
+		}
+		def := &EnumDef{
+			Name:     s.Name,
+			Values:   append([]string(nil), s.EnumValues...),
+			Comments: comments,
+			CaseMode: s.EnumCaseMode,
+			Comment:  s.EnumComment,
+		}
+		def.NextCaseID = 1
+		for i := 0; i < len(s.EnumValues); i++ {
+			def.IDs = append(def.IDs, def.NextCaseID)
+			def.NextCaseID++
+		}
+		d.enums[s.Name] = def
 		d.mu.Unlock()
 		if err := d.Flush(); err != nil {
 			return Result{}, err
@@ -1376,25 +1395,9 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 		}
 		return Result{}, d.Flush()
 	case "DROP_TYPE":
-		d.mu.Lock()
-		for _, t := range d.tables {
-			for _, c := range t.Cols {
-				if strings.EqualFold(c.EnumName, s.Name) {
-					d.mu.Unlock()
-					return Result{}, fmt.Errorf("type %q is still used by table %q", s.Name, t.Name)
-				}
-			}
-		}
-		_, ok := d.enums[s.Name]
-		delete(d.enums, s.Name)
-		d.mu.Unlock()
-		if !ok && !s.IfExists {
-			return Result{}, wrapError(ErrorNotFound, ErrNotFound, "type %q does not exist", s.Name)
-		}
-		if err := d.Flush(); err != nil {
-			return Result{}, err
-		}
-		return Result{}, d.RemoveMasterType(s.Name)
+		return d.dropTypeSQL(s)
+	case "ALTER_ENUM":
+		return d.alterEnumSQL(s)
 	case "CREATE_VIEW":
 		d.mu.Lock()
 		d.views[strings.ToLower(s.Name)] = s.ViewSQL
@@ -1943,10 +1946,8 @@ func (d *DB) enumElementValue(enumName, label string) (Value, error) {
 	if def == nil {
 		return NullValue(), fmt.Errorf("unknown enum type %q", enumName)
 	}
-	for i, v := range def.Values {
-		if v == label {
-			return Value{Kind: TypeEnum, Extra: EnumValue{ID: uint32(i), Label: label}}, nil
-		}
+	if id, canonical, ok := def.Lookup(label); ok {
+		return Value{Kind: TypeEnum, Extra: EnumValue{ID: id, Label: canonical}}, nil
 	}
 	return NullValue(), wrapError(ErrorConstraint, ErrConstraint, "invalid %s value %q", enumName, label)
 }
@@ -3326,6 +3327,8 @@ func collectWindowFuncs(e xexpr, out *[]*funcExpr) {
 	case *likeExpr:
 		collectWindowFuncs(x.E, out)
 		collectWindowFuncs(x.Pattern, out)
+	case *matchExpr:
+		collectWindowFuncs(x.E, out)
 	case *prefixExpr:
 		collectWindowFuncs(x.E, out)
 		collectWindowFuncs(x.Pattern, out)
@@ -3798,6 +3801,15 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		}
 		ok := likeMatch(s, pattern)
 		return BoolValue(ok != x.Not), nil
+	case *matchExpr:
+		v, err := evalX(x.E, c, env)
+		if err != nil {
+			return NullValue(), err
+		}
+		if v.IsNull() {
+			return NullValue(), nil
+		}
+		return BoolValue(x.Re.MatchString(v.String()) != x.Not), nil
 	case *prefixExpr:
 		v, err := evalX(x.E, c, env)
 		if err != nil {

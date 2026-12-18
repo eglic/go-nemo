@@ -47,6 +47,22 @@ type SpacesHandler struct {
 	S *Server
 }
 
+type EnumsHandler struct {
+	httpd.Base
+	S *Server
+}
+
+func (h *EnumsHandler) GET(c *httpd.Ctx) *result.Result {
+	s := h.S
+	cat, err := s.cfg.DB.Catalog(context.Background())
+	if err != nil {
+		return s.errorResult(c, http.StatusInternalServerError, err.Error())
+	}
+	data := s.pageData("枚举", "enums")
+	data.Enums = cat.Enums
+	return s.renderResult(c, "enums", data)
+}
+
 func (h *SpacesHandler) GET(c *httpd.Ctx) *result.Result {
 	s := h.S
 	spaces := s.cfg.DB.MasterSpaces()

@@ -148,6 +148,9 @@ func (d *DB) loadVersionLog() error {
 		if t == nil {
 			continue
 		}
+		if err := d.resolveEnumRowLabels(t, e.values); err != nil {
+			return err
+		}
 		store := t.versionStore()
 		if e.op == 'd' {
 			store.erase(e.rowID, e.begin)

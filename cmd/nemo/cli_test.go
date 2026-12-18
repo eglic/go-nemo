@@ -159,14 +159,20 @@ func TestShellMetaCommands(t *testing.T) {
 	if _, err := db.Exec(ctx, "CREATE TABLE banana (id INT)", nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `CREATE TYPE mood AS ENUM (
+		CASE 'happy' COMMENT '开心',
+		CASE 'sad' COMMENT '悲伤'
+	) UPPER COMMENT '心情'`, nil); err != nil {
+		t.Fatal(err)
+	}
 	s := &session{db: db, dbName: "nss", schema: "main"}
 	var out strings.Builder
-	input := ".help\n.schemas\n.tables\n.tables A\n.use metadata\n.use main\n.functions md5\n.version\n.quit\n"
+	input := ".help\n.schemas\n.tables\n.tables A\n.use metadata\n.use main\n.functions md5\n.enums mo\n.version\n.quit\n"
 	if code := s.interactive(ctx, strings.NewReader(input), &out, &out); code != exitOK {
 		t.Fatalf("code=%d out=%q", code, out.String())
 	}
 	text := out.String()
-	for _, want := range []string{"nemo[nss.main]>", "SQL shell commands:", "metadata", "apple", "nemo/0.4.0", "md5"} {
+	for _, want := range []string{"nemo[nss.main]>", "SQL shell commands:", "metadata", "apple", "nemo/0.4.0", "md5", "mood", "UPPER", "心情", "happy", "开心"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %q", want, text)
 		}

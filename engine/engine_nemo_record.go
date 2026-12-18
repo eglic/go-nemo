@@ -200,7 +200,7 @@ func serializeRecordWithID(values []Value, layout TupleLayout, rowID uint64) ([]
 }
 
 // RecordDeserializer mirrors nemo::storage::RecordView::field.
-func deserializeRecord(b []byte, layout TupleLayout) ([]Value, error) {
+func deserializeRecord(b []byte, layout TupleLayout, cols []Column, enums map[string]*EnumDef) ([]Value, error) {
 	if len(b) < recordHeaderSize {
 		return nil, fmt.Errorf("record span too small for header")
 	}
@@ -235,7 +235,7 @@ func deserializeRecord(b []byte, layout TupleLayout) ([]Value, error) {
 			continue
 		}
 		if col.FixedLength > 0 {
-			v, err := deserializeValue(b[fixedOffset+col.Offset:fixedOffset+col.Offset+col.FixedLength], col.Type)
+			v, err := deserializeValueWithEnum(b[fixedOffset+col.Offset:fixedOffset+col.Offset+col.FixedLength], col.Type, cols[i].EnumName, enums)
 			if err != nil {
 				return nil, err
 			}
@@ -259,7 +259,7 @@ func deserializeRecord(b []byte, layout TupleLayout) ([]Value, error) {
 		if next < cur || varData+int(next) > len(b) {
 			return nil, fmt.Errorf("invalid variable field offsets")
 		}
-		v, err := deserializeValue(b[varData+int(cur):varData+int(next)], col.Type)
+		v, err := deserializeValueWithEnum(b[varData+int(cur):varData+int(next)], col.Type, cols[i].EnumName, enums)
 		if err != nil {
 			return nil, err
 		}

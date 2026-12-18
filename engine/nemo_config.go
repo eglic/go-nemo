@@ -18,7 +18,7 @@ import (
 
 // NemoConfig is the database-level configuration loaded from <db>/nemo.cnf.
 type NemoConfig struct {
-	PageSize          int
+	NemoPageSize      int
 	JSONPageSize      int
 	FifoPageSize      int
 	AutoMountSQLite   int
@@ -39,9 +39,10 @@ type NemoConfig struct {
 // DefaultNemoConfig returns the built-in defaults written to a new database.
 func DefaultNemoConfig() NemoConfig {
 	return NemoConfig{
-		PageSize:         8192,
+		NemoPageSize:     8192,
 		JSONPageSize:     1536,
 		FifoPageSize:     1024,
+		AutoMountSQLite:  2,
 		MaxActive:        32,
 		AcquireTimeout:   3 * time.Second,
 		HoldTimeout:      30 * time.Second,
@@ -73,8 +74,10 @@ func ReadNemoConfig(dir string) (cfg NemoConfig, exists bool, err error) {
 }
 
 // writeDefaultNemoConfig writes the built-in defaults when a new database is
-// created. Existing files (including symlinks) are never overwritten.
-func writeDefaultNemoConfig(dir string) error {
+// created. Existing files (including symlinks) are never overwritten. The
+// effective auto-mount limit is written because it is not stored in a file
+// header (unlike page sizes).
+func writeDefaultNemoConfig(dir string, autoMountSQLite int) error {
 	path := filepath.Join(dir, nemoConfigName)
 	if _, err := os.Lstat(path); err == nil {
 		return nil
@@ -82,10 +85,11 @@ func writeDefaultNemoConfig(dir string) error {
 		return err
 	}
 	cfg := DefaultNemoConfig()
+	cfg.AutoMountSQLite = autoMountSQLite
 	body := fmt.Sprintf(`# nemo database configuration (generated at creation)
 # Page sizes are fixed in the data file header after creation.
 nemo {
-    page_size : %d
+    nemo_page_size : %d
     json_page_size : %d
     fifo_page_size : %d
     auto_mount_sqlite : %d
@@ -99,7 +103,7 @@ nemo {
     }
     kv_garbage_percent : %d
 }
-`, cfg.PageSize, cfg.JSONPageSize, cfg.FifoPageSize, cfg.AutoMountSQLite,
+`, cfg.NemoPageSize, cfg.JSONPageSize, cfg.FifoPageSize, cfg.AutoMountSQLite,
 		cfg.RowWindowCapacity, cfg.PersistVersions, cfg.MaxActive,
 		cfg.AcquireTimeout, cfg.HoldTimeout, cfg.TxTimeout, cfg.KVGarbagePercent)
 	return os.WriteFile(path, []byte(body), 0o644)
@@ -204,12 +208,12 @@ func setNemoConfig(cfg *NemoConfig, key, val string) error {
 		return n, nil
 	}
 	switch k {
-	case "page_size":
+	case "nemo_page_size":
 		n, err := parseInt(k)
 		if err != nil {
 			return err
 		}
-		cfg.PageSize = n
+		cfg.NemoPageSize = n
 	case "json_page_size":
 		n, err := parseInt(k)
 		if err != nil {

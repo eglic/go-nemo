@@ -111,7 +111,11 @@ func (d *DB) virtualTable(name string) (*Table, error) {
 	case "enums":
 		add(addText("enum_name"), addText("enum_values"))
 		for _, e := range cat.Enums {
-			addRow(StringValue(e.Name), StringValue(strings.Join(e.Values, ",")))
+			values := make([]string, len(e.Values))
+			for i, v := range e.Values {
+				values[i] = v.Value
+			}
+			addRow(StringValue(e.Name), StringValue(strings.Join(values, ",")))
 		}
 	case "indexes":
 		add(addText("index_name"), addText("table_schema"), addText("table_name"), addText("column_name"), addBool("is_unique"))

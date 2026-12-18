@@ -18,7 +18,14 @@ func TestNemoConfigCreatedAndApplied(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "nemo.cnf")); err != nil {
 		t.Fatalf("nemo.cnf missing: %v", err)
 	}
-	if got := db.NemoConfig(); got.PageSize != 8192 || got.JSONPageSize != 1536 || got.FifoPageSize != 1024 {
+	raw, err := os.ReadFile(filepath.Join(dir, "nemo.cnf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "nemo_page_size : 8192") || strings.Contains(string(raw), "\n    page_size :") {
+		t.Fatalf("generated nemo.cnf = %q", raw)
+	}
+	if got := db.NemoConfig(); got.NemoPageSize != 8192 || got.JSONPageSize != 1536 || got.FifoPageSize != 1024 || got.AutoMountSQLite != 2 {
 		t.Fatalf("defaults = %+v", got)
 	}
 	if err := db.Close(); err != nil {
@@ -26,7 +33,7 @@ func TestNemoConfigCreatedAndApplied(t *testing.T) {
 	}
 
 	body := `nemo {
-  page_size : 4096
+  nemo_page_size : 4096
   json_page_size : 2048
   fifo_page_size : 512
   auto_mount_sqlite : 3
@@ -48,7 +55,7 @@ func TestNemoConfigCreatedAndApplied(t *testing.T) {
 	}
 	defer db.Close()
 	cfg := db.NemoConfig()
-	if cfg.PageSize != 4096 || cfg.JSONPageSize != 2048 || cfg.FifoPageSize != 512 ||
+	if cfg.NemoPageSize != 4096 || cfg.JSONPageSize != 2048 || cfg.FifoPageSize != 512 ||
 		cfg.AutoMountSQLite != 3 || cfg.RowWindowCapacity != 123 || !cfg.PersistVersions ||
 		cfg.MaxActive != 7 || cfg.AcquireTimeout.String() != "2s" ||
 		cfg.HoldTimeout.String() != "11s" || cfg.TxTimeout.String() != "13s" {
@@ -70,7 +77,7 @@ func TestNemoConfigConnectionOverride(t *testing.T) {
 		t.Fatalf("json page size = %d, want 2048", got)
 	}
 	// The config file records built-in defaults; the header is authoritative.
-	if cfg, _, err := ReadNemoConfig(dir); err != nil || cfg.PageSize != 8192 {
+	if cfg, _, err := ReadNemoConfig(dir); err != nil || cfg.NemoPageSize != 8192 {
 		t.Fatalf("config defaults = %+v (err %v)", cfg, err)
 	}
 }

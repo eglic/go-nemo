@@ -190,6 +190,7 @@ type DB struct {
 	// rowAt() through it so resident row values stay O(buffer pool).
 	rows            *rowWindow
 	rowWindow       int
+	autoMountSQLite int
 	readOnly        bool
 	lock            *dbLock
 	schemas         map[string]uint32 // schema name -> catalog schema id
@@ -348,6 +349,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		errLog:             newErrorLogger(dir),
 		rowWindow:          opts.RowWindowCapacity,
 		rows:               newRowWindow(opts.RowWindowCapacity),
+		autoMountSQLite:    opts.AutoMountSQLite,
 		logEngs:            make(map[string]*logEngine),
 		hostFuncs:          newHostFuncRegistry(),
 	}
@@ -495,7 +497,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 		}
 	}
 	if fresh && !opts.ReadOnly {
-		if err := writeDefaultNemoConfig(dir); err != nil {
+		if err := writeDefaultNemoConfig(dir, opts.AutoMountSQLite); err != nil {
 			return cleanup(err)
 		}
 	}
@@ -1201,10 +1203,10 @@ func EngineVersion() string { return engineVersionString }
 // NemoConfig returns the database-level configuration snapshot.
 func (d *DB) NemoConfig() NemoConfig { return d.nemoConfig }
 
-// mergeNemoConfig lets explicit non-zero open options override nemo.cnf.
+// mergeNemoConfig lets explicit open options override nemo.cnf.
 func mergeNemoConfig(opts OpenOptions, cfg NemoConfig) OpenOptions {
 	if opts.NemoPageSize == 0 {
-		opts.NemoPageSize = cfg.PageSize
+		opts.NemoPageSize = cfg.NemoPageSize
 	}
 	if opts.JSONPageSize == 0 {
 		opts.JSONPageSize = cfg.JSONPageSize
@@ -1215,6 +1217,7 @@ func mergeNemoConfig(opts OpenOptions, cfg NemoConfig) OpenOptions {
 	if !opts.AutoMountSQLiteSet {
 		opts.AutoMountSQLite = cfg.AutoMountSQLite
 	}
+	opts.AutoMountSQLiteSet = true
 	if opts.RowWindowCapacity == 0 {
 		opts.RowWindowCapacity = cfg.RowWindowCapacity
 	}

@@ -30,7 +30,7 @@ func (d *DB) loadRowAt(t *Table, i int) (Row, error) {
 		return nil, err
 	}
 	layout := newTupleLayout(columnTypes(t.Cols))
-	return deserializeRecord(b, layout)
+	return deserializeRecord(b, layout, t.Cols, d.enums)
 }
 
 // rowAt returns row i of t. Rows already materialized (private views, or rows

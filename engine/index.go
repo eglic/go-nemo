@@ -46,8 +46,8 @@ func indexValueKey(v Value) string {
 	}
 	// Text literals are TEXT while VARCHAR/CHAR columns keep their declared
 	// kind; normalise all text kinds so index equality matches.
-	if isTextKind(v.Kind) {
-		return "T:" + v.S
+	if isTextKind(v.Kind) || v.Kind == TypeEnum {
+		return "T:" + v.String()
 	}
 	// Numeric literals may be BIGINT while the stored column is INTEGER;
 	// normalise numeric kinds so equality lookups match across representations.

@@ -57,8 +57,8 @@
 <section class="panel">
 <div class="panel-head"><div><h2>ENUM</h2><p class="panel-sub">枚举类型</p></div><span class="count">{{len .Schema.Enums}}</span></div>
 <div class="table-wrap"><table class="data-table">
-<thead><tr><th scope="col">名称</th><th scope="col">值</th></tr></thead>
-<tbody>{{range .Schema.Enums}}<tr><td><span class="strong">{{.Name}}</span></td><td class="wrap small muted">{{.Values}}</td></tr>{{end}}</tbody>
+<thead><tr><th scope="col">名称</th><th scope="col">大小写</th><th scope="col">说明</th><th scope="col">值</th></tr></thead>
+<tbody>{{range .Schema.Enums}}<tr><td><span class="strong mono">{{.Name}}</span></td><td>{{if .CaseMode}}<span class="tag">{{.CaseMode}}</span>{{else}}<span class="muted">默认</span>{{end}}</td><td class="wrap">{{if .Comment}}{{.Comment}}{{else}}<span class="muted">—</span>{{end}}</td><td class="wrap small muted">{{range $i, $v := .Values}}{{if $i}}, {{end}}{{$v.Value}}{{if $v.Comment}}（{{$v.Comment}}）{{end}}{{end}}</td></tr>{{end}}</tbody>
 </table></div>
 </section>
 {{end}}

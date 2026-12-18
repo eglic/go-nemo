@@ -803,7 +803,7 @@ func kvColumnTypeAllowed(t Type) bool {
 	switch t {
 	case TypeBoolean, TypeSmallInt, TypeInteger, TypeBigInt, TypeReal, TypeDouble,
 		TypeNumeric, TypeChar, TypeVarChar, TypeDate, TypeTime, TypeTimestamp,
-		TypeTimestampTZ, TypeInterval, TypeUUID, TypeDict, TypeEnum, TypeBit,
+		TypeTimestampTZ, TypeInterval, TypeUUID, TypeDict, TypeBit,
 		TypeVarBit, TypeInet, TypeCidr, TypeMacAddr, TypePoint, TypeText, TypeBytea:
 		return true
 	}

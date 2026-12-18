@@ -72,8 +72,16 @@ type Catalog struct {
 }
 
 type EnumInfo struct {
-	Name   string
-	Values []string
+	Name     string
+	CaseMode string
+	Comment  string
+	Values   []EnumValueInfo
+}
+
+// EnumValueInfo is one enum label and its optional comment.
+type EnumValueInfo struct {
+	Value   string
+	Comment string
 }
 
 // JSONIndexInfo describes one JSON path index.
@@ -119,7 +127,15 @@ func (d *DB) Catalog(ctx context.Context) (Catalog, error) {
 		c.Views[name] = sql
 	}
 	for name, e := range d.enums {
-		c.Enums = append(c.Enums, EnumInfo{Name: name, Values: append([]string(nil), e.Values...)})
+		info := EnumInfo{Name: name, CaseMode: e.CaseMode, Comment: e.Comment, Values: make([]EnumValueInfo, 0, len(e.Values))}
+		for i, v := range e.Values {
+			comment := ""
+			if i < len(e.Comments) {
+				comment = e.Comments[i]
+			}
+			info.Values = append(info.Values, EnumValueInfo{Value: v, Comment: comment})
+		}
+		c.Enums = append(c.Enums, info)
 	}
 	for name, idx := range d.indexes {
 		if strings.HasPrefix(name, hiddenUniquePrefix) {

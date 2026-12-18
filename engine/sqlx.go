@@ -7,6 +7,7 @@ package engine
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -71,6 +72,12 @@ type (
 		Not        bool
 		I          bool // ILIKE: case-insensitive matching
 	}
+	matchExpr struct {
+		E       xexpr
+		Pattern string
+		Re      *regexp.Regexp
+		Not     bool
+	}
 	prefixExpr struct {
 		E, Pattern xexpr
 		Not        bool
@@ -92,6 +99,7 @@ func (*betweenExpr) xexprNode() {}
 func (*isNullExpr) xexprNode()  {}
 func (*isBoolExpr) xexprNode()  {}
 func (*likeExpr) xexprNode()    {}
+func (*matchExpr) xexprNode()   {}
 func (*prefixExpr) xexprNode()  {}
 
 type overClause struct {
@@ -200,47 +208,56 @@ type xdelete struct {
 }
 
 type xddl struct {
-	Kind            string // CREATE_TABLE, DROP_TABLE, ALTER_TABLE, CREATE_INDEX, ...
-	Name            string
-	NewName         string
-	IfNotExists     bool
-	IfExists        bool
-	Columns         []Column
-	UniqueCols      []string
-	IndexCols       []string
-	Unique          bool
-	TableComment    string
-	HasTableComment bool
-	TableUniques    [][]string
-	TablePrimaryKey []string
-	Actions         []xalterAction
-	ViewSQL         string
-	Seq             *Sequence
-	EnumValues      []string
-	JSONKey         string
-	JSONFields      []JSONFieldDef
-	JSONAddField    *JSONFieldDef
-	JSONFieldOp     string // ADD/MODIFY/DROP for ALTER JSON TABLE
-	JSONDropField   string
-	AllowExtra      bool
-	Extra           string
-	FIFOCapacity    int
-	FIFODelay       int
-	FIFODelaySet    bool
-	FIFOLease       int
-	FIFORetry       int
-	FIFORetrySet    bool
-	FIFOFailAction  uint8
-	Space           string
-	SpaceEngine     string
-	Log             bool
-	LogSegment      int
-	LogIndexes      [][]string
-	SchemaSpace     string
-	SchemaEngine    string
-	SchemaAttach    bool
-	FunctionSig     string
-	FunctionBody    string
+	Kind               string // CREATE_TABLE, DROP_TABLE, ALTER_TABLE, CREATE_INDEX, ...
+	Name               string
+	NewName            string
+	IfNotExists        bool
+	IfExists           bool
+	Columns            []Column
+	UniqueCols         []string
+	IndexCols          []string
+	Unique             bool
+	TableComment       string
+	HasTableComment    bool
+	TableUniques       [][]string
+	TablePrimaryKey    []string
+	Actions            []xalterAction
+	ViewSQL            string
+	Seq                *Sequence
+	EnumValues         []string
+	EnumComments       []string
+	EnumCaseMode       string
+	EnumComment        string
+	EnumAction         string // ADD_CASE, RENAME_CASE, DROP_CASE
+	EnumCase           string
+	EnumNewCase        string
+	EnumCaseComment    string
+	EnumCaseCommentSet bool
+	EnumReplaceWith    string // DROP_CASE target label, or VARCHAR for DROP_TYPE
+	JSONKey            string
+	JSONFields         []JSONFieldDef
+	JSONAddField       *JSONFieldDef
+	JSONFieldOp        string // ADD/MODIFY/DROP for ALTER JSON TABLE
+	JSONDropField      string
+	AllowExtra         bool
+	Extra              string
+	FIFOCapacity       int
+	FIFODelay          int
+	FIFODelaySet       bool
+	FIFOLease          int
+	FIFORetry          int
+	FIFORetrySet       bool
+	FIFOFailAction     uint8
+	Space              string
+	SpaceEngine        string
+	Log                bool
+	LogSegment         int
+	LogIndexes         [][]string
+	SchemaSpace        string
+	SchemaEngine       string
+	SchemaAttach       bool
+	FunctionSig        string
+	FunctionBody       string
 }
 
 type xalterAction struct {
@@ -319,6 +336,7 @@ type xparser struct {
 	params       int
 	pendingJoins []xtable
 	kvTable      bool
+	inCheck      bool
 }
 
 func (p *xparser) cur() token {
@@ -1706,6 +1724,16 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		return s, nil
 	}
 	if p.acceptKw("TYPE") {
+		ifNotExists := false
+		if p.acceptKw("IF") {
+			if err := p.expectKw("NOT"); err != nil {
+				return nil, err
+			}
+			if err := p.expectKw("EXISTS"); err != nil {
+				return nil, err
+			}
+			ifNotExists = true
+		}
 		name, err := p.ident()
 		if err != nil {
 			return nil, err
@@ -1719,19 +1747,50 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		if err := p.expectSym("("); err != nil {
 			return nil, err
 		}
-		s := &xddl{Kind: "CREATE_ENUM", Name: strings.ToLower(name)}
+		s := &xddl{Kind: "CREATE_ENUM", Name: strings.ToLower(name), IfNotExists: ifNotExists}
 		for !p.sym(")") && p.cur().kind != tokEOF {
+			p.acceptKw("CASE")
 			t := p.next()
 			if t.kind != tokString {
 				return nil, fmt.Errorf("ENUM values must be strings")
 			}
 			s.EnumValues = append(s.EnumValues, t.text)
+			comment := ""
+			if p.acceptKw("COMMENT") {
+				c := p.next()
+				if c.kind != tokString {
+					return nil, fmt.Errorf("ENUM COMMENT expects a string")
+				}
+				comment = c.text
+			}
+			s.EnumComments = append(s.EnumComments, comment)
 			if !p.acceptSym(",") {
 				break
 			}
 		}
 		if err := p.expectSym(")"); err != nil {
 			return nil, err
+		}
+		for {
+			if p.acceptKw("UPPER") {
+				if s.EnumCaseMode != "" {
+					return nil, fmt.Errorf("ENUM case mode specified more than once")
+				}
+				s.EnumCaseMode = "UPPER"
+			} else if p.acceptKw("LOWER") {
+				if s.EnumCaseMode != "" {
+					return nil, fmt.Errorf("ENUM case mode specified more than once")
+				}
+				s.EnumCaseMode = "LOWER"
+			} else if p.acceptKw("COMMENT") {
+				c := p.next()
+				if c.kind != tokString {
+					return nil, fmt.Errorf("ENUM COMMENT expects a string")
+				}
+				s.EnumComment = c.text
+			} else {
+				break
+			}
 		}
 		return s, nil
 	}
@@ -2552,10 +2611,22 @@ func (p *xparser) parseDropTail(kind string) (xstmt, error) {
 		return nil, err
 	}
 	s.Name = strings.ToLower(name)
+	if kind == "DROP_TYPE" && p.acceptKw("REPLACE") {
+		if err := p.expectKw("WITH"); err != nil {
+			return nil, err
+		}
+		if err := p.expectKw("VARCHAR"); err != nil {
+			return nil, err
+		}
+		s.EnumReplaceWith = "VARCHAR"
+	}
 	return s, nil
 }
 
 func (p *xparser) parseAlter() (xstmt, error) {
+	if p.acceptKw("TYPE") {
+		return p.parseAlterType()
+	}
 	if p.acceptKw("SCHEMA") {
 		name, err := p.ident()
 		if err != nil {
@@ -2886,6 +2957,83 @@ func (p *xparser) parseAlter() (xstmt, error) {
 	return s, nil
 }
 
+func (p *xparser) parseAlterType() (xstmt, error) {
+	name, err := p.ident()
+	if err != nil {
+		return nil, err
+	}
+	s := &xddl{Kind: "ALTER_ENUM", Name: strings.ToLower(name)}
+	switch {
+	case p.acceptKw("ADD"):
+		if err := p.expectKw("CASE"); err != nil {
+			return nil, err
+		}
+		t := p.next()
+		if t.kind != tokString {
+			return nil, fmt.Errorf("ENUM CASE expects a string")
+		}
+		s.EnumAction = "ADD_CASE"
+		s.EnumNewCase = t.text
+		if p.acceptKw("COMMENT") {
+			c := p.next()
+			if c.kind != tokString {
+				return nil, fmt.Errorf("ENUM COMMENT expects a string")
+			}
+			s.EnumCaseComment = c.text
+			s.EnumCaseCommentSet = true
+		}
+	case p.acceptKw("RENAME"):
+		if err := p.expectKw("CASE"); err != nil {
+			return nil, err
+		}
+		t := p.next()
+		if t.kind != tokString {
+			return nil, fmt.Errorf("ENUM CASE expects a string")
+		}
+		if err := p.expectKw("TO"); err != nil {
+			return nil, err
+		}
+		n := p.next()
+		if n.kind != tokString {
+			return nil, fmt.Errorf("ENUM CASE expects a string")
+		}
+		s.EnumAction = "RENAME_CASE"
+		s.EnumCase = t.text
+		s.EnumNewCase = n.text
+		if p.acceptKw("COMMENT") {
+			c := p.next()
+			if c.kind != tokString {
+				return nil, fmt.Errorf("ENUM COMMENT expects a string")
+			}
+			s.EnumCaseComment = c.text
+			s.EnumCaseCommentSet = true
+		}
+	case p.acceptKw("DROP"):
+		if err := p.expectKw("CASE"); err != nil {
+			return nil, err
+		}
+		t := p.next()
+		if t.kind != tokString {
+			return nil, fmt.Errorf("ENUM CASE expects a string")
+		}
+		s.EnumAction = "DROP_CASE"
+		s.EnumCase = t.text
+		if p.acceptKw("REPLACE") {
+			if err := p.expectKw("WITH"); err != nil {
+				return nil, err
+			}
+			n := p.next()
+			if n.kind != tokString {
+				return nil, fmt.Errorf("ENUM REPLACE WITH expects a string")
+			}
+			s.EnumReplaceWith = n.text
+		}
+	default:
+		return nil, fmt.Errorf("ALTER TYPE expects ADD CASE, RENAME CASE or DROP CASE")
+	}
+	return s, nil
+}
+
 // parseTypeSpec reads a type name plus optional parenthesised arguments and
 // returns the canonical string accepted by ParseType.
 // tokenSource restores a token to SQL text. tokString carries the literal
@@ -2903,7 +3051,7 @@ func parseExprOnly(sql string) (xexpr, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &xparser{toks: toks}
+	p := &xparser{toks: toks, inCheck: true}
 	e, err := p.parseExpr()
 	if err != nil {
 		return nil, err
@@ -3039,6 +3187,11 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 		switch upper {
 		case "LIKE", "ILIKE", "STARTSWITH", "ENDSWITH", "IN", "BETWEEN", "IS":
 			op = upper
+		case "MATCH":
+			if !p.inCheck {
+				return nil, fmt.Errorf("MATCH is only allowed in CHECK constraints")
+			}
+			op = upper
 		}
 	}
 	if op == "" {
@@ -3106,6 +3259,27 @@ func (p *xparser) parsePredicate() (xexpr, error) {
 			return nil, err
 		}
 		return &likeExpr{E: e, Pattern: pat, Not: neg, I: caseInsensitive}, nil
+	case "MATCH":
+		p.next()
+		pat, err := p.parseAdd()
+		if err != nil {
+			return nil, err
+		}
+		lit, ok := pat.(*litExpr)
+		if !ok {
+			return nil, fmt.Errorf("MATCH pattern must be a string literal")
+		}
+		switch lit.V.Kind {
+		case TypeText, TypeVarChar, TypeChar:
+		default:
+			return nil, fmt.Errorf("MATCH pattern must be a string literal")
+		}
+		pattern := lit.V.String()
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MATCH pattern %q: %w", pattern, err)
+		}
+		return &matchExpr{E: e, Pattern: pattern, Re: re, Not: neg}, nil
 	case "STARTSWITH", "ENDSWITH":
 		p.next()
 		pat, err := p.parseAdd()

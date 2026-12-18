@@ -47,9 +47,10 @@ nemo -c "SELECT @@nemo_page_size, @@json_page_size" D:/data/mydb
 新建数据库时自动生成 `<db>/nemo.cnf`，用于保存数据库级默认参数；已有库没有该文件时按内置默认运行，不自动补写。
 
 - 支持把 `nemo.cnf` 换成软链（Windows symlink/junction、Linux/macOS symlink），读取时按平台语义跟随；链接断开/目标不存在会报错，不静默回退。
-- 语法是 nemo 自己的最小块/键值语法：`nemo { page_size : 8192; pool { max_active : 32 } }`；支持 `#`/`//` 注释、`:` 或 `=`，未知键报错。
+- 语法是 nemo 自己的最小块/键值语法：`nemo { nemo_page_size : 8192; pool { max_active : 32 } }`；支持 `#`/`//` 注释、`:` 或 `=`，未知键报错；`page_size` 旧键不再识别。
 - 优先级：内置默认 < `nemo.cnf` < 连接参数/OpenOptions；页大小最终以数据文件 header 为准。
 - 可配置：页大小（创建期）、`auto_mount_sqlite`、`row_window_capacity`、`persist_versions`、池参数 `max_active`/`acquire_timeout`/`hold_timeout`/`tx_timeout`、KV 的 `kv_garbage_percent`（1..99，默认 50）。
+- `auto_mount_sqlite` 每次打开按 `nemo.cnf` 的值生效（设置 0 即不自动挂载 SQLite）；显式 `OpenOptions` 优先；默认值 2。
 - 进程级 `NEMO_CACHE_SIZE`/`JSON_CACHE_SIZE`/`FIFO_CACHE_SIZE` 仍走环境变量，不进入 nemo.cnf。
 - `archive` 会把 `nemo.cnf` 解引用后按普通文件打入归档；恢复后是本地配置副本，不保留原软链。
 
@@ -119,7 +120,7 @@ driver/应用自己负责，改完用 `remount`（或重新打开数据库）刷
 | `.schemas` | 列出 schema（含 metadata 和外部挂载） |
 | `.use [schema]` | 切换当前 schema；省略参数回到 main |
 | `.tables [prefix]` | 列出当前 schema 下匹配前缀的表 |
-| `.enums [prefix]` | 列出枚举 |
+| `.enums [prefix]` | 按前缀列出枚举，输出大小写模式、枚举说明、取值及取值注释 |
 | `.sequences [prefix]` | 列出序列 |
 | `.views [prefix]` | 列出当前 schema 视图 |
 | `.functions [prefix]` | 列出内置函数 |

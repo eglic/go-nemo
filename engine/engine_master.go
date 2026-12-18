@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -1140,19 +1139,11 @@ func (d *DB) LogArchives(source string) []MasterLogArchive {
 	return out
 }
 
-// AutoMountSQLite returns the persisted mount limit (default 2).
+// AutoMountSQLite returns the effective mount limit from nemo.cnf (or the
+// explicit OpenOptions override), clamped to the supported range.
 func (d *DB) AutoMountSQLite() int {
-	d.masterMu.Lock()
-	defer d.masterMu.Unlock()
-	if d.master == nil || d.master.Globals == nil {
-		return 2
-	}
-	v := d.master.Globals["auto_mount_sqlite"]
-	if v == "" {
-		return 2
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 {
+	n := d.autoMountSQLite
+	if n < 0 {
 		return 2
 	}
 	if n > 12 {

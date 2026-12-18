@@ -59,6 +59,7 @@ func testHandler(t *testing.T, s *Server) http.Handler {
 		"/folder":             &FolderHandler{S: s},
 		"/help":               &HelpHandler{S: s},
 		"/spaces":             &SpacesHandler{S: s},
+		"/enums":              &EnumsHandler{S: s},
 		"/db":                 &DBHandler{S: s},
 		"/api/query":          &APIQueryHandler{S: s},
 		"/api/history/pin":    &HistoryPinHandler{S: s},
@@ -87,6 +88,12 @@ func testServer(t *testing.T) (*Server, func()) {
 	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (1, 'a'), (2, 'b')", nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `CREATE TYPE mood AS ENUM (
+		CASE 'happy' COMMENT '开心',
+		CASE 'sad' COMMENT '悲伤'
+	) UPPER COMMENT '心情'`, nil); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := New(Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
 	if err != nil {
 		_ = db.Close()
@@ -99,7 +106,7 @@ func TestPagesAndAPIQuery(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
 	h := testHandler(t, srv)
-	for _, path := range []string{"/", "/spaces", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal", "/help"} {
+	for _, path := range []string{"/", "/spaces", "/enums", "/db/main", "/db/main/t", "/query", "/events", "/folder", "/folder?path=wal", "/help"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -113,6 +120,14 @@ func TestPagesAndAPIQuery(t *testing.T) {
 	for _, want := range []string{"空间", "nemo", "main.nm", "log"} {
 		if !strings.Contains(srec.Body.String(), want) {
 			t.Fatalf("spaces page missing %q", want)
+		}
+	}
+	ereq := httptest.NewRequest(http.MethodGet, "/enums", nil)
+	erec := httptest.NewRecorder()
+	h.ServeHTTP(erec, ereq)
+	for _, want := range []string{"mood", "UPPER", "心情", "happy", "开心"} {
+		if !strings.Contains(erec.Body.String(), want) {
+			t.Fatalf("enums page missing %q", want)
 		}
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/query", strings.NewReader(`{"sql":"SELECT * FROM t ORDER BY id","schema":"main"}`))

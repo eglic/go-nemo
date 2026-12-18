@@ -20,7 +20,7 @@ lock
 
 NEMO 此前的 JSON sidecar 已并入 `main.nm`（JSON 引擎自己的数据在 `main.jb`），不再生成 `constraints.json`、`index_roots.json`、`row_ids.json`、`version_roots.json` 或 `meta.json`。
 
-当前 state 版本为 8，保存 COMMENT、VARCHAR 长度、复合唯一/主键、全局 ENUM 和 JSON TABLE 原型。普通表不允许 `JSON`/`JSONB` 列，`INTERVAL` 只能作为表达式/函数结果。WAL 段名自 0.4 起带引擎前缀（NEMO 为 `N*.wal`）；不含前缀的旧段不再被读取，升级前应先 `checkpoint` 或按重建处理。
+当前 state 版本为 12，保存 COMMENT、VARCHAR 长度、复合唯一/主键、全局 ENUM（含大小写模式、说明、逐值注释与稳定 case ID）和 JSON TABLE 原型。普通表不允许 `JSON`/`JSONB` 列，`INTERVAL` 只能作为表达式/函数结果。WAL 段名自 0.4 起带引擎前缀（NEMO 为 `N*.wal`）；不含前缀的旧段不再被读取，升级前应先 `checkpoint` 或按重建处理。
 
 ## 承诺范围
 
@@ -91,3 +91,4 @@ NEMO 此前的 JSON sidecar 已并入 `main.nm`（JSON 引擎自己的数据在 
 | 2026-12-10 | 0.4 | 新增 KV 表引擎（`main.kv`、`CREATE KV TABLE`、CRUD）；归档格式 v5 |
 | 2026-12-10 | 0.4 | 默认文件改为 main.nm/main.jb/main.mq/main.lg；master.ms 为 MST1 二进制 + M*.wal；archive v8 |
 | 2026-12-10 | 0.4 | VACUUM 统一入口：SQL `VACUUM [FULL] [engine]`、CLI `--engine/--full`；JSON/FIFO 完整重建 |
+| 2026-12-18 | 0.4 | `nemo.cnf` 的 `page_size` 更名为 `nemo_page_size`；`auto_mount_sqlite` 每次打开按 `nemo.cnf`/显式 OpenOptions 生效，默认 2 |
