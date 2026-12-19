@@ -547,6 +547,10 @@ pre.code code { background:transparent; padding:0; color:inherit; }
 }
 .filter-form { flex-direction: row; align-items: flex-end; flex-wrap: wrap; padding: 14px 16px; }
 .filter-form label { min-width: 180px; margin: 0; }
+.page-head .page-actions label {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 8px;
+  margin: 0; white-space: nowrap;
+}
 .filter-form input, .filter-form select, .query-form textarea,
 .nss-dialog input, .nss-dialog select, .nss-dialog textarea {
   width: 100%; padding: 8px 10px; border: 1px solid var(--line, #e2e8f0);
