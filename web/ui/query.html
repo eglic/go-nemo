@@ -1,34 +1,66 @@
 {{template "head" .}}
-<div class="page-head">
-<div class="page-head-main">
-<p class="kicker">工作台</p>
-<h1>SQL 查询</h1>
-<p class="page-sub">执行 SQL 语句；结果通过 /api/query 返回 result 信封。</p>
-</div>
-</div>
-
-<section class="panel">
 <form id="query-form" class="query-form">
-<label>模式<select name="schema" id="query-schema"><option value="">全部</option>{{range .Schemas}}<option value="{{.Name}}"{{if eq .Name $.QuerySchema}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
-<textarea name="sql" id="query-sql" rows="5" placeholder="SELECT * FROM main.t LIMIT 20;">{{.QuerySQL}}</textarea>
-<div class="query-actions"><button type="submit" class="pager pager--primary"><i class="fa-solid fa-play" aria-hidden="true"></i> 执行</button></div>
+    <div class="page-head page-head--compact">
+        <div class="page-head-main">
+            <p class="kicker">工作台</p>
+        </div>
+        <div class="page-actions">
+            <label>模式<select name="schema" id="query-schema">
+                    <option value="">全部</option>{{range .Schemas}}<option value="{{.Name}}" {{if eq .Name
+                        $.QuerySchema}} selected{{end}}>{{.Name}}</option>{{end}}
+                </select></label>
+        </div>
+    </div>
+
+    <section class="panel">
+        <textarea name="sql" id="query-sql" rows="5"
+            placeholder="SELECT * FROM main.t LIMIT 20;">{{.QuerySQL}}</textarea>
+        <div class="query-actions"><button type="submit" class="pager pager--primary"><i class="fa-solid fa-play"
+                    aria-hidden="true"></i> 执行</button></div>
+    </section>
 </form>
-</section>
 
 <section class="panel">
-<div class="panel-head"><div><h2>结果</h2></div><span class="count" id="query-count">—</span></div>
-<div id="query-error" class="form-error" hidden></div>
-<div class="table-wrap" id="query-result-wrap"><table class="data-table" id="query-result"><thead></thead><tbody></tbody></table></div>
-<p class="muted" id="query-empty">执行查询后显示结果。</p>
+    <div class="panel-head">
+        <div>
+            <h2>结果</h2>
+        </div><span class="count" id="query-count">—</span>
+    </div>
+    <div id="query-error" class="form-error" hidden></div>
+    <div class="table-wrap" id="query-result-wrap">
+        <table class="data-table" id="query-result">
+            <thead></thead>
+            <tbody></tbody>
+        </table>
+    </div>
+    <p class="muted" id="query-empty">执行查询后显示结果。</p>
 </section>
 
 {{if .History}}
 <section class="panel">
-<div class="panel-head"><div><h2>最近查询</h2></div><span class="count">{{len .History}}</span></div>
-<div class="table-wrap"><table class="data-table">
-<thead><tr><th scope="col">时间</th><th scope="col">模式</th><th scope="col">SQL</th><th scope="col">次数</th></tr></thead>
-<tbody>{{range .History}}<tr><td class="small">{{.TM}}</td><td>{{.Schema}}</td><td class="mono small">{{.ShortSQL}}</td><td><span class="num">{{.N}}</span></td></tr>{{end}}</tbody>
-</table></div>
+    <div class="panel-head">
+        <div>
+            <h2>最近查询</h2>
+        </div><span class="count">{{len .History}}</span>
+    </div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th scope="col">时间</th>
+                    <th scope="col">模式</th>
+                    <th scope="col">SQL</th>
+                    <th scope="col">次数</th>
+                </tr>
+            </thead>
+            <tbody>{{range .History}}<tr>
+                    <td class="small">{{.TM}}</td>
+                    <td>{{.Schema}}</td>
+                    <td class="mono small">{{.ShortSQL}}</td>
+                    <td><span class="num">{{.N}}</span></td>
+                </tr>{{end}}</tbody>
+        </table>
+    </div>
 </section>
 {{end}}
 {{template "foot" .}}

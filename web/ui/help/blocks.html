@@ -1,0 +1,71 @@
+{{define "help-blocks"}}
+{{range .HelpBlocks}}
+<section class="panel">
+    <div class="panel-head">
+        <div>
+            <h2>{{.Title}}</h2>
+        </div>
+    </div>
+    <div class="panel-body">{{if .Body}}<p class="wrap">{{.Body}}</p>{{end}}
+        {{if .Code}}
+        <pre class="code-block">{{.Code}}</pre>{{end}}
+        {{if .Link}}<p><a class="table-link" href="{{$.Prefix}}{{.Link}}">查看{{.Title}} →</a></p>{{end}}
+    </div>
+</section>
+{{end}}
+
+{{if .Functions}}
+<section class="panel">
+    <div class="panel-head">
+        <div>
+            <h2>函数清单</h2>
+        </div><span class="count">{{len .Functions}}</span>
+    </div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th scope="col">函数</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{range .Functions}}<tr>
+                    <td><span class="mono">{{.}}</span></td>
+                </tr>{{end}}
+            </tbody>
+        </table>
+    </div>
+</section>
+{{end}}
+
+{{if .Globals}}
+<section class="panel">
+    <div class="panel-head">
+        <div>
+            <h2>全局变量</h2>
+        </div><span class="count">{{len .Globals}}</span>
+    </div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th scope="col">变量</th>
+                    <th scope="col">值</th>
+                    <th scope="col">用途</th>
+                    <th scope="col">权限</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{range .Globals}}<tr>
+                    <td><span class="mono">{{.Name}}</span></td>
+                    <td><span class="strong">{{.Value}}</span></td>
+                    <td class="wrap">{{.Purpose}}</td>
+                    <td>{{if .Writable}}<span class="tag local">读写</span>{{else}}<span
+                                class="tag">只读</span>{{end}}</td>
+                </tr>{{end}}
+            </tbody>
+        </table>
+    </div>
+</section>
+{{end}}
+{{end}}

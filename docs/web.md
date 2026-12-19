@@ -134,7 +134,7 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 
 默认使用 `go:embed` 打进二进制的 `web/`，部署时不需要额外目录。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。
 
-模板入口包括 `web/head.html`、`web/menu.html`、`web/foot.html`、`web/index.html` 与 `web/ui/*.html`。NSS-UI 的 `nss-ui.js` / `nss-ui.css` 与 Font Awesome 资源放在 `web/assets/`，随 `go:embed` 一起发布；许可证随资源放在 `web/assets/font/awesome/LICENSE.txt`。
+模板入口包括 `web/head.html`、`web/menu.html`、`web/foot.html`、`web/index.html`、`web/ui/*.html` 与 `web/ui/help/*.html`；帮助页每个主题一个模板文件，由 `web/ui/help/side.html` 与 `web/ui/help/blocks.html` 提供共享片段。NSS-UI 的 `nss-ui.js` / `nss-ui.css` 与 Font Awesome 资源放在 `web/assets/`，随 `go:embed` 一起发布；许可证随资源放在 `web/assets/font/awesome/LICENSE.txt`。
 
 ## 引擎浏览能力
 

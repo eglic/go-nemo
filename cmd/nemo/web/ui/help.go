@@ -24,7 +24,7 @@ func (h *HelpPageHandler) GET(c *httpd.Ctx) *result.Result {
 		data.HelpTitle = "新手引导"
 		data.HelpIntro = "nemo 是嵌在应用里的本地数据库，Web 控制台用于浏览数据库、执行 SQL 和维护表结构。按下面四步即可上手；左侧目录是完整专题参考。"
 		data.HelpBlocks = append(helpGuide(), helpIndex()...)
-		return renderPage(c, "ui/help", data)
+		return renderPage(c, "ui/help/index", data)
 	}
 	entry, ok := helpTopics[topic]
 	if !ok {
@@ -40,7 +40,7 @@ func (h *HelpPageHandler) GET(c *httpd.Ctx) *result.Result {
 	if topic == "variables" {
 		data.Globals = h.S.DB().SystemVariables()
 	}
-	return renderPage(c, "ui/help", data)
+	return renderPage(c, "ui/help/"+topic, data)
 }
 
 type helpEntry struct {

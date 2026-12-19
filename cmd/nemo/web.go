@@ -121,7 +121,7 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	tpl.SetFileExtension("html")
 	tpl.SetFileHashComputer(render.HashFilePathStat)
-	tpl.SetShared("head", "menu", "foot")
+	tpl.SetShared("head", "menu", "foot", "ui/help/side", "ui/help/blocks")
 	// JSON renderer is lazily acquired and registered for API result envelopes.
 	jsonRender := st.GetRender("json")
 	if jsonRender == nil {

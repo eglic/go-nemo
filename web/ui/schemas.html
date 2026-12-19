@@ -1,42 +1,62 @@
 {{template "head" .}}
-<div class="page-head">
-<div class="page-head-main">
-<p class="kicker">管理</p>
-<h1>模式</h1>
-<p class="page-sub">命名空间，绑定各引擎的默认 space；点击模式查看数据表与序列。</p>
-</div>
-<div class="page-actions">
-<button type="button" class="pager pager--primary" data-nss-dialog="#schema-create-dialog"><i class="fa-solid fa-plus" aria-hidden="true"></i> 创建模式</button>
-</div>
+<div class="page-head page-head--compact">
+    <div class="page-head-main">
+        <p class="kicker">管理</p>
+    </div>
+    <div class="page-actions">
+        <button type="button" class="pager pager--primary" data-nss-dialog="#schema-create-dialog"><i
+                class="fa-solid fa-plus" aria-hidden="true"></i> 创建模式</button>
+    </div>
 </div>
 
 <section class="panel">
-<div class="panel-head"><div><h2>模式列表</h2><p class="panel-sub">本地模式与外部 SQLite 文件。</p></div><span class="count">{{len .Schemas}}</span></div>
-{{if .Schemas}}
-<div class="table-wrap"><table class="data-table">
-<thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">表数量</th><th scope="col">默认空间</th></tr></thead>
-<tbody>
-{{range .Schemas}}<tr>
-<td><a class="table-link table-link--schema" href="{{$.Prefix}}/ui/schemas/{{.Name}}"><i class="fa-solid {{if .External}}fa-file-code{{else}}fa-database{{end}}" aria-hidden="true"></i><span>{{.Name}}</span></a></td>
-<td>{{if .External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite 只读</span>{{else}}<span class="tag local">本地</span>{{end}}</td>
-<td><span class="num">{{len .Tables}}</span></td>
-<td class="wrap small muted">{{range $i, $s := .Spaces}}{{if $s.Default}}{{if $i}}, {{end}}{{$s.Engine}}:{{$s.Space}}{{end}}{{end}}</td>
-</tr>{{end}}
-</tbody></table></div>
-{{else}}
-<div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>还没有模式</strong></div>
-{{end}}
+    <div class="panel-head">
+        <div>
+            <h2>模式列表</h2>
+        </div><span class="count">{{len .Schemas}}</span>
+    </div>
+    {{if .Schemas}}
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th scope="col">名称</th>
+                    <th scope="col">类型</th>
+                    <th scope="col">表数量</th>
+                    <th scope="col">默认空间</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{range .Schemas}}<tr>
+                    <td><a class="table-link table-link--schema" href="{{$.Prefix}}/ui/schemas/{{.Name}}"><i
+                                class="fa-solid {{if .External}}fa-file-code{{else}}fa-database{{end}}"
+                                aria-hidden="true"></i><span>{{.Name}}</span></a></td>
+                    <td>{{if .External}}<span class="tag ext"><i class="fa-solid fa-lock" aria-hidden="true"></i>SQLite
+                            只读</span>{{else}}<span class="tag local">本地</span>{{end}}</td>
+                    <td><span class="num">{{len .Tables}}</span></td>
+                    <td class="wrap small muted">{{range $i, $s := .Spaces}}{{if $s.Default}}{{if $i}},
+                        {{end}}{{$s.Engine}}:{{$s.Space}}{{end}}{{end}}</td>
+                </tr>{{end}}
+            </tbody>
+        </table>
+    </div>
+    {{else}}
+    <div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>还没有模式</strong></div>
+    {{end}}
 </section>
 
 <template id="schema-create-dialog">
-<div class="nss-dialog" role="dialog" aria-modal="true" aria-labelledby="schema-create-title">
-<h2 id="schema-create-title">创建模式</h2>
-<form id="schema-create-form">
-<label>名称<input name="name" required placeholder="myname"></label>
-<label>默认空间<select name="space">{{range .Spaces}}<option value="{{.Engine}}:{{.Name}}"{{if and (eq .Engine "nemo") (eq .Name "main")}} selected{{end}}>{{.File}}（{{.Engine}}）</option>{{end}}</select></label>
-<p class="form-error" data-form-error hidden></p>
-<div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">创建</button></div>
-</form>
-</div>
+    <div class="nss-dialog" role="dialog" aria-modal="true" aria-labelledby="schema-create-title">
+        <h2 id="schema-create-title">创建模式</h2>
+        <form id="schema-create-form">
+            <label>名称<input name="name" required placeholder="myname"></label>
+            <label>默认空间<select name="space">{{range .Spaces}}<option value="{{.Engine}}:{{.Name}}" {{if and (eq
+                        .Engine "nemo" ) (eq .Name "main" )}} selected{{end}}>{{.File}}（{{.Engine}}）</option>
+                    {{end}}</select></label>
+            <p class="form-error" data-form-error hidden></p>
+            <div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit"
+                    class="pager--primary">创建</button></div>
+        </form>
+    </div>
 </template>
 {{template "foot" .}}

@@ -55,7 +55,7 @@ func testHandler(t *testing.T, s *web.Server) http.Handler {
 	}
 	tpl.SetFileExtension("html")
 	tpl.SetFileHashComputer(render.HashFilePathStat)
-	tpl.SetShared("head", "menu", "foot")
+	tpl.SetShared("head", "menu", "foot", "ui/help/side", "ui/help/blocks")
 	jsonRender := st.GetRender("json")
 	if jsonRender == nil {
 		t.Fatal("json 渲染器不可用")
@@ -69,29 +69,29 @@ func testHandler(t *testing.T, s *web.Server) http.Handler {
 	st.AddFilterLast(web.DocRootGuard{})
 
 	for path, endpoint := range map[string]httpd.Endpoint{
-		"/":                         ui.NewIndex(s),
-		"/ui/space":                 ui.NewSpacePage(s),
-		"/ui/types/enum":            ui.NewEnumPage(s),
-		"/ui/schemas":               ui.NewSchemasPage(s),
-		"/ui/schemas/{name}":        ui.NewSchemaDetail(s),
+		"/":                           ui.NewIndex(s),
+		"/ui/space":                   ui.NewSpacePage(s),
+		"/ui/types/enum":              ui.NewEnumPage(s),
+		"/ui/schemas":                 ui.NewSchemasPage(s),
+		"/ui/schemas/{name}":          ui.NewSchemaDetail(s),
 		"/ui/tables/{schema}/{table}": ui.NewTableDetail(s),
-		"/ui/files":                 ui.NewFilesPage(s),
-		"/ui/query":                 ui.NewQueryPage(s),
-		"/ui/data/{schema}/{table}": ui.NewDataPage(s),
-		"/ui/help":                  ui.NewHelpPage(s),
-		"/ui/help/{topic}":          ui.NewHelpPage(s),
-		"/api/ping":                 api.NewPing(s),
-		"/api/shutdown":             api.NewShutdown(s),
-		"/api/query":                api.NewQuery(s),
-		"/api/op/space/create":      api.NewSpaceCreate(s),
-		"/api/op/schema/create":     api.NewSchemaCreate(s),
-		"/api/op/table/create":      api.NewTableCreate(s),
-		"/api/op/enum/create":       api.NewEnumCreate(s),
-		"/api/op/column/add":        api.NewColumnAdd(s),
-		"/api/op/column/drop":       api.NewColumnDrop(s),
-		"/api/op/column/rename":     api.NewColumnRename(s),
-		"/api/op/table/ddl":         api.NewTableDDL(s),
-		"/api/op/sequences":         api.NewSequences(s),
+		"/ui/files":                   ui.NewFilesPage(s),
+		"/ui/query":                   ui.NewQueryPage(s),
+		"/ui/data/{schema}/{table}":   ui.NewDataPage(s),
+		"/ui/help":                    ui.NewHelpPage(s),
+		"/ui/help/{topic}":            ui.NewHelpPage(s),
+		"/api/ping":                   api.NewPing(s),
+		"/api/shutdown":               api.NewShutdown(s),
+		"/api/query":                  api.NewQuery(s),
+		"/api/op/space/create":        api.NewSpaceCreate(s),
+		"/api/op/schema/create":       api.NewSchemaCreate(s),
+		"/api/op/table/create":        api.NewTableCreate(s),
+		"/api/op/enum/create":         api.NewEnumCreate(s),
+		"/api/op/column/add":          api.NewColumnAdd(s),
+		"/api/op/column/drop":         api.NewColumnDrop(s),
+		"/api/op/column/rename":       api.NewColumnRename(s),
+		"/api/op/table/ddl":           api.NewTableDDL(s),
+		"/api/op/sequences":           api.NewSequences(s),
 	} {
 		st.AddNativeHandler(path, endpoint)
 	}
@@ -230,13 +230,13 @@ func TestPagesAndOldRoutes(t *testing.T) {
 
 	hasAll(t, "/ui/space", get(t, h, "/ui/space"), "表空间", "main.nm", "log")
 	hasAll(t, "/ui/types/enum", get(t, h, "/ui/types/enum"), "mood", "UPPER", "心情", "happy", "开心", "nss-drawer")
-	hasAll(t, "/ui/schemas/main", get(t, h, "/ui/schemas/main"), "模式详情", "数据表", "t")
+	hasAll(t, "/ui/schemas/main", get(t, h, "/ui/schemas/main"), "模式 main", "数据表", "t")
 	if strings.Contains(get(t, h, "/ui/schemas/main"), "枚举类型") {
 		t.Fatal("schema detail still renders global ENUM block")
 	}
 	hasAll(t, "/ui/help/variables", get(t, h, "/ui/help/variables"), "@@nemo_cache_size", "用途")
 	hasAll(t, "/ui/help/functions", get(t, h, "/ui/help/functions"), "函数清单", "<table")
-	hasAll(t, "/ui/files", get(t, h, "/ui/files"), "数据库文件", "main.nm")
+	hasAll(t, "/ui/files", get(t, h, "/ui/files"), "文件清单", "main.nm")
 }
 
 func TestHelpGuideAndTopics(t *testing.T) {
@@ -247,11 +247,11 @@ func TestHelpGuideAndTopics(t *testing.T) {
 	home := get(t, h, "/ui/help")
 	hasAll(t, "/ui/help", home,
 		"新手引导", "nemo 是什么", "第 1 步", "第 2 步", "第 3 步", "第 4 步",
-		"CREATE TABLE hello", "help-items", "/ui/help/language", "/ui/help/engines",
+		"CREATE TABLE hello", "/ui/help/language", "/ui/help/engines",
 	)
 	topics := map[string]string{
 		"types":      "1024 码点",
-		"config":     "auto_mount_sqlite",
+		"config":     "页大小只在首次创建对应文件时生效",
 		"engines":    "CREATE JSON TABLE",
 		"functions":  "函数清单",
 		"variables":  "@@nemo_cache_size",
@@ -260,7 +260,7 @@ func TestHelpGuideAndTopics(t *testing.T) {
 		"sql-space":  "CREATE NEMO SPACE",
 		"sql-schema": "REMOUNT",
 		"sql-table":  "ALTER TABLE",
-		"sql-type":   "ALTER TYPE",
+		"sql-type":   "类型 TYPE（ENUM）",
 		"sql-data":   "ON CONFLICT",
 		"sql-misc":   "metadata.tables",
 		"tools":      "nemo archive",

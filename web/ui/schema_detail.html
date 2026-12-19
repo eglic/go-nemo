@@ -1,64 +1,107 @@
 {{template "head" .}}
-<div class="page-head">
-<div class="page-head-main">
-<p class="kicker">模式 {{.Schema.Name}}</p>
-<h1>模式详情</h1>
-<p class="page-sub">数据表清单、创建表与序列查看。</p>
-</div>
-<div class="page-actions">
-<button type="button" class="pager" data-nss-drawer="#sequence-list" data-nss-empty="true" data-ui-drawer="sequences" data-schema="{{.Schema.Name}}" data-nss-title="序列清单" data-nss-side="left"><i class="fa-solid fa-clock" aria-hidden="true"></i> 查看序列</button>
-{{if .SchemaWritable}}<button type="button" class="pager pager--primary" data-nss-drawer="#table-create-drawer" data-nss-side="right" data-nss-size="lg" data-nss-title="创建表"><i class="fa-solid fa-plus" aria-hidden="true"></i> 创建表</button>
-{{else}}<span class="tag ext" title="目录或模式处于只读状态"><i class="fa-solid fa-lock" aria-hidden="true"></i> 只读</span>{{end}}
-</div>
+<div class="page-head page-head--compact">
+    <div class="page-head-main">
+        <p class="kicker">模式 {{.Schema.Name}}</p>
+    </div>
+    <div class="page-actions">
+        <button type="button" class="pager" data-nss-drawer="#sequence-list" data-nss-empty="true"
+            data-ui-drawer="sequences" data-schema="{{.Schema.Name}}" data-nss-title="序列清单" data-nss-side="left"><i
+                class="fa-solid fa-clock" aria-hidden="true"></i> 查看序列</button>
+        {{if .SchemaWritable}}<button type="button" class="pager pager--primary" data-nss-drawer="#table-create-drawer"
+            data-nss-side="right" data-nss-size="lg" data-nss-title="创建表"><i class="fa-solid fa-plus"
+                aria-hidden="true"></i> 创建表</button>
+        {{else}}<span class="tag ext" title="目录或模式处于只读状态"><i class="fa-solid fa-lock" aria-hidden="true"></i>
+            只读</span>{{end}}
+    </div>
 </div>
 
 <section class="panel">
-<div class="panel-head"><div><h2>数据表</h2><p class="panel-sub">模式 {{.Schema.Name}} 下的表。</p></div><span class="count">{{len .Schema.Tables}}</span></div>
-{{if .Schema.Tables}}
-<div class="table-wrap"><table class="data-table">
-<thead><tr><th scope="col">名称</th><th scope="col">引擎</th><th scope="col">空间</th><th scope="col">列数</th><th scope="col">说明</th></tr></thead>
-<tbody>
-{{range .Schema.Tables}}<tr>
-<td><a class="table-link" href="{{$.Prefix}}/ui/tables/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table" aria-hidden="true"></i><span>{{.Name}}</span></a>
-<a class="small" href="{{$.Prefix}}/ui/data/{{$.Schema.Name}}/{{.Name}}">数据</a></td>
-<td><span class="tag">{{.Engine}}</span></td>
-<td>{{.Space}}</td>
-<td><span class="num">{{len .Columns}}</span></td>
-<td class="wrap small muted">{{if .Comment}}{{.Comment}}{{else}}—{{end}}</td>
-</tr>{{end}}
-</tbody></table></div>
-{{else}}
-<div class="empty"><i class="fa-solid fa-table" aria-hidden="true"></i><strong>还没有数据表</strong></div>
-{{end}}
+    <div class="panel-head">
+        <div>
+            <h2>数据表</h2>
+        </div><span class="count">{{len .Schema.Tables}}</span>
+    </div>
+    {{if .Schema.Tables}}
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th scope="col">名称</th>
+                    <th scope="col">引擎</th>
+                    <th scope="col">空间</th>
+                    <th scope="col">列数</th>
+                    <th scope="col">说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{range .Schema.Tables}}<tr>
+                    <td><a class="table-link" href="{{$.Prefix}}/ui/tables/{{$.Schema.Name}}/{{.Name}}"><i
+                                class="fa-solid fa-table" aria-hidden="true"></i><span>{{.Name}}</span></a>
+                        <a class="small" href="{{$.Prefix}}/ui/data/{{$.Schema.Name}}/{{.Name}}">数据</a>
+                    </td>
+                    <td><span class="tag">{{.Engine}}</span></td>
+                    <td>{{.Space}}</td>
+                    <td><span class="num">{{len .Columns}}</span></td>
+                    <td class="wrap small muted">{{if .Comment}}{{.Comment}}{{else}}—{{end}}</td>
+                </tr>{{end}}
+            </tbody>
+        </table>
+    </div>
+    {{else}}
+    <div class="empty"><i class="fa-solid fa-table" aria-hidden="true"></i><strong>还没有数据表</strong></div>
+    {{end}}
 </section>
 
 <template id="sequence-list">
-<div class="sequence-drawer"><p class="enum-drawer-meta">正在加载序列…</p></div>
+    <div class="sequence-drawer">
+        <p class="enum-drawer-meta">正在加载序列…</p>
+    </div>
 </template>
 
 <template id="table-create-drawer">
-<div class="table-create-drawer">
-<form id="table-create-form">
-<input type="hidden" name="schema" value="{{.Schema.Name}}">
-<label>表名<input name="name" required placeholder="orders"></label>
-<label>引擎<select name="engine"><option value="nemo">NEMO</option><option value="json">JSON</option><option value="fifo">FIFO</option></select></label>
-<label>空间（可选）<input name="space" placeholder="space_name"></label>
-<fieldset><legend>列定义</legend>
-<table class="data-table cols-table"><thead><tr><th>名称</th><th>类型</th><th>长度</th><th>主键</th><th>非空</th><th>默认值</th><th></th></tr></thead>
-<tbody id="cols-body"><tr>
-<td><input name="col_name" required placeholder="id"></td>
-<td><input name="col_type" value="INTEGER" required></td>
-<td><input name="col_length" type="number" min="0" value="0"></td>
-<td><input name="col_pk" type="checkbox"></td>
-<td><input name="col_notnull" type="checkbox"></td>
-<td><input name="col_default" placeholder="可选"></td>
-<td><button type="button" data-col-add>加列</button></td>
-</tr></tbody></table>
-</fieldset>
-<label>表备注<input name="comment" placeholder="可选"></label>
-<p class="form-error" data-form-error hidden></p>
-<div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">创建</button></div>
-</form>
-</div>
+    <div class="table-create-drawer">
+        <h2 id="table-create-title">创建表</h2>
+        <form id="table-create-form">
+            <input type="hidden" name="schema" value="{{.Schema.Name}}">
+            <label>表名<input name="name" required placeholder="orders"></label>
+            <label>引擎<select name="engine">
+                    <option value="nemo">NEMO</option>
+                    <option value="json">JSON</option>
+                    <option value="fifo">FIFO</option>
+                </select></label>
+            <label>空间（可选）<input name="space" placeholder="space_name"></label>
+            <fieldset>
+                <legend>列定义</legend>
+                <table class="data-table cols-table">
+                    <thead>
+                        <tr>
+                            <th>名称</th>
+                            <th>类型</th>
+                            <th>长度</th>
+                            <th>主键</th>
+                            <th>非空</th>
+                            <th>默认值</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody id="cols-body">
+                        <tr>
+                            <td><input name="col_name" required placeholder="id"></td>
+                            <td><input name="col_type" value="INTEGER" required></td>
+                            <td><input name="col_length" type="number" min="0" value="0"></td>
+                            <td><input name="col_pk" type="checkbox"></td>
+                            <td><input name="col_notnull" type="checkbox"></td>
+                            <td><input name="col_default" placeholder="可选"></td>
+                            <td><button type="button" data-col-add>加列</button></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </fieldset>
+            <label>表备注<input name="comment" placeholder="可选"></label>
+            <p class="form-error" data-form-error hidden></p>
+            <div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit"
+                    class="pager--primary">创建</button></div>
+        </form>
+    </div>
 </template>
 {{template "foot" .}}

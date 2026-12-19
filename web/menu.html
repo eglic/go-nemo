@@ -1,11 +1,24 @@
 {{define "menu"}}<nav class="mainnav" aria-label="主导航">
-<div class="nav-inner">
-<a href="{{.Prefix}}/" class="nav-link{{if eq .Active "home"}} is-active{{end}}"{{if eq .Active "home"}} aria-current="page"{{end}}><i class="fa-solid fa-house" aria-hidden="true"></i><span>首页</span></a>
-<a href="{{.Prefix}}/ui/query" class="nav-link{{if eq .Active "query"}} is-active{{end}}"{{if eq .Active "query"}} aria-current="page"{{end}}><i class="fa-solid fa-terminal" aria-hidden="true"></i><span>查询</span></a>
-<a href="{{.Prefix}}/ui/space" class="nav-link{{if eq .Active "space"}} is-active{{end}}"{{if eq .Active "space"}} aria-current="page"{{end}}><i class="fa-solid fa-layer-group" aria-hidden="true"></i><span>空间</span></a>
-<a href="{{.Prefix}}/ui/schemas" class="nav-link{{if eq .Active "schemas"}} is-active{{end}}"{{if eq .Active "schemas"}} aria-current="page"{{end}}><i class="fa-solid fa-table-list" aria-hidden="true"></i><span>模式</span></a>
-<a href="{{.Prefix}}/ui/files" class="nav-link{{if eq .Active "files"}} is-active{{end}}"{{if eq .Active "files"}} aria-current="page"{{end}}><i class="fa-solid fa-folder-tree" aria-hidden="true"></i><span>文件</span></a>
-<a href="{{.Prefix}}/ui/types/enum" class="nav-link{{if eq .Active "types"}} is-active{{end}}"{{if eq .Active "types"}} aria-current="page"{{end}}><i class="fa-solid fa-list" aria-hidden="true"></i><span>类型</span></a>
-<a href="{{.Prefix}}/ui/help" class="nav-link{{if eq .Active "help"}} is-active{{end}}"{{if eq .Active "help"}} aria-current="page"{{end}}><i class="fa-solid fa-circle-question" aria-hidden="true"></i><span>帮助</span></a>
-</div>
+    <div class="nav-inner">
+        <a href="{{.Prefix}}/" class="nav-link{{if eq .Active " home"}} is-active{{end}}"{{if eq .Active "home" }}
+            aria-current="page" {{end}}><i class="fa-solid fa-house" aria-hidden="true"></i><span>首页</span></a>
+        <a href="{{.Prefix}}/ui/query" class="nav-link{{if eq .Active " query"}} is-active{{end}}"{{if eq
+            .Active "query" }} aria-current="page" {{end}}><i class="fa-solid fa-terminal"
+                aria-hidden="true"></i><span>查询</span></a>
+        <a href="{{.Prefix}}/ui/space" class="nav-link{{if eq .Active " space"}} is-active{{end}}"{{if eq
+            .Active "space" }} aria-current="page" {{end}}><i class="fa-solid fa-layer-group"
+                aria-hidden="true"></i><span>空间</span></a>
+        <a href="{{.Prefix}}/ui/schemas" class="nav-link{{if eq .Active " schemas"}} is-active{{end}}"{{if eq
+            .Active "schemas" }} aria-current="page" {{end}}><i class="fa-solid fa-table-list"
+                aria-hidden="true"></i><span>模式</span></a>
+        <a href="{{.Prefix}}/ui/files" class="nav-link{{if eq .Active " files"}} is-active{{end}}"{{if eq
+            .Active "files" }} aria-current="page" {{end}}><i class="fa-solid fa-folder-tree"
+                aria-hidden="true"></i><span>文件</span></a>
+        <a href="{{.Prefix}}/ui/types/enum" class="nav-link{{if eq .Active " types"}} is-active{{end}}"{{if eq
+            .Active "types" }} aria-current="page" {{end}}><i class="fa-solid fa-list"
+                aria-hidden="true"></i><span>类型</span></a>
+        <a href="{{.Prefix}}/ui/help" class="nav-link{{if eq .Active " help"}} is-active{{end}}"{{if eq .Active "help"
+            }} aria-current="page" {{end}}><i class="fa-solid fa-circle-question"
+                aria-hidden="true"></i><span>帮助</span></a>
+    </div>
 </nav>{{end}}

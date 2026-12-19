@@ -1,0 +1,15 @@
+{{template "head" .}}
+<div class="help-layout">
+    {{template "help-side" .}}
+    <div class="help-main">
+        <div class="page-head">
+            <div class="page-head-main">
+                <p class="kicker">帮助</p>
+                <h1>{{.HelpTitle}}</h1>
+                <p class="page-sub">{{.HelpIntro}}</p>
+            </div>
+        </div>
+        {{template "help-blocks" .}}
+    </div>
+</div>
+{{template "foot" .}}
