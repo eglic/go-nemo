@@ -1,4 +1,4 @@
-# master.ms 格式（MST1 v3）
+# master.ms 格式（MST1 v4）
 
 状态：已实现二进制 MST1 注册表与 M*.wal；spaces（含 id）、schemas、tables、types、
 sequences、functions 与两个 id 计数器都在快照里。v1 与旧 JSON `master.ms` 均不兼容，
@@ -17,7 +17,7 @@ master.ms
 | 偏移 | 大小 | 字段 |
 | :-- | :-- | :-- |
 | 0 | 4 | magic `MST1` |
-| 4 | 2 | version = 3 |
+| 4 | 2 | version = 4 |
 | 6 | 2 | flags（0） |
 | 8 | 8 | created_at（UnixNano） |
 | 16 | 4 | payloadLen |
@@ -34,7 +34,7 @@ globals:
 spaces:
   count u32
   id u64, engine str, name str, file str, page_size u32,
-  builtin u8, state str
+  builtin u8, state str, comment str
 schemas:
   count u32
   name str

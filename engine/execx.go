@@ -764,9 +764,15 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 			return Result{}, err
 		}
 		if _, exists := eng.collections[s.Name]; exists {
+			if s.IfNotExists {
+				return Result{}, nil
+			}
 			return Result{}, wrapError(ErrorAlreadyExists, ErrAlreadyExists, "JSON table %q already exists", s.Name)
 		}
 		def := JSONTableDef{Key: s.JSONKey, AllowExtra: s.AllowExtra, Fields: s.JSONFields}
+		if s.HasTableComment {
+			def.Comment = s.TableComment
+		}
 		data, err := marshalJSONPrototype(&def)
 		if err != nil {
 			return Result{}, err
@@ -1254,7 +1260,7 @@ func (d *DB) ddlXInner(s *xddl, args []any) (Result, error) {
 					if idx >= len(t.Rows[i]) {
 						continue
 					}
-					converted, err := t.Rows[i][idx].CastTo(a.Column.Type)
+					converted, err := d.castValueInLocation(t.Rows[i][idx], a.Column.Type)
 					if err != nil && !t.Rows[i][idx].IsNull() {
 						renameErr = fmt.Errorf("ALTER COLUMN %s: cannot convert row %d: %w", a.Col, i+1, err)
 						continue
@@ -1538,7 +1544,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			if err != nil {
 				return d.insertAbort(tx, err)
 			}
-			row[idx], err = v.CastTo(cols[idx].Type)
+			row[idx], err = d.castValueInLocation(v, cols[idx].Type)
 			if err != nil {
 				return d.insertAbort(tx, err)
 			}
@@ -1552,7 +1558,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 				if i >= len(row) {
 					return d.insertAbort(tx, fmt.Errorf("too many values"))
 				}
-				row[i], err = v.CastTo(cols[i].Type)
+				row[i], err = d.castValueInLocation(v, cols[i].Type)
 				if err != nil {
 					return d.insertAbort(tx, err)
 				}
@@ -1567,9 +1573,9 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 				if err != nil {
 					return d.insertAbort(tx, err)
 				}
-				row[i], _ = v.CastTo(c.Type)
+				row[i], _ = d.castValueInLocation(v, c.Type)
 			} else if c.HasDefault {
-				row[i], _ = c.Default.CastTo(c.Type)
+				row[i], _ = d.castValueInLocation(c.Default, c.Type)
 			} else if c.PrimaryKey {
 				row[i], _ = zeroForType(c.Type).CastTo(c.Type)
 			}
@@ -1789,7 +1795,7 @@ func (d *DB) insertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 								t.mu.Unlock()
 								return d.insertAbort(tx, err)
 							}
-							merged[idx], _ = v.CastTo(cols[idx].Type)
+							merged[idx], _ = d.castValueInLocation(v, cols[idx].Type)
 						}
 						if err := checkNotNull(s.Table, cols, merged); err != nil {
 							t.mu.Unlock()
@@ -1990,7 +1996,7 @@ func (d *DB) normalizeArrayColumns(table string, cols []Column, row Row) error {
 				out[j] = v
 				continue
 			}
-			cv, err := e.CastTo(c.ElemType)
+			cv, err := d.castValueInLocation(e, c.ElemType)
 			if err != nil {
 				return wrapError(ErrorConstraint, ErrConstraint, "ARRAY element %d: %v", j+1, err)
 			}
@@ -2207,7 +2213,7 @@ func (d *DB) updateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 				t.mu.Unlock()
 				return d.dmlAbort(tx, err)
 			}
-			next[idx], _ = v.CastTo(t.Cols[idx].Type)
+			next[idx], _ = d.castValueInLocation(v, t.Cols[idx].Type)
 			c.values = next
 		}
 		if err := d.normalizeArrayColumns(s.Table, t.Cols, next); err != nil {
@@ -3698,6 +3704,9 @@ func evalX(e xexpr, c *rowCtx, env *evalEnv) (Value, error) {
 		if err != nil {
 			return NullValue(), err
 		}
+		if env.db != nil {
+			return env.db.castExplicitInLocation(v, x.T)
+		}
 		return v.CastExplicit(x.T)
 	case *arrayExpr:
 		items := make([]Value, len(x.Items))
@@ -4188,7 +4197,7 @@ func (d *DB) evalFunc(x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {
 		}
 		args = append(args, v)
 	}
-	return callFunction(name, args)
+	return d.callFunction(name, args)
 }
 
 func (d *DB) evalAggregate(name string, x *funcExpr, c *rowCtx, env *evalEnv) (Value, error) {

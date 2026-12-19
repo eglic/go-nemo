@@ -98,6 +98,8 @@ func jsonNodeFitsType(n *jsonNode, t Type) bool {
 		return true
 	case TypeBoolean:
 		return n.tag == jsonTagTrue || n.tag == jsonTagFalse
+	case TypeDict:
+		return n.tag == jsonTagObject
 	case TypeSmallInt, TypeInteger, TypeBigInt:
 		return n.tag == jsonTagInt
 	case TypeReal, TypeDouble, TypeNumeric:

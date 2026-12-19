@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	masterFormatVersion = 3
+	masterFormatVersion = 4
 	masterMagic         = "MST1"
 	masterHeaderLen     = 32
 )
@@ -31,6 +31,7 @@ type MasterSpace struct {
 	PageSize int    `json:"page_size"`
 	Builtin  bool   `json:"builtin"`
 	State    string `json:"state"`
+	Comment  string `json:"comment,omitempty"`
 }
 
 type MasterSchema struct {
@@ -213,6 +214,7 @@ func encodeMaster(m *masterCatalog) ([]byte, error) {
 			w.u8(0)
 		}
 		w.str(sp.State)
+		w.str(sp.Comment)
 	}
 	// schemas
 	w.u32(uint32(len(m.Schemas)))
@@ -359,6 +361,9 @@ func decodeMaster(raw []byte) (*masterCatalog, error) {
 		sp.PageSize = int(r.u32())
 		sp.Builtin = r.u8() != 0
 		if sp.State, err = r.str(); err != nil {
+			return nil, err
+		}
+		if sp.Comment, err = r.str(); err != nil {
 			return nil, err
 		}
 		if sp.ID == 0 {
@@ -807,7 +812,7 @@ func (d *DB) nextSpaceIDLocked() uint64 {
 	return id
 }
 
-func (d *DB) CreateSpace(engine, name string, page int) error {
+func (d *DB) CreateSpace(engine, name string, page int, comment ...string) error {
 	if engine == "" {
 		engine = "nemo"
 	}
@@ -823,13 +828,17 @@ func (d *DB) CreateSpace(engine, name string, page int) error {
 	if err := validateSpacePage(page); err != nil {
 		return err
 	}
+	cmt := ""
+	if len(comment) > 0 {
+		cmt = comment[0]
+	}
 	d.masterMu.Lock()
 	defer d.masterMu.Unlock()
 	if d.findSpaceLocked(engine, name) >= 0 {
 		return wrapError(ErrorAlreadyExists, ErrAlreadyExists, "space %s.%s already exists", engine, name)
 	}
 	d.master.Spaces = append(d.master.Spaces, MasterSpace{
-		ID: d.nextSpaceIDLocked(), Engine: engine, Name: name, File: name + spaceExt(engine), PageSize: page, State: "empty",
+		ID: d.nextSpaceIDLocked(), Engine: engine, Name: name, File: name + spaceExt(engine), PageSize: page, State: "empty", Comment: cmt,
 	})
 	d.invalidateFileCache()
 	return d.masterSaveLocked()

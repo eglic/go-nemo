@@ -287,11 +287,13 @@ type xcontrol struct{ Kind, Name, Value string }
 
 // xspace is CREATE/DROP/ALTER/FORMAT SPACE (TABLESPACE alias).
 type xspace struct {
-	Kind   string
-	Engine string
-	Name   string
-	Page   int
-	As     string
+	Kind        string
+	Engine      string
+	Name        string
+	Page        int
+	As          string
+	IfNotExists bool
+	Comment     string
 }
 
 type xrotate struct {
@@ -441,17 +443,39 @@ func (p *xparser) parseCreateSpace(engine string) (xstmt, bool, error) {
 	if !p.acceptKw("SPACE") && !p.acceptKw("TABLESPACE") {
 		return nil, false, nil
 	}
+	ifNotExists := false
+	if p.acceptKw("IF") {
+		if err := p.expectKw("NOT"); err != nil {
+			return nil, true, err
+		}
+		if err := p.expectKw("EXISTS"); err != nil {
+			return nil, true, err
+		}
+		ifNotExists = true
+	}
 	name, err := p.ident()
 	if err != nil {
 		return nil, true, err
 	}
-	s := &xspace{Kind: "CREATE", Engine: engine, Name: strings.ToLower(name)}
-	if p.acceptKw("PAGE") {
-		n, err := strconv.Atoi(p.next().text)
-		if err != nil {
-			return nil, true, fmt.Errorf("PAGE expects a number")
+	s := &xspace{Kind: "CREATE", Engine: engine, Name: strings.ToLower(name), IfNotExists: ifNotExists}
+	for {
+		if p.acceptKw("PAGE") {
+			n, err := strconv.Atoi(p.next().text)
+			if err != nil {
+				return nil, true, fmt.Errorf("PAGE expects a number")
+			}
+			s.Page = n
+			continue
 		}
-		s.Page = n
+		if p.acceptKw("COMMENT") {
+			t := p.next()
+			if t.kind != tokString {
+				return nil, true, fmt.Errorf("SPACE COMMENT expects a string")
+			}
+			s.Comment = t.text
+			continue
+		}
+		break
 	}
 	return s, true, nil
 }
@@ -1680,6 +1704,16 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		if err := p.expectKw("TABLE"); err != nil {
 			return nil, err
 		}
+		ifNotExists := false
+		if p.acceptKw("IF") {
+			if err := p.expectKw("NOT"); err != nil {
+				return nil, err
+			}
+			if err := p.expectKw("EXISTS"); err != nil {
+				return nil, err
+			}
+			ifNotExists = true
+		}
 		name, err := p.qualifiedTableName()
 		if err != nil {
 			return nil, err
@@ -1690,7 +1724,7 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		if err := p.expectSym("{"); err != nil {
 			return nil, err
 		}
-		s := &xddl{Kind: "CREATE_JSON_TABLE", Name: strings.ToLower(name)}
+		s := &xddl{Kind: "CREATE_JSON_TABLE", Name: strings.ToLower(name), IfNotExists: ifNotExists}
 		for !p.sym("}") && p.cur().kind != tokEOF {
 			f, err := p.parseJSONField()
 			if err != nil {
@@ -1712,6 +1746,14 @@ func (p *xparser) parseCreate() (xstmt, error) {
 		}
 		if err := p.parseInSpaceClause(s, "json"); err != nil {
 			return nil, err
+		}
+		if p.acceptKw("COMMENT") {
+			t := p.next()
+			if t.kind != tokString {
+				return nil, fmt.Errorf("COMMENT expects a string")
+			}
+			s.TableComment = t.text
+			s.HasTableComment = true
 		}
 		for _, f := range s.JSONFields {
 			if f.Key {
@@ -2249,7 +2291,11 @@ func (p *xparser) parseJSONField() (JSONFieldDef, error) {
 			}
 		case "COMMENT":
 			p.next()
-			p.next()
+			t := p.next()
+			if t.kind != tokString {
+				return f, fmt.Errorf("COMMENT expects a string")
+			}
+			f.Comment = t.text
 		default:
 			return f, nil
 		}
@@ -2834,7 +2880,11 @@ func (p *xparser) parseAlter() (xstmt, error) {
 				}
 			case "COMMENT":
 				p.next()
-				p.next()
+				t := p.next()
+				if t.kind != tokString {
+					return nil, fmt.Errorf("COMMENT expects a string")
+				}
+				field.Comment = t.text
 			default:
 				return &xddl{Kind: "ALTER_JSON_TABLE", Name: strings.ToLower(name),
 					JSONFieldOp: op, JSONAddField: &field}, nil

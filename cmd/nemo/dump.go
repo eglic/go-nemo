@@ -471,6 +471,9 @@ func jsonTableDDL(c engine.JSONCollectionInfo) string {
 	if c.Space != "" && c.Space != "main" {
 		out += " IN JSON SPACE " + c.Space
 	}
+	if c.Def.Comment != "" {
+		out += " COMMENT " + quoteSQL(c.Def.Comment)
+	}
 	return out + ";"
 }
 
@@ -516,6 +519,10 @@ func jsonFieldDDL(f engine.JSONFieldDef, indent string) string {
 	if f.HasDefault {
 		b.WriteString(" DEFAULT ")
 		b.WriteString(sqlLiteral(f.Default))
+	}
+	if f.Comment != "" {
+		b.WriteString(" COMMENT ")
+		b.WriteString(quoteSQL(f.Comment))
 	}
 	return b.String()
 }
@@ -750,7 +757,11 @@ func writeSpacesDDL(db *engine.DB, w io.Writer) error {
 		if sp.Builtin || sp.Name == "" || sp.Name == "main" {
 			continue
 		}
-		fmt.Fprintf(w, "CREATE %s SPACE %s PAGE %d;\n", strings.ToUpper(sp.Engine), sp.Name, sp.PageSize)
+		out := fmt.Sprintf("CREATE %s SPACE %s PAGE %d", strings.ToUpper(sp.Engine), sp.Name, sp.PageSize)
+		if sp.Comment != "" {
+			out += " COMMENT " + quoteSQL(sp.Comment)
+		}
+		fmt.Fprintln(w, out+";")
 	}
 	return nil
 }

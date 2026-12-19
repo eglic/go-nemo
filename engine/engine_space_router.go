@@ -24,6 +24,7 @@ type SpaceRef struct {
 	PageSize int
 	Builtin  bool
 	State    string
+	Comment  string
 }
 
 // TableRef is the master's logical table descriptor.
@@ -46,7 +47,7 @@ func (d *DB) Spaces() *SpaceManager { return &SpaceManager{db: d} }
 func (m *SpaceManager) Get(engine, name string) (SpaceRef, bool) {
 	for _, sp := range m.db.MasterSpaces() {
 		if sp.Engine == engine && sp.Name == name {
-			return SpaceRef{ID: sp.ID, Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, Builtin: sp.Builtin, State: sp.State}, true
+			return SpaceRef{ID: sp.ID, Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, Builtin: sp.Builtin, State: sp.State, Comment: sp.Comment}, true
 		}
 	}
 	return SpaceRef{}, false
@@ -55,7 +56,7 @@ func (m *SpaceManager) Get(engine, name string) (SpaceRef, bool) {
 // masterSpaceFromRef converts a SpaceRef into the master record shape the
 // per-space engine openers take.
 func masterSpaceFromRef(sp SpaceRef) MasterSpace {
-	return MasterSpace{ID: sp.ID, Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, Builtin: sp.Builtin, State: sp.State}
+	return MasterSpace{ID: sp.ID, Engine: sp.Engine, Name: sp.Name, File: sp.File, PageSize: sp.PageSize, Builtin: sp.Builtin, State: sp.State, Comment: sp.Comment}
 }
 
 // pagesOf returns the PagedFile that owns a table's pages. Tables loaded from

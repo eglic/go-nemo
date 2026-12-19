@@ -92,3 +92,4 @@ NEMO 此前的 JSON sidecar 已并入 `main.nm`（JSON 引擎自己的数据在 
 | 2026-12-10 | 0.4 | 默认文件改为 main.nm/main.jb/main.mq/main.lg；master.ms 为 MST1 二进制 + M*.wal；archive v8 |
 | 2026-12-10 | 0.4 | VACUUM 统一入口：SQL `VACUUM [FULL] [engine]`、CLI `--engine/--full`；JSON/FIFO 完整重建 |
 | 2026-12-18 | 0.4 | `nemo.cnf` 的 `page_size` 更名为 `nemo_page_size`；`auto_mount_sqlite` 每次打开按 `nemo.cnf`/显式 OpenOptions 生效，默认 2 |
+| 2026-12-18 | 0.4 | MST1 v4：space 元数据增加 comment；`CREATE NEMO/JSON/FIFO/LOG SPACE` 支持 `IF NOT EXISTS` 与 `COMMENT` |

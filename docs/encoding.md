@@ -455,7 +455,7 @@ B+ 树 leaf 的 u64 列表承载 3 个 u64（chunk 文档与 slab 文档共用�
 - 出队 `FIFO POP` 在一个提交内完成“取最小 seq → 读行 → 删键 → 释放 chunk → 目录更新”。
 
 
-## 11. master.ms（MST1 v3）
+## 11. master.ms（MST1 v4）
 
 - 32B header：`MST1`、version 3、created、payloadLen、payload/header CRC；
 - payload：globals / spaces（含 id）/ schemas / log_archives / 两个 id 计数器 /

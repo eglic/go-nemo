@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"git.ziima.cn/eglic/nss-core/consts"
+	"git.ziima.cn/eglic/nss-core/timezone"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,6 +35,8 @@ type NemoConfig struct {
 	// KVGarbagePercent is the compaction threshold for main.kv. It is a
 	// database-level setting, not a writable runtime variable.
 	KVGarbagePercent int
+	// Timezone is the database-wide floating timezone name (CST or UTC).
+	Timezone string
 }
 
 // DefaultNemoConfig returns the built-in defaults written to a new database.
@@ -47,6 +50,7 @@ func DefaultNemoConfig() NemoConfig {
 		AcquireTimeout:   3 * time.Second,
 		HoldTimeout:      30 * time.Second,
 		KVGarbagePercent: 50,
+		Timezone:         timezone.NameCST,
 	}
 }
 
@@ -102,10 +106,11 @@ nemo {
         tx_timeout : %s
     }
     kv_garbage_percent : %d
+    timezone : %s
 }
 `, cfg.NemoPageSize, cfg.JSONPageSize, cfg.FifoPageSize, cfg.AutoMountSQLite,
 		cfg.RowWindowCapacity, cfg.PersistVersions, cfg.MaxActive,
-		cfg.AcquireTimeout, cfg.HoldTimeout, cfg.TxTimeout, cfg.KVGarbagePercent)
+		cfg.AcquireTimeout, cfg.HoldTimeout, cfg.TxTimeout, cfg.KVGarbagePercent, cfg.Timezone)
 	return os.WriteFile(path, []byte(body), 0o644)
 }
 
@@ -259,6 +264,12 @@ func setNemoConfig(cfg *NemoConfig, key, val string) error {
 			return fmt.Errorf("%s must be 1..99", k)
 		}
 		cfg.KVGarbagePercent = n
+	case "timezone":
+		name := strings.ToUpper(strings.TrimSpace(v))
+		if _, err := timezone.Parse(name); err != nil {
+			return err
+		}
+		cfg.Timezone = name
 	case "acquire_timeout", "hold_timeout", "tx_timeout":
 		d, err := time.ParseDuration(v)
 		if err != nil {

@@ -13,7 +13,12 @@ func (d *DB) spaceX(s *xspace) (Result, error) {
 	}
 	switch s.Kind {
 	case "CREATE":
-		if err := d.CreateSpace(s.Engine, s.Name, s.Page); err != nil {
+		if s.IfNotExists {
+			if _, exists := d.Spaces().Get(s.Engine, s.Name); exists {
+				return Result{}, nil
+			}
+		}
+		if err := d.CreateSpace(s.Engine, s.Name, s.Page, s.Comment); err != nil {
 			return Result{}, err
 		}
 		return Result{}, d.EnsureSpaceFile(s.Engine, s.Name)

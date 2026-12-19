@@ -63,7 +63,7 @@ func (d *DB) fastAppendLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	for _, delta := range ds {
 		normalized := make([]Value, len(delta.row))
 		for i, v := range delta.row {
-			cv, err := v.CastTo(shared.Cols[i].Type)
+			cv, err := d.castValueInLocation(v, shared.Cols[i].Type)
 			if err != nil {
 				return nil, err
 			}
@@ -335,7 +335,7 @@ func (d *DB) fastMutateLocked(shared *Table, ds []rowDelta) (*Table, error) {
 	appendRow := func(row Row, rowID uint64) (RecordID, error) {
 		normalized := make([]Value, len(row))
 		for i, v := range row {
-			cv, err := v.CastTo(shared.Cols[i].Type)
+			cv, err := d.castValueInLocation(v, shared.Cols[i].Type)
 			if err != nil {
 				return RecordID{}, err
 			}

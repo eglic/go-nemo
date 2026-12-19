@@ -19,6 +19,7 @@ import (
 type JSONTableDef struct {
 	Key        string         `json:"key"`
 	AllowExtra bool           `json:"allow_extra"`
+	Comment    string         `json:"comment,omitempty"`
 	Fields     []JSONFieldDef `json:"fields"`
 }
 
@@ -33,9 +34,13 @@ type JSONFieldDef struct {
 	Default     Value          `json:"default"`
 	EnumName    string         `json:"enum_name,omitempty"`
 	Key         bool           `json:"key,omitempty"`
+	Comment     string         `json:"comment,omitempty"`
 	ObjectArray bool           `json:"object_array,omitempty"`
 	Children    []JSONFieldDef `json:"children,omitempty"`
 	ChildTable  string         `json:"child_table,omitempty"`
+	// Length is derived from Spec (VARCHAR(16), NUMERIC(8,2), ...) and is
+	// not persisted separately in the prototype JSON.
+	Length int `json:"-"`
 }
 
 func parseJSONPrototype(text string) (*JSONTableDef, error) {
@@ -46,7 +51,18 @@ func parseJSONPrototype(text string) (*JSONTableDef, error) {
 	if err := json.Unmarshal([]byte(text), def); err != nil {
 		return nil, fmt.Errorf("invalid JSON prototype: %v", err)
 	}
+	fillJSONFieldLengths(def.Fields)
 	return def, nil
+}
+
+func fillJSONFieldLengths(fields []JSONFieldDef) {
+	for i := range fields {
+		f := &fields[i]
+		if f.Length == 0 && f.Spec != "" {
+			f.Length = typeSpecLength(f.Spec)
+		}
+		fillJSONFieldLengths(f.Children)
+	}
 }
 
 // jsonNodeText renders a node back to JSON text (object key order preserved by
@@ -103,6 +119,9 @@ func writeJSONText(b *strings.Builder, n *jsonNode) {
 func jsonValueForField(n *jsonNode, t Type) Value {
 	if n == nil || n.tag == jsonTagNull {
 		return TypedNull(t)
+	}
+	if n.tag == jsonTagObject && t == TypeDict {
+		return Value{Kind: TypeDict, Extra: jsonNodeToDict(n)}
 	}
 	if n.tag == jsonTagArray || n.tag == jsonTagObject {
 		return JSONBValue(n)
@@ -166,6 +185,8 @@ func valueToJSONNode(v Value, colType Type) (*jsonNode, error) {
 		return &jsonNode{tag: jsonTagString, s: v.S}, nil
 	case TypeUUID:
 		return &jsonNode{tag: jsonTagString, s: v.String()}, nil
+	case TypeDict:
+		return valueToNode(v)
 	case TypeDate, TypeTime, TypeTimestamp, TypeTimestampTZ:
 		return &jsonNode{tag: jsonTagInt, i: v.I}, nil
 	}

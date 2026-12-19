@@ -131,7 +131,7 @@ func (d *DB) kvInsertX(s *xinsert, args []any, tx *Tx) (Result, error) {
 			case "__ttl":
 				ttlSet = true
 				if !v.IsNull() {
-					t, err := TemporalValue(v)
+					t, err := temporalValueToTimeInLocation(v, d.location())
 					if err != nil {
 						return Result{}, fmt.Errorf("__ttl: %w", err)
 					}
@@ -226,7 +226,7 @@ func (d *DB) kvUpdateX(s *xupdate, args []any, tx *Tx) (Result, error) {
 				if v.IsNull() {
 					expireAt = 0
 				} else {
-					t, err := TemporalValue(v)
+					t, err := temporalValueToTimeInLocation(v, d.location())
 					if err != nil {
 						return Result{}, fmt.Errorf("__ttl: %w", err)
 					}

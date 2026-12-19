@@ -62,7 +62,8 @@ func TestDatePartOnDateColumn(t *testing.T) {
 	}
 }
 
-// TestDatePartOnTimestampColumn: TIMESTAMP stores microseconds since epoch.
+// TestDatePartOnTimestampColumn: TIMESTAMP stores microseconds since epoch;
+// date_part presents its civil fields in the database-wide CST timezone.
 func TestDatePartOnTimestampColumn(t *testing.T) {
 	db := temporalDB(t)
 	temporalExec(t, db, "CREATE TABLE ts (v TIMESTAMP)")
@@ -70,7 +71,7 @@ func TestDatePartOnTimestampColumn(t *testing.T) {
 	micros := utc.UnixNano() / int64(time.Microsecond)
 	temporalExec(t, db, "INSERT INTO ts VALUES ("+strconvI64(micros)+")")
 	rs := temporalQuery(t, db, "SELECT date_part('year', v), date_part('hour', v), date_part('minute', v) FROM ts")
-	want := []string{"2024", "10", "30"}
+	want := []string{"2024", "18", "30"}
 	for i, w := range want {
 		if rs.Rows[0][i].String() != w {
 			t.Fatalf("date_part[%d]=%q want %q", i, rs.Rows[0][i].String(), w)
@@ -96,7 +97,7 @@ func TestDatePartOnISOString(t *testing.T) {
 func TestCurrentDatePartConsistency(t *testing.T) {
 	db := temporalDB(t)
 	rs := temporalQuery(t, db, "SELECT date_part('year', current_date()), date_part('year', current_timestamp())")
-	nowYear := time.Now().UTC().Format("2006")
+	nowYear := time.Now().In(defaultTimezoneLocation()).Format("2006")
 	for i := 0; i < 2; i++ {
 		if got := rs.Rows[0][i].String(); got != nowYear {
 			t.Fatalf("date_part(current)[%d]=%q want %q", i, got, nowYear)

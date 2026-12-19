@@ -56,6 +56,8 @@ func (d *DB) systemVariable(name string) (Value, bool) {
 		return StringValue("off"), true
 	case "@@engine_idle_time":
 		return IntValue(d.engineIdleTime.Load()), true
+	case "@@timezone":
+		return StringValue(d.timezoneName()), true
 	case "@@nemo_page_size":
 		return IntValue(int64(d.nemo.pf.pageSize)), true
 	case "@@json_page_size":
@@ -108,12 +110,39 @@ type SystemVariable struct {
 	Name     string
 	Value    string
 	Writable bool
+	Purpose  string
+}
+
+// systemVariablePurposes documents each @@variable in the web variables page.
+// Keep in sync with docs/sql.md §系统变量.
+var systemVariablePurposes = map[string]string{
+	"content_version":    "当前内容版本，DDL 变更时递增",
+	"error_log":          "错误日志开关，控制 error.log 是否记录执行错误",
+	"point_precision":    "POINT 坐标的显示精度",
+	"decimal_precision":  "NUMERIC/DECIMAL 的显示精度",
+	"length_strict":      "长度检查开关：on 超长报错，off 静默截断",
+	"engine_idle_time":   "Runtime 最后一个引用关闭后引擎的空闲保活秒数",
+	"timezone":           "数据库全局浮动时区，由 nemo.cnf 的 timezone 决定",
+	"nemo_page_size":     "main.nm 的页大小（字节）",
+	"json_page_size":     "main.jb 的页大小（字节）",
+	"fifo_page_size":     "main.mq 的页大小（字节）",
+	"nemo_cache_size":    "NEMO 页缓存字节预算，进程启动时读取",
+	"json_cache_size":    "JSON 页缓存字节预算，进程启动时读取",
+	"fifo_cache_size":    "FIFO 页缓存字节预算，进程启动时读取",
+	"kv_fsync_gate":      "KV AOF 的 fsync 阈值，可在线调整",
+	"kv_garbage_percent": "KV 垃圾比例达到该阈值时触发自动压缩",
+	"engine_version":     "引擎版本字符串",
+	"database_name":      "数据库目录名",
+	"database_path":      "数据库目录路径",
+	"database_date":      "数据库创建日期",
+	"database_size":      "数据库目录占用字节数",
+	"password_salt":      "16 位口令盐，用于 PASSWD 摘要；Web 与 database/sql 下打码显示",
 }
 
 // SystemVariables returns the current database-level variables. The order is
 // stable so web pages and tooling can render it directly.
 func (d *DB) SystemVariables() []SystemVariable {
-	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_strict", "engine_idle_time", "nemo_page_size", "json_page_size", "fifo_page_size", "nemo_cache_size", "json_cache_size", "fifo_cache_size", "kv_fsync_gate", "kv_garbage_percent", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
+	names := []string{"content_version", "error_log", "point_precision", "decimal_precision", "length_strict", "engine_idle_time", "timezone", "nemo_page_size", "json_page_size", "fifo_page_size", "nemo_cache_size", "json_cache_size", "fifo_cache_size", "kv_fsync_gate", "kv_garbage_percent", "engine_version", "database_name", "database_path", "database_date", "database_size", "password_salt"}
 	out := make([]SystemVariable, 0, len(names))
 	for _, name := range names {
 		v, ok := d.systemVariable("@@" + name)
@@ -121,7 +150,7 @@ func (d *DB) SystemVariables() []SystemVariable {
 			continue
 		}
 		out = append(out, SystemVariable{
-			Name: "@@" + name, Value: v.String(),
+			Name: "@@" + name, Value: v.String(), Purpose: systemVariablePurposes[name],
 			Writable: name == "error_log" || name == "point_precision" || name == "decimal_precision" || name == "length_strict" || name == "engine_idle_time" || name == "kv_fsync_gate",
 		})
 	}

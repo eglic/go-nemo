@@ -46,6 +46,9 @@ func (d *DB) registerHostFunction(spec HostFunctionSpec) error {
 		if _, ok := builtins[name]; ok {
 			return fmt.Errorf("host function %q conflicts with builtin (set Override)", name)
 		}
+		if _, ok := dbBuiltins[name]; ok {
+			return fmt.Errorf("host function %q conflicts with builtin (set Override)", name)
+		}
 	}
 	d.hostFuncs.mu.Lock()
 	defer d.hostFuncs.mu.Unlock()

@@ -185,7 +185,7 @@ func (d *DB) logInsertSQL(eng *logEngine, table string, s *xinsert, args []any) 
 			}
 			for i := range cols {
 				if idx[i] == j {
-					cv, err := v.CastTo(cols[i].Type)
+					cv, err := d.castValueInLocation(v, cols[i].Type)
 					if err != nil {
 						return Result{}, err
 					}

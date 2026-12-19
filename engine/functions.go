@@ -107,54 +107,44 @@ func asInt(v Value) int64     { return int64(valueNumber(v)) }
 //	TIMESTAMP / TZ      -> microseconds since 1970-01-01 (UTC)
 //	INTERVAL / TEXT     -> ISO-8601 string "YYYY-MM-DD[T ]HH:MM:SS[.ffffff]"
 //
-// TemporalValue converts a DATE/TIME/TIMESTAMP value to time.Time.
-func TemporalValue(v Value) (time.Time, error) { return temporalValueToTime(v) }
+// TemporalValue converts a DATE/TIME/TIMESTAMP value to time.Time in the
+// default floating timezone.
+func TemporalValue(v Value) (time.Time, error) {
+	return temporalValueToTimeInLocation(v, defaultTimezoneLocation())
+}
 
 func temporalValueToTime(v Value) (time.Time, error) {
+	return temporalValueToTimeInLocation(v, defaultTimezoneLocation())
+}
+
+func temporalValueToTimeInLocation(v Value, loc *time.Location) (time.Time, error) {
+	if loc == nil {
+		loc = defaultTimezoneLocation()
+	}
 	switch v.Kind {
 	case TypeDate:
-		return time.Unix(v.I*86400, 0).UTC(), nil
+		return dateTimeFromDays(v.I, loc), nil
 	case TypeTime:
-		base := time.Unix(0, 0).UTC()
-		return base.Add(time.Duration(v.I) * time.Microsecond), nil
+		wall := time.Unix(0, v.I*int64(time.Microsecond)).UTC()
+		return time.Date(1970, 1, 1, wall.Hour(), wall.Minute(), wall.Second(), wall.Nanosecond(), loc), nil
 	case TypeTimestamp, TypeTimestampTZ:
-		return time.Unix(0, v.I*int64(time.Microsecond)).UTC(), nil
+		return time.Unix(0, v.I*int64(time.Microsecond)).In(loc), nil
 	case TypeText, TypeVarChar, TypeChar:
-		return parseISOTime(v.S)
+		return parseISOTimeInLocation(v.S, loc)
 	default:
 		// Numeric columns produced by e.g. CAST still carry microsecond
 		// semantics, matching the historical date_part behaviour.
-		return parseISOTimeOrMicros(v)
+		return parseISOTimeOrMicrosInLocation(v, loc)
 	}
 }
 
-var isoLayouts = []string{
-	"2006-01-02T15:04:05.999999Z07:00",
-	"2006-01-02T15:04:05Z07:00",
-	"2006-01-02 15:04:05.999999",
-	"2006-01-02T15:04:05.999999",
-	"2006-01-02 15:04:05",
-	"2006-01-02T15:04:05",
-	"2006-01-02",
-}
-
-func parseISOTime(s string) (time.Time, error) {
-	s = strings.TrimSpace(s)
-	for _, layout := range isoLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("cannot parse temporal value %q", s)
-}
-
-func parseISOTimeOrMicros(v Value) (time.Time, error) {
+func parseISOTimeOrMicrosInLocation(v Value, loc *time.Location) (time.Time, error) {
 	s := v.String()
-	if t, err := parseISOTime(s); err == nil {
+	if t, err := parseISOTimeInLocation(s, loc); err == nil {
 		return t, nil
 	}
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return time.Unix(0, n*int64(time.Microsecond)).UTC(), nil
+		return time.Unix(0, n*int64(time.Microsecond)).In(loc), nil
 	}
 	return time.Time{}, fmt.Errorf("cannot parse temporal value %q", s)
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -109,13 +110,14 @@ func (rs *ResultSet) ensureColumnTypes() {
 
 // DB is an embedded database handle; it is safe for concurrent use.
 type DB struct {
-	dir        string
-	nemoConfig NemoConfig
-	nemo       *nemoSpace
-	nemoSpaces map[string]*nemoSpace
-	mu         sync.RWMutex
-	txMu       sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
-	writeMu    sync.Mutex // serializes publish critical sections only
+	dir         string
+	nemoConfig  NemoConfig
+	timezoneLoc *time.Location
+	nemo        *nemoSpace
+	nemoSpaces  map[string]*nemoSpace
+	mu          sync.RWMutex
+	txMu        sync.Mutex // guards nextTx; independent of mu to avoid lock inversion
+	writeMu     sync.Mutex // serializes publish critical sections only
 	// commitTS is the newest timestamp visible to new snapshots. publishTS is
 	// the newest timestamp whose row versions have been installed in memory.
 	// A reader whose snapshot is older than publishTS uses the version chain
@@ -301,6 +303,10 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	if cfgErr != nil {
 		return fail(cfgErr)
 	}
+	timezoneLoc, tzErr := nemoTimezoneLocation(cfg.Timezone)
+	if tzErr != nil {
+		return fail(tzErr)
+	}
 	eagerJSON := opts.JSONPageSize > 0
 	eagerFifo := opts.FifoPageSize > 0
 	opts = mergeNemoConfig(opts, cfg)
@@ -322,6 +328,7 @@ func OpenWithOptions(dir string, opts OpenOptions) (*DB, error) {
 	d := &DB{
 		dir:                dir,
 		nemoConfig:         cfg,
+		timezoneLoc:        timezoneLoc,
 		nemo:               &nemoSpace{name: "main", file: "main.nm", pageSize: pf.pageSize, pf: pf},
 		nemoSpaces:         make(map[string]*nemoSpace),
 		tables:             make(map[string]*Table),
@@ -760,7 +767,7 @@ func (d *DB) persistPagesWithOptions(overrides map[string]*Table, skip map[strin
 				}
 				normalized := make([]Value, len(row))
 				for j, v := range row {
-					cv, err := v.CastTo(t.Cols[j].Type)
+					cv, err := d.castValueInLocation(v, t.Cols[j].Type)
 					if err != nil {
 						t.mu.Unlock()
 						return err

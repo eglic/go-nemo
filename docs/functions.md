@@ -180,12 +180,27 @@ JSON 值在 SQL 里是**二进制 JSONB**（不是文本）：函数返回 JSONB
 
 | 函数 | 参数 | 返回 | 说明 |
 | --- | --- | --- | --- |
-| `current_date` | 无 | DATE | 当前 UTC 日期的 epoch 天数 |
-| `current_time` | 无 | TIME | 当前 UTC 当日微秒数 |
-| `current_timestamp`、`now` | 无 | TIMESTAMP | 当前 UTC 微秒时间戳 |
+| `current_date` | 无 | DATE | 当前数据库浮动时区日期的 epoch 天数 |
+| `current_time` | 无 | TIME | 当前数据库浮动时区当日微秒数 |
+| `current_timestamp`、`now` | 无 | TIMESTAMP | 当前绝对时刻（微秒时间戳） |
 | `date_part`、`extract` | 字段, 时间值 | BIGINT 或 DOUBLE | 取 year、month、day、hour、minute、second、epoch、dow、doy |
 
-`date_part` 对 DATE、TIME、TIMESTAMP 与 ISO 文本按类型解释；未知字段返回 0。`dow` 以 0 表示周日，`doy` 为一年中的第几天。
+`date_part` 对 DATE、TIME、TIMESTAMP 与 ISO 文本按类型解释；TIMESTAMP 的字段按数据库全局浮动时区（`@@timezone`，缺省 `CST`）展示。未知字段返回 0。`dow` 以 0 表示周日，`doy` 为一年中的第几天。
+
+### OOID
+
+OOID 以 `BIGINT` 原始值保存；字段布局为 `cat | min | uid | seq | crc`。
+
+| 函数 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `ooid_valid` | OOID 原始值 | BOOLEAN | 检查保留位、分类和 CRC4 |
+| `ooid_stringfy` | OOID 原始值 | TEXT | 转换为紧凑字符串形式 |
+| `ooid_match_cat` | OOID 原始值, 分类字母 | BOOLEAN | 匹配 `A`..`Z` 分类 |
+| `ooid_match_uid` | OOID 原始值, uid | BOOLEAN | 匹配 12 位 uid（0..4095） |
+| `ooid_time_before` | OOID 原始值, 时间文本 | BOOLEAN | OOID 分钟早于阈值；输入缺秒时按 `:00` 比较 |
+| `ooid_time_after` | OOID 原始值, 时间文本 | BOOLEAN | OOID 分钟晚于阈值；输入缺秒时按 `:59` 比较 |
+
+时间阈值按数据库全局浮动时区解析；带显式偏移的文本按其偏移解析。
 
 ### UUID、网络与范围
 
@@ -221,7 +236,7 @@ JSON 值在 SQL 里是**二进制 JSONB**（不是文本）：函数返回 JSONB
 - `json_contains` 是序列化文本的子串匹配，不是结构化包含。
 - `bit_count` 统计字符 `1`，不是整数的二进制位。
 - `array_unique`、`json_contains` 等基于字符串表示，复合值和类型差异可能产生非预期结果。
-- `date_part` 使用 UTC；时间列的文本转换与 ISO 字面量支持不完整。
+- 时间列的文本转换与 ISO 字面量支持不完整；`date_part` 使用数据库全局浮动时区。
 - 函数参数数量通常不做严格校验，缺参可能返回 NULL。
 
 ## 变更日志

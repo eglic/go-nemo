@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
@@ -439,9 +438,10 @@ func extraString(extra any) (string, bool) {
 		b.WriteByte(']')
 		return b.String(), true
 	case map[string]Value:
-		// encoding/json emits map keys in sorted order.
-		b, _ := json.Marshal(x)
-		return string(b), true
+		if n, err := valueToNode(Value{Kind: TypeDict, Extra: x}); err == nil {
+			return jsonNodeText(n), true
+		}
+		return "", false
 	case EnumValue:
 		return x.Label, true
 	default:
@@ -768,6 +768,13 @@ func (v Value) CastTo(t Type) (Value, error) { return v.castTo(t, false) }
 func (v Value) CastExplicit(t Type) (Value, error) { return v.castTo(t, true) }
 
 func (v Value) castTo(t Type, explicit bool) (Value, error) {
+	return v.castToInLocation(t, explicit, defaultTimezoneLocation())
+}
+
+func (v Value) castToInLocation(t Type, explicit bool, loc *time.Location) (Value, error) {
+	if loc == nil {
+		loc = defaultTimezoneLocation()
+	}
 	if v.IsNull() {
 		return TypedNull(t), nil
 	}
@@ -803,6 +810,17 @@ func (v Value) castTo(t Type, explicit bool) (Value, error) {
 		switch v.Kind {
 		case TypeBoolean, TypeSmallInt, TypeInteger, TypeBigInt, TypeDate,
 			TypeTime, TypeTimestamp, TypeTimestampTZ:
+			if v.Kind == TypeDate && (t == TypeTimestamp || t == TypeTimestampTZ) {
+				return Value{Kind: t, I: dateTimeFromDays(v.I, loc).UnixMicro()}, nil
+			}
+			if (v.Kind == TypeTimestamp || v.Kind == TypeTimestampTZ) && t == TypeDate {
+				tm := time.Unix(0, v.I*int64(time.Microsecond)).In(loc)
+				return Value{Kind: t, I: dateDayFromTime(tm, loc)}, nil
+			}
+			if (v.Kind == TypeTimestamp || v.Kind == TypeTimestampTZ) && t == TypeTime {
+				tm := time.Unix(0, v.I*int64(time.Microsecond)).In(loc)
+				return Value{Kind: t, I: timeOfDayMicros(tm)}, nil
+			}
 			return Value{Kind: t, I: v.I}, nil
 		case TypeReal, TypeDouble:
 			return Value{Kind: t, I: int64(v.F)}, nil
@@ -812,13 +830,12 @@ func (v Value) castTo(t Type, explicit bool) (Value, error) {
 			if i, err := strconv.ParseInt(v.S, 10, 64); err == nil {
 				return Value{Kind: t, I: i}, nil
 			}
-			if tm, err := parseISOTime(v.S); err == nil {
+			if tm, err := parseISOTimeInLocation(v.S, loc); err == nil {
 				switch t {
 				case TypeDate:
-					return Value{Kind: t, I: tm.Unix() / 86400}, nil
+					return Value{Kind: t, I: dateDayFromTime(tm, loc)}, nil
 				case TypeTime:
-					micros := int64(tm.Hour())*3600*1e6 + int64(tm.Minute())*60*1e6 + int64(tm.Second())*1e6 + int64(tm.Nanosecond())/1000
-					return Value{Kind: t, I: micros}, nil
+					return Value{Kind: t, I: timeOfDayMicros(tm.In(loc))}, nil
 				default:
 					return Value{Kind: t, I: tm.UnixMicro()}, nil
 				}

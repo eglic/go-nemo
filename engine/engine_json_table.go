@@ -8,6 +8,7 @@ package engine
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // jsonTableCols builds the JSON_TABLE column set without evaluating the source
@@ -60,7 +61,7 @@ func (d *DB) jsonTableRows(spec *xjsonTable, args []any, alias string, base *row
 				return err
 			}
 			found, ok := nodeFollowPath(item, colSegs)
-			row[i] = jsonColumnCell(found, ok, c.Type)
+			row[i] = jsonColumnCell(found, ok, c.Type, d.location())
 		}
 		rows = append(rows, &rowCtx{values: row, names: names, scopes: map[string]int{alias: 0}})
 		return nil
@@ -93,7 +94,7 @@ func jsonTableSegments(path string) ([]jsonPathSeg, error) {
 }
 
 // jsonColumnCell converts one matched node to the declared column type.
-func jsonColumnCell(found *jsonNode, ok bool, typ Type) Value {
+func jsonColumnCell(found *jsonNode, ok bool, typ Type, loc *time.Location) Value {
 	if !ok || found == nil || found.tag == jsonTagNull {
 		return TypedNull(typ)
 	}
@@ -102,7 +103,7 @@ func jsonColumnCell(found *jsonNode, ok bool, typ Type) Value {
 	}
 	v := jsonNodeScalarValue(found)
 	if v.Kind != typ {
-		if cv, err := v.CastTo(typ); err == nil {
+		if cv, err := v.castToInLocation(typ, false, loc); err == nil {
 			return cv
 		}
 	}
