@@ -99,10 +99,12 @@ func (s *Server) WebFS() fs.FS { return s.webFS }
 
 // HelpBlock is one titled section on a /ui/help/* page.
 type HelpBlock struct {
-	Title string
-	Body  string
-	Code  string
-	Link  string
+	Title    string
+	Body     string
+	Items    []string
+	Code     string
+	Link     string
+	LinkText string
 }
 
 type pageData struct {
@@ -250,7 +252,7 @@ func FileIcon(name string) string {
 		return "fa-lock"
 	case name == "error.log":
 		return "fa-triangle-exclamation"
-	case name == "history.xml":
+	case name == "history.json":
 		return "fa-clock-rotate-left"
 	case strings.HasSuffix(name, ".db"):
 		return "fa-database"

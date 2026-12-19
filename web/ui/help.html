@@ -3,7 +3,7 @@
 <aside class="help-side">
 <h2>帮助目录</h2>
 <nav>
-<a href="{{.Prefix}}/ui/help">帮助首页</a>
+<a href="{{.Prefix}}/ui/help">新手引导</a>
 <a href="{{.Prefix}}/ui/help/types">类型</a>
 <a href="{{.Prefix}}/ui/help/config">配置文件</a>
 <a href="{{.Prefix}}/ui/help/engines">引擎</a>
@@ -33,8 +33,9 @@
 <section class="panel">
 <div class="panel-head"><div><h2>{{.Title}}</h2></div></div>
 <div class="panel-body">{{if .Body}}<p class="wrap">{{.Body}}</p>{{end}}
+{{if .Items}}<ul class="help-items">{{range .Items}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{if .Code}}<pre class="code-block">{{.Code}}</pre>{{end}}
-{{if .Link}}<p><a class="table-link" href="{{$.Prefix}}{{.Link}}">查看{{.Title}} →</a></p>{{end}}
+{{if .Link}}<p><a class="table-link" href="{{$.Prefix}}{{.Link}}">{{if .LinkText}}{{.LinkText}}{{else}}查看{{.Title}}{{end}} →</a></p>{{end}}
 </div>
 </section>
 {{end}}

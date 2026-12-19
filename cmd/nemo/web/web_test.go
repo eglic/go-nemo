@@ -239,6 +239,39 @@ func TestPagesAndOldRoutes(t *testing.T) {
 	hasAll(t, "/ui/files", get(t, h, "/ui/files"), "数据库文件", "main.nm")
 }
 
+func TestHelpGuideAndTopics(t *testing.T) {
+	srv, done := testServer(t)
+	defer done()
+	h := testHandler(t, srv)
+
+	home := get(t, h, "/ui/help")
+	hasAll(t, "/ui/help", home,
+		"新手引导", "nemo 是什么", "第 1 步", "第 2 步", "第 3 步", "第 4 步",
+		"CREATE TABLE hello", "help-items", "/ui/help/language", "/ui/help/engines",
+	)
+	topics := map[string]string{
+		"types":      "1024 码点",
+		"config":     "auto_mount_sqlite",
+		"engines":    "CREATE JSON TABLE",
+		"functions":  "函数清单",
+		"variables":  "@@nemo_cache_size",
+		"language":   "DDL",
+		"sql-select": "窗口函数",
+		"sql-space":  "CREATE NEMO SPACE",
+		"sql-schema": "REMOUNT",
+		"sql-table":  "ALTER TABLE",
+		"sql-type":   "ALTER TYPE",
+		"sql-data":   "ON CONFLICT",
+		"sql-misc":   "metadata.tables",
+		"tools":      "nemo archive",
+	}
+	for topic, want := range topics {
+		path := "/ui/help/" + topic
+		body := getCode(t, h, path, http.StatusOK)
+		hasAll(t, path, body, want)
+	}
+}
+
 func TestQueryAPIEnvelope(t *testing.T) {
 	srv, done := testServer(t)
 	defer done()
@@ -254,6 +287,7 @@ func TestQueryAPIEnvelope(t *testing.T) {
 	if !ok || len(cols) == 0 || cols[0] != "id" {
 		t.Fatalf("query columns = %#v", got.Data["columns"])
 	}
+	hasAll(t, "/ui/query", get(t, h, "/ui/query"), "SELECT * FROM t ORDER BY id")
 
 	bad := postJSON(t, h, "/api/query", `{"sql":"SELECT 1"}`)
 	if bad.Code != "OK" {

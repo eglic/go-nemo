@@ -594,6 +594,9 @@ pre.code code { background:transparent; padding:0; color:inherit; }
 .help-main { min-width: 0; }
 .help-main .panel-body > p.wrap { margin: 0 0 6px; color: var(--ink); }
 .help-main .panel-body > p:not(.wrap) { margin: 10px 0 0; }
+.help-main .help-items { margin: 10px 0 0; padding-left: 20px; color: var(--ink); font-size: 13px; line-height: 1.75; }
+.help-main .help-items li + li { margin-top: 2px; }
+.help-main .help-items li::marker { color: var(--accent); }
 
 /* ---- 主按钮 / 链接按钮 / 列表面 ---- */
 .pager--primary {

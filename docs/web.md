@@ -54,8 +54,8 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 | `/ui/data/<schema>/<table>` | 表数据，按 100 行分页 |
 | `/ui/files` | 数据库目录文件列表；DocRoot 的唯一 UI 出口 |
 | `/ui/query` | SQL 查询页，执行走 `/api/query` |
-| `/ui/help` | 帮助首页 |
-| `/ui/help/<topic>` | 帮助子页：`types`、`config`、`engines`、`functions`、`variables`、`language`、`sql-select`、`sql-space`、`sql-schema`、`sql-table`、`sql-type`、`sql-data`、`sql-misc`、`tools` |
+| `/ui/help` | 帮助首页：新手引导（对象层级、建表查询示例、页面导航）与专题目录 |
+| `/ui/help/<topic>` | 帮助子页：`types`、`config`、`engines`、`functions`、`variables`、`language`、`sql-select`、`sql-space`、`sql-schema`、`sql-table`、`sql-type`、`sql-data`、`sql-misc`、`tools`，每页含语法、示例与边界说明 |
 
 导航栏：首页 / 查询 / 空间 / 模式 / 数据表 / 文件 / 类型 / 帮助。
 
@@ -97,20 +97,29 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 
 ## 查询历史
 
-历史记录写在 `<db>/history.xml`：
+历史记录写在 `<db>/history.json`，UTF-8 JSON，由标准库 `encoding/json` 读写：
 
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<Notebook>
- <Query ID="1" TM="2026-12-07 20:34:00" TOP="1" N="7" SCHEMA="main"><![CDATA[SELECT ...]]></Query>
-</Notebook>
+```json
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "1",
+      "tm": "2026-12-07 20:34:00",
+      "top": true,
+      "n": 7,
+      "schema": "main",
+      "sql": "SELECT ..."
+    }
+  ]
+}
 ```
 
-- `TOP="1"` 表示置顶，最多 10 条；置顶不会被自动删除或挤出。
-- `N` 是执行次数；同一 SQL 再次执行时递增并更新时间。
-- 非置顶记录最多 100 条，按 `N` 降序、`TM` 降序排列；新查询在 `N=1` 组内排最前。
-- 写文件使用进程内锁和原子 rename；`CDATA` 中的 `]]>` 会拆分转义。
-- 查询页列出最近记录；旧的 pin/delete 接口已删除。
+- `top` 表示置顶，最多 10 条；置顶不会被自动删除或挤出。
+- `n` 是执行次数；同一 SQL（同一 schema）再次执行时递增并更新时间。
+- 非置顶记录最多 100 条，按 `n` 降序、`tm` 降序排列；新查询在 `n=1` 组内排最前。
+- 写文件使用进程内锁和原子 rename；文件在 `--readonly` 模式下仍可写，属于 Web 运行时状态，不与数据库目录的只读保护冲突。
+- 查询页列出最近记录；旧的 pin/delete 接口已删除。旧版本留下的 `history.xml` 不再读取，可手工删除。
 
 ## 只读、文件与安全
 
@@ -118,7 +127,7 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 - 数据库文件不通过 HTTP 直接下载；`/data.nm`、`/master.nm`、`/nemo.cnf` 等路径返回 404。
 - 外部 SQLite schema 只读；Web 不修改外部 SQLite 文件。
 - 表结构写操作（列增/删/改名、建表）与前端操作按钮执行三级只读校验：`--readonly` 目录、表空间状态（仅 `active`/`empty` 可写）、schema 只读（外部 SQLite）。命中任一级时按钮隐藏，API 返回 `DENY`。
-- `error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。
+- `error.log` 和 `history.json` 是 Web 运行时文件，不进入 archive。
 - `--bind 0.0.0.0` 且无认证时，任何能连接端口的人都能执行 SQL、调用 `/api/op/*`、关闭服务。这是本地工具的已知边界。
 
 ## 开发与资源
