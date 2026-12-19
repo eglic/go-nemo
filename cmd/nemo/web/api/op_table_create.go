@@ -40,11 +40,13 @@ func (h *TableCreateHandler) POST(c *httpd.Ctx) *result.Result {
 	if !ok || !ident(name) {
 		return fail(result.PARAM, "name 必须是合法标识符")
 	}
+	schemaName := "main"
 	fullName := name
 	if schema, ok := web.JSONString(m, "schema"); ok {
 		if !ident(schema) {
 			return fail(result.PARAM, "schema 必须是合法标识符")
 		}
+		schemaName = schema
 		if schema != "main" {
 			fullName = schema + "." + name
 		}
@@ -55,6 +57,10 @@ func (h *TableCreateHandler) POST(c *httpd.Ctx) *result.Result {
 	}
 	if engineName != "nemo" && engineName != "json" && engineName != "fifo" {
 		return fail(result.PARAM, "engine 必须是 nemo/json/fifo（log/kv 表请用专用语法）")
+	}
+	spaceName, _ := web.JSONString(m, "space")
+	if allowed, reason := h.S.WritableSchemaSpace(schemaName, engineName, spaceName); !allowed {
+		return fail(result.DENY, reason)
 	}
 	colsRaw, ok := m["columns"].([]any)
 	if !ok || len(colsRaw) == 0 {

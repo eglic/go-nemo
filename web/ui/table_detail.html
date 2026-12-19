@@ -15,7 +15,8 @@
 <div class="panel-head">
 <div><h2>列</h2><p class="panel-sub">结构元数据；列操作通过 /api/op/column/* 执行。</p></div>
 <div class="page-actions">
-<button type="button" class="pager pager--primary" data-nss-dialog="#column-add-dialog" data-table="{{.Table.FullName}}"><i class="fa-solid fa-plus" aria-hidden="true"></i> 添加列</button>
+{{if .TableWritable}}<button type="button" class="pager pager--primary" data-nss-dialog="#column-add-dialog" data-table="{{.Table.FullName}}"><i class="fa-solid fa-plus" aria-hidden="true"></i> 添加列</button>
+{{else}}<span class="tag ext" title="目录 / 模式 / 表空间处于只读状态"><i class="fa-solid fa-lock" aria-hidden="true"></i> 只读，不可修改</span>{{end}}
 </div>
 </div>
 {{if .Table.Columns}}
@@ -33,8 +34,8 @@
 <td class="mono small">{{if .HasDefault}}{{.Default}}{{else}}—{{end}}</td>
 <td class="wrap small">{{.Comment}}</td>
 <td class="col-actions">
-<button type="button" class="link-btn" data-ui-action="column-rename" data-col-rename data-table="{{$.Table.FullName}}" data-column="{{.Name}}">改名</button>
-<button type="button" class="link-btn danger" data-ui-action="column-drop" data-col-drop data-table="{{$.Table.FullName}}" data-column="{{.Name}}">删除</button>
+{{if $.TableWritable}}<button type="button" class="icon-btn" title="改名" aria-label="改名" data-ui-action="column-rename" data-col-rename data-table="{{$.Table.FullName}}" data-column="{{.Name}}"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>
+<button type="button" class="icon-btn danger" title="删除" aria-label="删除" data-ui-action="column-drop" data-col-drop data-table="{{$.Table.FullName}}" data-column="{{.Name}}"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>{{else}}<span class="muted small">—</span>{{end}}
 </td>
 </tr>{{end}}
 </tbody></table></div>

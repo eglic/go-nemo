@@ -50,7 +50,7 @@
 <form id="space-create-form">
 <label>引擎<select name="engine"><option value="nemo">NEMO</option><option value="json">JSON</option><option value="fifo">FIFO</option><option value="log">LOG</option></select></label>
 <label>名称<input name="name" required placeholder="space_name"></label>
-<label>页大小<input name="page" type="number" min="512" max="65536" placeholder="4096（默认）"></label>
+<label>页大小<input name="page" type="number" min="512" max="8192" step="512" placeholder="4096（默认）"></label>
 <label>备注<input name="comment" placeholder="可选"></label>
 <p class="form-error" data-form-error hidden></p>
 <div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">创建</button></div>

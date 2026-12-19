@@ -7,7 +7,8 @@
 </div>
 <div class="page-actions">
 <button type="button" class="pager" data-nss-drawer="#sequence-list" data-nss-empty="true" data-ui-drawer="sequences" data-schema="{{.Schema.Name}}" data-nss-title="序列清单" data-nss-side="left"><i class="fa-solid fa-clock" aria-hidden="true"></i> 查看序列</button>
-<button type="button" class="pager pager--primary" data-nss-dialog="#table-create-dialog"><i class="fa-solid fa-plus" aria-hidden="true"></i> 创建表</button>
+{{if .SchemaWritable}}<button type="button" class="pager pager--primary" data-nss-drawer="#table-create-drawer" data-nss-side="right" data-nss-size="lg" data-nss-title="创建表"><i class="fa-solid fa-plus" aria-hidden="true"></i> 创建表</button>
+{{else}}<span class="tag ext" title="目录或模式处于只读状态"><i class="fa-solid fa-lock" aria-hidden="true"></i> 只读</span>{{end}}
 </div>
 </div>
 
@@ -18,7 +19,7 @@
 <thead><tr><th scope="col">名称</th><th scope="col">引擎</th><th scope="col">空间</th><th scope="col">列数</th><th scope="col">说明</th></tr></thead>
 <tbody>
 {{range .Schema.Tables}}<tr>
-<td><a class="table-link" href="{{$.Prefix}}/ui/tables/{{.Name}}?schema={{$.Schema.Name}}"><i class="fa-solid fa-table" aria-hidden="true"></i><span>{{.Name}}</span></a>
+<td><a class="table-link" href="{{$.Prefix}}/ui/tables/{{$.Schema.Name}}/{{.Name}}"><i class="fa-solid fa-table" aria-hidden="true"></i><span>{{.Name}}</span></a>
 <a class="small" href="{{$.Prefix}}/ui/data/{{$.Schema.Name}}/{{.Name}}">数据</a></td>
 <td><span class="tag">{{.Engine}}</span></td>
 <td>{{.Space}}</td>
@@ -35,9 +36,8 @@
 <div class="sequence-drawer"><p class="enum-drawer-meta">正在加载序列…</p></div>
 </template>
 
-<template id="table-create-dialog">
-<div class="nss-dialog nss-dialog--wide" role="dialog" aria-modal="true" aria-labelledby="table-create-title">
-<h2 id="table-create-title">创建表</h2>
+<template id="table-create-drawer">
+<div class="table-create-drawer">
 <form id="table-create-form">
 <input type="hidden" name="schema" value="{{.Schema.Name}}">
 <label>表名<input name="name" required placeholder="orders"></label>

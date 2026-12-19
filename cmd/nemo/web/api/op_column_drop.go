@@ -25,6 +25,9 @@ func (h *ColumnDropHandler) POST(c *httpd.Ctx) *result.Result {
 	if !ok || !qualified(table) {
 		return fail(result.PARAM, "table 必须是合法表名")
 	}
+	if denied := h.denyWriteTarget(table); denied != nil {
+		return denied
+	}
 	colName, ok := web.JSONString(m, "column")
 	if !ok || !ident(colName) {
 		return fail(result.PARAM, "column 必须是合法标识符")

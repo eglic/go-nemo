@@ -48,10 +48,9 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 | `/` | 首页：引擎、content version、模式列表、表数统计 |
 | `/ui/space` | 表空间：空间列表、LOG 归档、创建表空间 |
 | `/ui/types/enum` | 全局枚举：清单、点击行右侧抽屉显示取值、创建枚举 |
-| `/ui/schemas` | 模式列表、创建模式 |
-| `/ui/schemas/<name>` | 模式详情：数据表清单、创建表、左侧抽屉查看序列 |
-| `/ui/tables?schema=&engine=` | 全部数据表，按模式与引擎过滤 |
-| `/ui/tables/<name>` | 表结构：列清单、添加/删除/改名列、右侧抽屉显示建表脚本 |
+| `/ui/schemas` | 模式列表、创建模式（默认空间下拉选择，默认 nemo/main 即 main.nm；无需选引擎） |
+| `/ui/schemas/<name>` | 模式详情：数据表清单、右侧抽屉创建表、左侧抽屉查看序列 |
+| `/ui/tables/<schema>/<table>` | 表结构：列清单、添加/删除/改名列、右侧抽屉显示建表脚本；写操作按目录/表空间/schema 三级只读校验 |
 | `/ui/data/<schema>/<table>` | 表数据，按 100 行分页 |
 | `/ui/files` | 数据库目录文件列表；DocRoot 的唯一 UI 出口 |
 | `/ui/query` | SQL 查询页，执行走 `/api/query` |
@@ -118,6 +117,7 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 - `/ui/files` 只读浏览数据库目录；`..` 和目录外路径会被拒绝。
 - 数据库文件不通过 HTTP 直接下载；`/data.nm`、`/master.nm`、`/nemo.cnf` 等路径返回 404。
 - 外部 SQLite schema 只读；Web 不修改外部 SQLite 文件。
+- 表结构写操作（列增/删/改名、建表）与前端操作按钮执行三级只读校验：`--readonly` 目录、表空间状态（仅 `active`/`empty` 可写）、schema 只读（外部 SQLite）。命中任一级时按钮隐藏，API 返回 `DENY`。
 - `error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。
 - `--bind 0.0.0.0` 且无认证时，任何能连接端口的人都能执行 SQL、调用 `/api/op/*`、关闭服务。这是本地工具的已知边界。
 

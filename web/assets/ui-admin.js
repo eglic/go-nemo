@@ -50,6 +50,12 @@
             .replace(/'/g, "&#39;");
     }
 
+    // <template> children live in template.content, not on the element itself.
+    // Query through the content fragment when given a template node.
+    function templateRoot(node) {
+        return node && node.content ? node.content : node;
+    }
+
     function showFormError(form, message) {
         if (!form) {
             return;
@@ -117,8 +123,15 @@
 
     function buildSchema(form) {
         const body = { name: field(form, "name") };
-        optional(body, "engine", field(form, "engine"));
-        optional(body, "space", field(form, "space"));
+        // 默认空间下拉值为 "engine:space"，拆成后端需要的两个字段。
+        const space = field(form, "space");
+        const sep = space.indexOf(":");
+        if (sep > 0) {
+            optional(body, "engine", space.slice(0, sep));
+            optional(body, "space", space.slice(sep + 1));
+        } else {
+            optional(body, "space", space);
+        }
         return body;
     }
 
@@ -223,7 +236,7 @@
                 const schema = trigger.getAttribute("data-schema") || "";
                 const data = await api("/api/op/sequences", {});
                 const all = Array.isArray(data.sequences) ? data.sequences : [];
-                const host = template.querySelector(".sequence-drawer");
+                const host = templateRoot(template).querySelector(".sequence-drawer");
                 if (host) {
                     const rows = filterSequences(all, schema);
                     host.innerHTML = '<p class="enum-drawer-meta">模式 ' + escapeHTML(schema) + " 共 " + rows.length + " 个序列。</p>" + renderSequences(rows);
@@ -231,7 +244,7 @@
             } else if (kind === "ddl") {
                 const table = trigger.getAttribute("data-table") || "";
                 const data = await api("/api/op/table/ddl", { table: table });
-                const code = template.querySelector("#ddl-code");
+                const code = templateRoot(template).querySelector("#ddl-code");
                 if (code) {
                     code.textContent = String(data.sql || "");
                 }
@@ -254,9 +267,10 @@
         if (!template) {
             return;
         }
-        const form = template.querySelector("form");
+        const form = templateRoot(template).querySelector("form");
         if (form) {
             form.elements.table.value = trigger.getAttribute("data-table") || "";
+            // 旧名称自动回填到「原列名」，新列名留空由用户输入。
             form.elements.column.value = trigger.getAttribute("data-column") || "";
             form.elements.new_name.value = "";
             clearFormError(form);

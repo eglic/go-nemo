@@ -42,7 +42,7 @@ func TestJSONCollectionInNonMainSchema(t *testing.T) {
 	if !strings.Contains(body, "intent") || !strings.Contains(body, "Intent 表") {
 		t.Fatalf("ote schema page missing intent: %s", body)
 	}
-	body = get(t, h, "/ui/tables/ote.intent")
+	body = get(t, h, "/ui/tables/ote/intent")
 	if !strings.Contains(body, "ote.intent") || !strings.Contains(body, "Intent ID") {
 		t.Fatalf("ote.intent table page = %s", body)
 	}
@@ -50,16 +50,12 @@ func TestJSONCollectionInNonMainSchema(t *testing.T) {
 	if !strings.Contains(body, "550e8400-e29b-41d4-a716-446655440000") {
 		t.Fatalf("ote.intent data page = %s", body)
 	}
-	body = get(t, h, "/ui/tables")
-	if !strings.Contains(body, "ote.intent") {
-		t.Fatal("all-tables page missing ote.intent")
-	}
-	body = get(t, h, "/ui/tables?schema=main")
-	if strings.Contains(body, "ote.intent") {
-		t.Fatalf("main filter wrongly lists ote.intent: %s", body)
-	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/tables/ote.intent?schema=main", nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/tables", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("removed all-tables page = %d, want 404", rec.Code)
+	}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/tables/main/intent", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("wrong schema table page = %d, want 404", rec.Code)
 	}

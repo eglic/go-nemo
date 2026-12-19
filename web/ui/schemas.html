@@ -33,8 +33,7 @@
 <h2 id="schema-create-title">创建模式</h2>
 <form id="schema-create-form">
 <label>名称<input name="name" required placeholder="myname"></label>
-<label>引擎<select name="engine"><option value="">默认（nemo）</option><option value="nemo">NEMO</option><option value="json">JSON</option><option value="fifo">FIFO</option><option value="log">LOG</option></select></label>
-<label>默认空间（可选）<input name="space" placeholder="space_name"></label>
+<label>默认空间<select name="space">{{range .Spaces}}<option value="{{.Engine}}:{{.Name}}"{{if and (eq .Engine "nemo") (eq .Name "main")}} selected{{end}}>{{.File}}（{{.Engine}}）</option>{{end}}</select></label>
 <p class="form-error" data-form-error hidden></p>
 <div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">创建</button></div>
 </form>

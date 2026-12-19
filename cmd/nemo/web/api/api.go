@@ -31,6 +31,16 @@ func ok(data map[string]any) *result.Result { return web.JSONResult(data) }
 // fail returns an error envelope.
 func fail(code result.Code, text string) *result.Result { return web.JSONError(code, text) }
 
+// denyWriteTarget applies the directory / schema / tablespace read-only gates
+// to a table write. It must be called before execDDL for table mutations.
+func (b *Base) denyWriteTarget(qualified string) *result.Result {
+	allowed, reason := b.S.WritableTable(qualified)
+	if !allowed {
+		return fail(result.DENY, reason)
+	}
+	return nil
+}
+
 // execDDL runs a DDL/DML statement through the engine and returns an envelope.
 func (b *Base) execDDL(sqlText string) *result.Result {
 	if b.S.IsReadOnly() {

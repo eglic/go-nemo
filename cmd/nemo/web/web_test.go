@@ -74,8 +74,7 @@ func testHandler(t *testing.T, s *web.Server) http.Handler {
 		"/ui/types/enum":            ui.NewEnumPage(s),
 		"/ui/schemas":               ui.NewSchemasPage(s),
 		"/ui/schemas/{name}":        ui.NewSchemaDetail(s),
-		"/ui/tables":                ui.NewTablesPage(s),
-		"/ui/tables/{name}":         ui.NewTableDetail(s),
+		"/ui/tables/{schema}/{table}": ui.NewTableDetail(s),
 		"/ui/files":                 ui.NewFilesPage(s),
 		"/ui/query":                 ui.NewQueryPage(s),
 		"/ui/data/{schema}/{table}": ui.NewDataPage(s),
@@ -213,7 +212,7 @@ func TestPagesAndOldRoutes(t *testing.T) {
 
 	for _, path := range []string{
 		"/", "/ui/space", "/ui/types/enum", "/ui/schemas", "/ui/schemas/main",
-		"/ui/tables", "/ui/tables/t", "/ui/query", "/ui/data/main/t",
+		"/ui/tables/main/t", "/ui/query", "/ui/data/main/t",
 		"/ui/files", "/ui/help", "/ui/help/functions", "/ui/help/variables",
 	} {
 		getCode(t, h, path, http.StatusOK)
@@ -331,7 +330,7 @@ func TestReadOnlyWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := testHandler(t, srv)
-	getCode(t, h, "/ui/tables/c", http.StatusOK)
+	getCode(t, h, "/ui/tables/main/c", http.StatusOK)
 	assertOK(t, "/api/query", postJSON(t, h, "/api/query", `{"sql":"SELECT * FROM c"}`))
 	write := postJSON(t, h, "/api/query", `{"sql":"INSERT INTO c VALUES (1)"}`)
 	if write.Code == "OK" || !strings.Contains(write.Text, "只读") {
@@ -368,11 +367,11 @@ func TestJSONAndFIFOAndLogPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := testHandler(t, srv)
-	hasAll(t, "/ui/tables", get(t, h, "/ui/tables"), "c", "q", "demo_log", "JSON", "FIFO", "LOG")
-	hasAll(t, "/ui/tables/c", get(t, h, "/ui/tables/c"), "JSON", "c")
+	getCode(t, h, "/ui/tables", http.StatusNotFound)
+	hasAll(t, "/ui/tables/main/c", get(t, h, "/ui/tables/main/c"), "JSON", "c")
 	hasAll(t, "/ui/data/main/c", get(t, h, "/ui/data/main/c"), "a")
 	hasAll(t, "/ui/data/main/q", get(t, h, "/ui/data/main/q"), "FIFO", "a")
-	hasAll(t, "/ui/tables/demo_log", get(t, h, "/ui/tables/demo_log"), "log", "demo_log")
+	hasAll(t, "/ui/tables/main/demo_log", get(t, h, "/ui/tables/main/demo_log"), "log", "demo_log")
 	got := postJSON(t, h, "/api/query", `{"sql":"SELECT id, name FROM c ORDER BY id"}`)
 	assertOK(t, "/api/query", got)
 }

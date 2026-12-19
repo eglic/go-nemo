@@ -124,6 +124,8 @@ type pageData struct {
 	Folder                                 []folderView
 	FolderPath, ParentPath                 string
 	ReadOnly                               bool
+	TableWritable                          bool
+	SchemaWritable                         bool
 	Message                                string
 	Globals                                []engine.SystemVariable
 	Functions                              []string
@@ -145,6 +147,7 @@ func (s *Server) PageData(title, active string) pageData {
 		Title: title, Prefix: s.cfg.Prefix, Active: active, Product: engine.ProductName,
 		DBPath: s.cfg.Dir, Version: engine.EngineVersion(),
 		ContentVersion: s.cfg.DB.ContentVersion(), ReadOnly: s.cfg.ReadOnly,
+		TableWritable: true, SchemaWritable: true,
 	}
 }
 
