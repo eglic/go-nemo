@@ -14,9 +14,12 @@ import (
 	"strconv"
 
 	"git.ziima.cn/eglic/nss-core/fence"
+	corefilter "git.ziima.cn/eglic/nss-core/httpd/filter"
 	"git.ziima.cn/eglic/nss-core/httpd/render"
 	"git.ziima.cn/eglic/nss-core/httpd/server"
 	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/web"
+	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/web/api"
+	"git.ziima.cn/eglic/nss-nemo/cmd/nemo/web/ui"
 	"git.ziima.cn/eglic/nss-nemo/engine"
 )
 
@@ -73,7 +76,7 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 
-	// 1. 嵌入资源解析器：应用只需要一个文件系统时，按名字返回它（这里名字 "web"）。
+	// 1. Embed resolver: application returns one filesystem by name ("web").
 	embedFS := func(name string) iofs.FS {
 		if name == "web" {
 			return ws.WebFS()
@@ -81,75 +84,93 @@ func runWeb(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return nil
 	}
 
-	// 2. 站点根围栏只读视图；装入 embed 解析器，供 MountReadonly 解析 embed+web:// 引用。
-	wfs := fence.NewEmpty()
-	wfs.SetEmbedFSResolver(embedFS)
-
-	// 3. 把数据库目录只读挂到 /db（Host 层文件服务与页面路由共用同一块根围栏）。
-	if err := wfs.MountReadonly("/db", dir); err != nil {
+	// 2. DocRoot is the database directory itself (read-only), used only as a
+	//    file-listing source. The embed resolver lets /assets mount from embed.
+	wfs, err := fence.NewFromHost(dir, fence.MOUNT_READ_ONLY)
+	if err != nil {
 		printError(stderr, err)
 		return exitError
 	}
+	wfs.SetEmbedFSResolver(embedFS)
 
-	// 4. 把嵌入/开发目录里的 assets 挂到 /assets。
+	// 3. Site-level /assets from embedded or --dev directory.
 	if err := wfs.MountReadonly("/assets", "embed+web://assets"); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
 
-	// 5. 建核心 Server（监听地址与前缀），并取它的默认 Site。
+	// 4. Core server + default site.
 	coreSrv = server.NewServer(
 		server.WithListen(net.JoinHostPort(*bind, strconv.Itoa(*port))),
 		server.WithPrefix(ws.Prefix()),
 	)
 	st := coreSrv.DefaultSite()
-
-	// 6. 站点装配：根围栏、目录默认索引文件（站点不解析 embed 引用）。
 	st.SetDocRoot(wfs)
-	st.AddIndexFile("index.html")
 
-	// 7. 懒取预设 html 渲染器，再配置它挂载的模板引擎：
-	//    模板根、文件扩展名、缓存版本算法、共享片段模板都属于引擎。
+	// 5. Lazy renderer acquisition via Site.GetRender().
 	html, ok := st.GetRender("html").(*render.HTMLRender)
 	if !ok {
 		printError(stderr, fmt.Errorf("html 渲染器不可用"))
 		return exitError
 	}
 	tpl := html.GetDefaultEngine()
-	// 模板引擎复用围栏上的 embed 解析器，再解析模板根引用。
 	tpl.SetEmbedFSResolver(wfs.GetEmbedFSResolver())
 	if err := tpl.SetTemplateRoot("embed+web:/"); err != nil {
 		printError(stderr, err)
 		return exitError
 	}
 	tpl.SetFileExtension("html")
-	// 开发期模板改动后自动重新编译：路径 + Size + MTime 一起哈希。
 	tpl.SetFileHashComputer(render.HashFilePathStat)
-	// 只写名称，扩展名由 SetFileExtension("html") 补齐。
 	tpl.SetShared("head", "menu", "foot")
+	// JSON renderer is lazily acquired and registered for API result envelopes.
+	jsonRender := st.GetRender("json")
+	if jsonRender == nil {
+		printError(stderr, fmt.Errorf("json 渲染器不可用"))
+		return exitError
+	}
+	// The site default is a selector so Result.Meta.MVC.Render can choose html
+	// for pages and json for API envelopes instead of hard-wiring html.
+	st.AddRender("select", &render.SelectRender{HTML: html, JSON: jsonRender, Default: "html"})
+	st.SetRenderer(st.GetRender("select"))
 
-	// 8. 显式注册页面/API Handler：AddNativeHandler 内部按是否有 { } 拆分静态/变量路径。
-	//    变量值通过 pathinfo(c.Params) 传递。
-	st.AddNativeHandler("/", &web.IndexHandler{S: ws})
-	st.AddNativeHandler("/query", &web.QueryHandler{S: ws})
-	st.AddNativeHandler("/events", &web.EventsHandler{S: ws})
-	st.AddNativeHandler("/folder", &web.FolderHandler{S: ws})
-	st.AddNativeHandler("/help", &web.HelpHandler{S: ws})
-	st.AddNativeHandler("/spaces", &web.SpacesHandler{S: ws})
-	st.AddNativeHandler("/enums", &web.EnumsHandler{S: ws})
-	st.AddNativeHandler("/db", &web.DBHandler{S: ws})
-	st.AddNativeHandler("/api/query", &web.APIQueryHandler{S: ws})
-	st.AddNativeHandler("/api/history/pin", &web.HistoryPinHandler{S: ws})
-	st.AddNativeHandler("/api/history/delete", &web.HistoryDeleteHandler{S: ws})
-	st.AddNativeHandler("/api/ping", &web.PingHandler{S: ws})
-	st.AddNativeHandler("/api/shutdown", &web.ShutdownHandler{S: ws})
-	// /db/{schema} 与 /db/{schema}/{table} 是带变量的原生 Handler；
-	// 变量通过 pathinfo(c.Params.Get) 传递，URL 形状不含变量名。
-	st.AddNativeHandler("/db/{schema}", &web.DBHandler{S: ws})
-	st.AddNativeHandler("/db/{schema}/{table}", &web.DBHandler{S: ws})
+	// 6. Filters: Firewall for security (all requests), ReqID + Token scoped to
+	//    /api, and DocRootGuard so the database directory is listing-only.
+	st.AddFilterLast(corefilter.NewFirewallFilter())
+	st.AddFilterLast(web.APIScopedFilter{Inner: corefilter.ReqIDFilter{}})
+	st.AddFilterLast(web.APIScopedFilter{Inner: corefilter.TokenFilter{}})
+	st.AddFilterLast(web.DocRootGuard{})
+
+	// 7. UI routes: home + /ui/* pages.
+	st.AddNativeHandler("/", ui.NewIndex(ws))
+	st.AddNativeHandler("/ui/space", ui.NewSpacePage(ws))
+	st.AddNativeHandler("/ui/types/enum", ui.NewEnumPage(ws))
+	st.AddNativeHandler("/ui/schemas", ui.NewSchemasPage(ws))
+	st.AddNativeHandler("/ui/schemas/{name}", ui.NewSchemaDetail(ws))
+	st.AddNativeHandler("/ui/tables", ui.NewTablesPage(ws))
+	st.AddNativeHandler("/ui/tables/{name}", ui.NewTableDetail(ws))
+	st.AddNativeHandler("/ui/files", ui.NewFilesPage(ws))
+	st.AddNativeHandler("/ui/query", ui.NewQueryPage(ws))
+	st.AddNativeHandler("/ui/data/{schema}/{table}", ui.NewDataPage(ws))
+	st.AddNativeHandler("/ui/help", ui.NewHelpPage(ws))
+	st.AddNativeHandler("/ui/help/{topic}", ui.NewHelpPage(ws))
+
+	// 8. API routes: /api/op/* (POST + JSON) and supporting endpoints.
+	st.AddNativeHandler("/api/ping", api.NewPing(ws))
+	st.AddNativeHandler("/api/shutdown", api.NewShutdown(ws))
+	st.AddNativeHandler("/api/query", api.NewQuery(ws))
+	st.AddNativeHandler("/api/op/space/create", api.NewSpaceCreate(ws))
+	st.AddNativeHandler("/api/op/schema/create", api.NewSchemaCreate(ws))
+	st.AddNativeHandler("/api/op/table/create", api.NewTableCreate(ws))
+	st.AddNativeHandler("/api/op/enum/create", api.NewEnumCreate(ws))
+	st.AddNativeHandler("/api/op/column/add", api.NewColumnAdd(ws))
+	st.AddNativeHandler("/api/op/column/drop", api.NewColumnDrop(ws))
+	st.AddNativeHandler("/api/op/column/rename", api.NewColumnRename(ws))
+	st.AddNativeHandler("/api/op/table/ddl", api.NewTableDDL(ws))
+	st.AddNativeHandler("/api/op/sequences", api.NewSequences(ws))
+
 	fmt.Fprintf(stdout, "web: %s\n", ws.URL())
 
-	// 9. 启动服务；收到中断信号后由 Server 优雅退出。
+	// 9. Graceful shutdown on interrupt.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	if err := coreSrv.RunContext(ctx); err != nil {

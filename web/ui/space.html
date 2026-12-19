@@ -1,0 +1,60 @@
+{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">管理</p>
+<h1>表空间</h1>
+<p class="page-sub">物理文件与页大小单位；CREATE [NEMO|JSON|FIFO|LOG] SPACE。</p>
+</div>
+<div class="page-actions">
+<button type="button" class="pager pager--primary" data-nss-dialog="#space-create-dialog"><i class="fa-solid fa-plus" aria-hidden="true"></i> 创建表空间</button>
+</div>
+</div>
+
+<section class="panel">
+<div class="panel-head"><div><h2>空间列表</h2><p class="panel-sub">注册表与外部只读空间。</p></div><span class="count">{{len .Spaces}}</span></div>
+{{if .Spaces}}
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">引擎</th><th scope="col">名称</th><th scope="col">文件</th><th scope="col">页大小</th><th scope="col">模式</th><th scope="col">表数</th><th scope="col">大小</th><th scope="col">状态</th></tr></thead>
+<tbody>
+{{range .Spaces}}<tr>
+<td><span class="tag">{{.Engine}}</span></td>
+<td><span class="strong mono">{{.Name}}</span></td>
+<td><span class="mono small">{{.File}}</span></td>
+<td><span class="num">{{.PageSize}}</span></td>
+<td>{{range $i, $n := .Schemas}}{{if $i}}, {{end}}{{$n}}{{end}}{{if not .Schemas}}-{{end}}</td>
+<td><span class="num">{{.Tables}}</span></td>
+<td>{{.Size}}</td>
+<td>{{if .External}}<span class="tag ext">只读</span>{{else}}<span class="tag local">{{.State}}</span>{{end}}</td>
+</tr>{{end}}
+</tbody></table></div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><strong>还没有表空间</strong></div>
+{{end}}
+</section>
+
+{{if .Archives}}
+<section class="panel">
+<div class="panel-head"><div><h2>LOG 归档</h2><p class="panel-sub">已归档的历史副本。</p></div></div>
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">源表</th><th scope="col">归档</th><th scope="col">空间</th><th scope="col">文件</th><th scope="col">截止</th></tr></thead>
+<tbody>{{range .Archives}}<tr>
+<td><span class="mono">{{.Source}}</span></td><td><span class="mono">{{.Archive}}</span></td>
+<td>{{.Space}}</td><td><span class="mono small">{{.File}}</span></td><td>{{.Cutoff}}</td>
+</tr>{{end}}</tbody></table></div>
+</section>
+{{end}}
+
+<template id="space-create-dialog">
+<div class="nss-dialog" role="dialog" aria-modal="true" aria-labelledby="space-create-title">
+<h2 id="space-create-title">创建表空间</h2>
+<form id="space-create-form">
+<label>引擎<select name="engine"><option value="nemo">NEMO</option><option value="json">JSON</option><option value="fifo">FIFO</option><option value="log">LOG</option></select></label>
+<label>名称<input name="name" required placeholder="space_name"></label>
+<label>页大小<input name="page" type="number" min="512" max="65536" placeholder="4096（默认）"></label>
+<label>备注<input name="comment" placeholder="可选"></label>
+<p class="form-error" data-form-error hidden></p>
+<div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">创建</button></div>
+</form>
+</div>
+</template>
+{{template "foot" .}}

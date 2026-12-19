@@ -12,28 +12,89 @@ nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] 
 | --- | --- | --- |
 | `--bind` | `127.0.0.1` | 允许 `0.0.0.0`，但没有认证，开放到非 loopback 前请自行评估风险 |
 | `--port` | `8888` | HTTP 端口 |
-| `--readonly` | false | 只读打开数据库；查询页拒绝写 SQL |
+| `--readonly` | false | 只读打开数据库；查询页拒绝写 SQL，`/api/op/*` 拒绝写操作 |
 | `--prefix` | 无 | 所有页面、assets、API 统一加前缀 |
 | `--dev` | 无 | 把内嵌的 `web/` 展开到指定目录，并用该目录调试；已有文件不覆盖 |
 
 Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 Web 进程打开同一个数据库。页面和接口只绑定一个 `engine.DB`。
 
-## 页面
+## 架构
+
+HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一致：
+
+1. `server.NewServer` 创建服务，`DefaultSite()` 提供默认站点；
+2. DocRoot 是数据库根目录，只读挂载，**仅用于文件列表页面 `/ui/files`**；数据库文件不允许静态下载；
+3. `/assets` 从 `go:embed` 或 `--dev` 目录挂载；
+4. 渲染器通过 `Site.GetRender("html")` / `Site.GetRender("json")` 懒取；
+5. 所有页面和接口都是 `httpd.Endpoint`，经 `Site.AddNativeHandler` 注册；
+6. API 与 UI 都返回 `result.Result`，由 Site 的渲染器统一渲染；
+7. 代码按功能分目录：`cmd/nemo/web/ui` 放页面入口，`cmd/nemo/web/api` 放接口入口，每个功能一个 Go 文件。
+
+过滤器按作用域挂载：
+
+| Filter | 作用域 | 用途 |
+| --- | --- | --- |
+| `FirewallFilter` | 全部请求 | 安全边界 |
+| `ReqIDFilter` | `/api` | 写入 `X-Request-Id` 与 `request.id` |
+| `TokenFilter` | `/api` | 提取 `X-Token` / `Authorization: Bearer` / Cookie / `?token=` |
+| `DocRootGuard` | 全部请求 | 阻止数据库目录被当作静态文件下载 |
+
+`ReqID` 与 `Token` 只提取、不鉴权；当前本地 Web 没有登录与租户隔离。
+
+## 页面路由
 
 | URL | 内容 |
 | --- | --- |
-| `/` | 首页：引擎、content version、全局变量（含三个页缓存预算）、模式列表、本地/SQLite 图标 |
-| `/db/<schema>` | 模式页：默认/其它 space、表列表（引擎 + space）、表注释、ENUM/SEQUENCE |
-| `/db/<schema>/<table>` | 表页：字段名称/类型（含 VARCHAR/CHAR/ARRAY 长度）、长度、默认值、自增、唯一、NULL、主键、注释，数据分页；NEMO/JSON/FIFO/LOG 表都可浏览；LOG 表另显示行数/段数/SEGMENT |
-| `/enums` | 枚举清单：名称、大小写模式、说明、取值及取值注释 |
-| `/query` | 查询页：SQL、结果表格、笔记本 |
-| `/events` | error.log 最近 20/50/100/200 条 |
-| `/folder` | 数据库目录文件列表；`?path=wal` 可进入子目录 |
-| `/help` | 类型、函数、CREATE TABLE / CREATE JSON TABLE 示例；`@@password_salt` 在 Web 展示为星号 |
+| `/` | 首页：引擎、content version、模式列表、表数统计 |
+| `/ui/space` | 表空间：空间列表、LOG 归档、创建表空间 |
+| `/ui/types/enum` | 全局枚举：清单、点击行右侧抽屉显示取值、创建枚举 |
+| `/ui/schemas` | 模式列表、创建模式 |
+| `/ui/schemas/<name>` | 模式详情：数据表清单、创建表、左侧抽屉查看序列 |
+| `/ui/tables?schema=&engine=` | 全部数据表，按模式与引擎过滤 |
+| `/ui/tables/<name>` | 表结构：列清单、添加/删除/改名列、右侧抽屉显示建表脚本 |
+| `/ui/data/<schema>/<table>` | 表数据，按 100 行分页 |
+| `/ui/files` | 数据库目录文件列表；DocRoot 的唯一 UI 出口 |
+| `/ui/query` | SQL 查询页，执行走 `/api/query` |
+| `/ui/help` | 帮助首页 |
+| `/ui/help/<topic>` | 帮助子页：`types`、`config`、`engines`、`functions`、`variables`、`language`、`sql-select`、`sql-space`、`sql-schema`、`sql-table`、`sql-type`、`sql-data`、`sql-misc`、`tools` |
 
-默认 schema 为 `main`。外部 SQLite 文件 `region.db` 对应 `/db/region`，表 URL 为 `/db/region/region_a`。
+导航栏：首页 / 查询 / 空间 / 模式 / 数据表 / 文件 / 类型 / 帮助。
 
-页面顶部左侧显示图标、`Nemo` 和当前数据库路径，右侧 `关闭` 按钮会 POST `/api/shutdown`。前端每 5 秒请求 `/api/ping`；请求中断时覆盖显示“服务器已下线”。
+旧路由全部删除：`/query`、`/spaces`、`/types`、`/vars`、`/folder`、`/events`、`/help`、`/db/*`、`/enums`。这些 URL 现在返回 404。
+
+## API 契约
+
+`/api/op/*` 用于 UI 操控，统一 `POST`，请求体必须是 `Content-Type: application/json`，返回 `result` 信封：
+
+```json
+{
+  "code": "OK",
+  "text": "",
+  "data": { "...": "..." },
+  "meta": { "mvc": { "render": "json" } }
+}
+```
+
+失败时 `code` 为 `PARAM`、`ERROR`、`DENY`、`LOST` 等，原因写入 `text`。
+
+页面每 5 秒调用 `GET /api/ping`；仅当信封 `code` 为 `OK` 且 `data.ok` 为 `true` 时显示在线，否则显示「服务器已下线」遮罩。关闭按钮调用 `POST /api/shutdown`，按同一信封判定；请求成功或连接中断后进入离线状态。
+
+| 方法 | 路径 | 请求体 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/ping` | — | 探活 |
+| `POST` | `/api/shutdown` | — | 关闭 Web 服务 |
+| `POST` | `/api/query` | `{"sql":"...","schema":"main"}` | 返回 `columns`、`rows`、`affected` |
+| `POST` | `/api/op/space/create` | `engine`、`name`、`page`、`comment` | `CREATE ... SPACE` |
+| `POST` | `/api/op/schema/create` | `name`、`engine`、`space` | `CREATE SCHEMA` |
+| `POST` | `/api/op/table/create` | `name`、`schema`、`engine`、`space`、`columns`、`comment` | `CREATE TABLE` |
+| `POST` | `/api/op/enum/create` | `name`、`values`、`case_mode`、`comment` | `CREATE TYPE ... AS ENUM` |
+| `POST` | `/api/op/column/add` | `table`、`column`、`type`、`length`、`nullable`、`default`、`comment` | `ALTER TABLE ... ADD COLUMN` |
+| `POST` | `/api/op/column/drop` | `table`、`column` | `ALTER TABLE ... DROP COLUMN` |
+| `POST` | `/api/op/column/rename` | `table`、`column`、`new_name` | `ALTER TABLE ... RENAME COLUMN` |
+| `POST` | `/api/op/table/ddl` | `{"table":"schema.name"}` | 返回元数据生成的建表脚本 |
+| `POST` | `/api/op/sequences` | `{}` | 返回当前 catalog 的序列清单 |
+
+前端交互集中在 `web/assets/ui-admin.js`：创建表单、列操作、序列/DDL 抽屉、查询执行都通过上述接口提交，不直接写 DOM 到后端路由。
 
 ## 查询历史
 
@@ -49,47 +110,31 @@ Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 W
 - `TOP="1"` 表示置顶，最多 10 条；置顶不会被自动删除或挤出。
 - `N` 是执行次数；同一 SQL 再次执行时递增并更新时间。
 - 非置顶记录最多 100 条，按 `N` 降序、`TM` 降序排列；新查询在 `N=1` 组内排最前。
-- 置顶记录必须先取消置顶才能删除。
 - 写文件使用进程内锁和原子 rename；`CDATA` 中的 `]]>` 会拆分转义。
+- 查询页列出最近记录；旧的 pin/delete 接口已删除。
 
-## API
+## 只读、文件与安全
 
-| 方法 | 路径 | 说明 |
+- `/ui/files` 只读浏览数据库目录；`..` 和目录外路径会被拒绝。
+- 数据库文件不通过 HTTP 直接下载；`/data.nm`、`/master.nm`、`/nemo.cnf` 等路径返回 404。
+- 外部 SQLite schema 只读；Web 不修改外部 SQLite 文件。
+- `error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。
+- `--bind 0.0.0.0` 且无认证时，任何能连接端口的人都能执行 SQL、调用 `/api/op/*`、关闭服务。这是本地工具的已知边界。
+
+## 开发与资源
+
+默认使用 `go:embed` 打进二进制的 `web/`，部署时不需要额外目录。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。
+
+模板入口包括 `web/head.html`、`web/menu.html`、`web/foot.html`、`web/index.html` 与 `web/ui/*.html`。NSS-UI 的 `nss-ui.js` / `nss-ui.css` 与 Font Awesome 资源放在 `web/assets/`，随 `go:embed` 一起发布；许可证随资源放在 `web/assets/font/awesome/LICENSE.txt`。
+
+## 引擎浏览能力
+
+| 引擎 | 页面 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/ping` | 前端每 5 秒探活，失败显示“服务器已下线” |
-| `POST` | `/api/query` | JSON `{"sql":"...","schema":"main"}`，返回列、行、affected |
-| `POST` | `/api/history/pin` | 表单 `id`、`top=1/0` |
-| `POST` | `/api/history/delete` | 表单 `id`，仅非置顶 |
-| `POST` | `/api/shutdown` | 关闭 Web 服务 |
+| NEMO | 模式页、表结构页、数据页 | 默认行存引擎，支持事务、索引、WAL |
+| JSON | 模式页、表结构页、数据页 | 原型字段投影为列，另加 `$` 完整文档列；路径索引在建表脚本中体现 |
+| FIFO | 模式页、表结构页、数据页 | 容量、delay、lease、retry 与失败动作写入表注释 |
+| KV | 模式页、表结构页、数据页 | `main.kv` 多表 AOF，内建 `__key`、`__val`、`__ttl` 列 |
+| LOG | 模式页、表结构页、数据页 | 按 `__seq` 分页，归档链在 `/ui/space` 展示 |
 
-`/api/shutdown` 只接受 POST。`--bind 0.0.0.0` 且没有认证时，任何能连接端口的人都能执行 SQL、关闭服务；这是本地工具的已知边界。
-
-## 目录与只读
-
-Web 不修改外部 SQLite schema；`/db/region/...` 只读。`error.log` 和 `history.xml` 是 Web 运行时文件，不进入 archive。`/folder` 只允许浏览数据库目录及其子目录，`..` 和目录外路径会被拒绝。模式列表、文件列表使用 Font Awesome 图标；Font Awesome 资源从 nss-ui 复制，许可证随资源放在 `web/assets/font/awesome/LICENSE.txt`。
-
-默认使用 `go:embed` 打进二进制的 `web/`，部署时不需要额外目录。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。当前没有复制 nss-ui 的 GPL 资源，使用项目自带的轻量 CSS。
-
-## JSON 表在 Web 控制台下的现状
-
-| 页面/能力 | 现状 | 说明 |
-| --- | --- | --- |
-| 查询页 `/query`、`/api/query` | ✅ | JSON 集合的 DDL/DML/JSON_TABLE/CAS 都能执行；JSONB 结果按 JSON 文本展示 |
-| 首页统计 | ✅ | 表计数包含 JSON 集合；KV 键数/字节数卡片 |
-| 模式页 `/db/main` | ✅ | 列出 JSON 集合，带“JSON 引擎”徽标 |
-| 表页 `/db/main/<集合>` | ✅ | 列来自原型（嵌套/对象数组显示为 JSONB，另加 `$` 完整文档列），数据分页可看文档；另展示 JSON 路径索引 |
-| 帮助页 `/help` | ✅ | 已包含 CREATE JSON TABLE 示例 |
-| `--readonly` | ✅ | JSON 引擎支持只读打开：可列集合、浏览文档与查询；若 J WAL 非空（崩溃遗留）会明确提示先用可写模式打开一次完成恢复 |
-| 索引展示 | ✅ | 表页“路径索引”面板列出索引名与路径 |
-| JSON 单元格美化 | ✅ | 表格里以 `{`/`[` 开头的单元格自动折叠为 `<details>`，展开显示格式化 JSON（app.js） |
-| 大集合分页 | ✅ | 表页对 JSON 集合走 `DB.JSONTablePage`：只读当前页文档，10 万文档 offset 5 万约 48ms；NEMO 表仍用内存扫描 |
-
-Web 对 JSON 集合的浏览能力已补齐：模式/表页、路径索引、pretty 折叠、只读模式。
-LOG 表也进入模式页与表页（数据按 `__seq` 分页，含归档链）。
-剩余主要是 CSV 回灌与超大集合的分页体验。
-
-## 空间页
-
-`/spaces` 展示 master 注册的 tablespace、关联 schema、表数、页大小、文件大小与状态，
-并列出 master 的 LOG archive 记录（源表、归档、space、文件、截止时间）；
-外部 SQLite 挂载以 `external/readonly` 行追加显示。
+JSON 大集合的数据页走 `DB.JSONTablePage`，只读取当前页；NEMO 表数据页仍使用内存扫描后分页。

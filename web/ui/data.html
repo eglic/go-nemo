@@ -1,0 +1,27 @@
+{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">表数据</p>
+<h1>{{.Table.FullName}}</h1>
+<p class="page-sub">共 {{.Table.Total}} 行 · 偏移 {{.Table.Offset}}。</p>
+</div>
+<div class="page-actions">
+{{if .Table.HasPrev}}<a class="pager" href="{{$.Prefix}}/ui/data/{{if $.Schema}}{{$.Schema.Name}}{{else}}main{{end}}/{{$.Table.Name}}?offset={{.Table.Prev}}">上一页</a>{{end}}
+{{if .Table.HasNext}}<a class="pager" href="{{$.Prefix}}/ui/data/{{if $.Schema}}{{$.Schema.Name}}{{else}}main{{end}}/{{$.Table.Name}}?offset={{.Table.Next}}">下一页</a>{{end}}
+</div>
+</div>
+
+<section class="panel">
+<div class="panel-head"><div><h2>数据</h2></div><span class="count">{{len .Table.Rows}} 行</span></div>
+{{if .Table.Rows}}
+{{$cols := .Table.Columns}}
+<div class="table-wrap"><table class="data-table">
+<thead><tr>{{range $cols}}<th scope="col">{{.Name}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Table.Rows}}<tr>{{range .}}<td class="mono small wrap">{{.}}</td>{{end}}</tr>{{end}}
+</tbody></table></div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-table-cells" aria-hidden="true"></i><strong>没有数据行</strong></div>
+{{end}}
+</section>
+{{template "foot" .}}

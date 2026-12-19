@@ -1,0 +1,66 @@
+{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">管理</p>
+<h1>枚举类型</h1>
+<p class="page-sub">数据库级全局枚举；点击任意行查看取值清单。</p>
+</div>
+<div class="page-actions">
+<button type="button" class="pager pager--primary" data-nss-dialog="#enum-create-dialog"><i class="fa-solid fa-plus" aria-hidden="true"></i> 创建枚举</button>
+</div>
+</div>
+
+<section class="panel">
+<div class="panel-head">
+<div><h2>ENUM 枚举类型</h2><p class="panel-sub">全局枚举，不按 schema 隔离；点击行查看取值清单。</p></div>
+<span class="count">{{len .Enums}}</span>
+</div>
+{{if .Enums}}
+<div class="table-wrap">
+<table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">大小写</th><th scope="col">说明</th><th scope="col">取值数</th></tr></thead>
+<tbody>
+{{range $i, $e := .Enums}}<tr class="row-clickable" tabindex="0" role="button" data-nss-drawer="#enum-values-{{$i}}" data-nss-title="{{$e.Name}} · 取值清单" data-nss-size="sm">
+<td><span class="strong mono">{{$e.Name}}</span><i class="fa-solid fa-chevron-right row-chevron" aria-hidden="true"></i></td>
+<td>{{if $e.CaseMode}}<span class="tag">{{$e.CaseMode}}</span>{{else}}<span class="muted">默认（不区分）</span>{{end}}</td>
+<td class="wrap">{{if $e.Comment}}{{$e.Comment}}{{else}}<span class="muted">—</span>{{end}}</td>
+<td><span class="num">{{len $e.Values}}</span></td>
+</tr>{{end}}
+</tbody>
+</table>
+</div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-list" aria-hidden="true"></i><strong>还没有枚举类型</strong><span>使用 CREATE TYPE name AS ENUM (...) 创建。</span></div>
+{{end}}
+</section>
+
+{{range $i, $e := .Enums}}
+<template id="enum-values-{{$i}}">
+<div class="enum-drawer">
+<p class="enum-drawer-meta">枚举 <span class="mono strong">{{$e.Name}}</span> · 共 {{len $e.Values}} 个取值{{if $e.CaseMode}} · 大小写 {{$e.CaseMode}}{{end}}</p>
+{{if $e.Values}}
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">取值</th><th scope="col">说明</th></tr></thead>
+<tbody>{{range $e.Values}}<tr><td><span class="mono strong">{{.Value}}</span></td><td class="wrap">{{if .Comment}}{{.Comment}}{{else}}<span class="muted">—</span>{{end}}</td></tr>{{end}}</tbody>
+</table></div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-list" aria-hidden="true"></i><strong>没有取值</strong></div>
+{{end}}
+</div>
+</template>
+{{end}}
+
+<template id="enum-create-dialog">
+<div class="nss-dialog" role="dialog" aria-modal="true" aria-labelledby="enum-create-title">
+<h2 id="enum-create-title">创建枚举</h2>
+<form id="enum-create-form">
+<label>名称<input name="name" required placeholder="mood"></label>
+<label>取值（逗号分隔）<input name="values" required placeholder="happy,sad"></label>
+<label>大小写<select name="case_mode"><option value="">默认</option><option value="UPPER">UPPER</option><option value="LOWER">LOWER</option></select></label>
+<label>备注<input name="comment" placeholder="可选"></label>
+<p class="form-error" data-form-error hidden></p>
+<div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">创建</button></div>
+</form>
+</div>
+</template>
+{{template "foot" .}}

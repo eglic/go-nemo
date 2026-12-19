@@ -7,5 +7,5 @@ package web
 
 import "embed"
 
-//go:embed *.html assets
+//go:embed *.html ui/*.html assets
 var FS embed.FS

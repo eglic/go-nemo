@@ -19,7 +19,7 @@
       const r = await fetch(prefix + "/api/ping", { cache: "no-store" });
       if (!r.ok) throw new Error("ping " + r.status);
       const body = await r.json();
-      if (!body.ok) throw new Error("ping failed");
+      if (body.code !== "OK" || !body.data || body.data.ok !== true) throw new Error("ping failed");
       setServerState(true);
     } catch (e) {
       setServerState(false);
@@ -32,7 +32,13 @@
       const product = document.body.dataset.product || "nemo";
       if (!confirm("关闭 " + product + " web？")) return;
       try {
-        await fetch(prefix + "/api/shutdown", { method: "POST" });
+        const r = await fetch(prefix + "/api/shutdown", { method: "POST" });
+        if (!r.ok) throw new Error("shutdown " + r.status);
+        const body = await r.json();
+        if (body.code !== "OK" || !body.data || body.data.ok !== true) {
+          window.alert("关闭服务失败");
+          return;
+        }
         setServerState(false);
       } catch (e) {
         setServerState(false);

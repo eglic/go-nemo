@@ -1,0 +1,82 @@
+{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">表结构</p>
+<h1>{{.Table.FullName}}</h1>
+<p class="page-sub">{{.Table.Engine}} 引擎 · 空间 {{.Table.Space}} · {{if .Table.External}}外部只读{{else}}本地表{{end}}。</p>
+</div>
+<div class="page-actions">
+<button type="button" class="pager" data-nss-drawer="#ddl-script" data-nss-empty="true" data-ui-drawer="ddl" data-table="{{.Table.FullName}}" data-nss-title="建表脚本" data-nss-size="lg"><i class="fa-solid fa-code" aria-hidden="true"></i> 查看建表脚本</button>
+<a class="pager" href="{{.Prefix}}/ui/data/{{if .Schema}}{{.Schema.Name}}{{else}}main{{end}}/{{.Table.Name}}"><i class="fa-solid fa-table-cells" aria-hidden="true"></i> 表数据</a>
+</div>
+</div>
+
+<section class="panel">
+<div class="panel-head">
+<div><h2>列</h2><p class="panel-sub">结构元数据；列操作通过 /api/op/column/* 执行。</p></div>
+<div class="page-actions">
+<button type="button" class="pager pager--primary" data-nss-dialog="#column-add-dialog" data-table="{{.Table.FullName}}"><i class="fa-solid fa-plus" aria-hidden="true"></i> 添加列</button>
+</div>
+</div>
+{{if .Table.Columns}}
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">长度</th><th scope="col">允许 NULL</th><th scope="col">主键</th><th scope="col">唯一</th><th scope="col">自增</th><th scope="col">默认值</th><th scope="col">说明</th><th scope="col">操作</th></tr></thead>
+<tbody>
+{{range .Table.Columns}}<tr>
+<td><span class="strong mono">{{.Name}}</span></td>
+<td><span class="tag">{{.Type}}</span></td>
+<td><span class="num">{{.Length}}</span></td>
+<td>{{if .Nullable}}是{{else}}否{{end}}</td>
+<td>{{if .PrimaryKey}}<span class="tag local">PK</span>{{else}}—{{end}}</td>
+<td>{{if .Unique}}<span class="tag">UQ</span>{{else}}—{{end}}</td>
+<td>{{if .AutoIncrement}}是{{else}}—{{end}}</td>
+<td class="mono small">{{if .HasDefault}}{{.Default}}{{else}}—{{end}}</td>
+<td class="wrap small">{{.Comment}}</td>
+<td class="col-actions">
+<button type="button" class="link-btn" data-ui-action="column-rename" data-col-rename data-table="{{$.Table.FullName}}" data-column="{{.Name}}">改名</button>
+<button type="button" class="link-btn danger" data-ui-action="column-drop" data-col-drop data-table="{{$.Table.FullName}}" data-column="{{.Name}}">删除</button>
+</td>
+</tr>{{end}}
+</tbody></table></div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-columns" aria-hidden="true"></i><strong>没有列</strong></div>
+{{end}}
+</section>
+
+<template id="ddl-script">
+<div class="ddl-drawer">
+<p class="enum-drawer-meta">表 <span class="mono strong">{{.Table.FullName}}</span> 的建表脚本（由元数据生成）。</p>
+<pre class="code-block" id="ddl-code">{{.TableScript}}</pre>
+</div>
+</template>
+
+<template id="column-add-dialog">
+<div class="nss-dialog" role="dialog" aria-modal="true" aria-labelledby="column-add-title">
+<h2 id="column-add-title">添加列</h2>
+<form id="column-add-form">
+<label>表名<input name="table" readonly value="{{.Table.FullName}}"></label>
+<label>列名<input name="column" required placeholder="new_col"></label>
+<label>类型<input name="type" value="VARCHAR" required></label>
+<label>长度<input name="length" type="number" min="0" value="64"></label>
+<label><input name="nullable" type="checkbox" checked> 允许 NULL</label>
+<label>默认值<input name="default" placeholder="可选"></label>
+<label>说明<input name="comment" placeholder="可选"></label>
+<p class="form-error" data-form-error hidden></p>
+<div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">添加</button></div>
+</form>
+</div>
+</template>
+
+<template id="column-rename-dialog">
+<div class="nss-dialog" role="dialog" aria-modal="true" aria-labelledby="column-rename-title">
+<h2 id="column-rename-title">列改名</h2>
+<form id="column-rename-form">
+<label>表名<input name="table" readonly value="{{.Table.FullName}}"></label>
+<label>原列名<input name="column" readonly></label>
+<label>新列名<input name="new_name" required></label>
+<p class="form-error" data-form-error hidden></p>
+<div class="form-actions"><button type="button" data-nss-close>取消</button><button type="submit" class="pager--primary">改名</button></div>
+</form>
+</div>
+</template>
+{{template "foot" .}}

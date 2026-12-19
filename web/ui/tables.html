@@ -1,0 +1,38 @@
+{{template "head" .}}
+<div class="page-head">
+<div class="page-head-main">
+<p class="kicker">管理</p>
+<h1>数据表</h1>
+<p class="page-sub">全部数据表，可按模式与引擎过滤。</p>
+</div>
+<div class="page-actions"><a class="pager" href="{{.Prefix}}/ui/schemas"><i class="fa-solid fa-table-list" aria-hidden="true"></i> 模式列表</a></div>
+</div>
+
+<section class="panel">
+<div class="panel-head"><div><h2>过滤</h2></div></div>
+<form method="get" action="{{.Prefix}}/ui/tables" class="filter-form">
+<label>模式<select name="schema"><option value="">全部</option>{{range .Schemas}}<option value="{{.Name}}"{{if eq .Name $.SchemaFilter}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+<label>引擎<select name="engine"><option value="">全部</option><option value="nemo"{{if eq .EngineFilter "nemo"}} selected{{end}}>NEMO</option><option value="json"{{if eq .EngineFilter "json"}} selected{{end}}>JSON</option><option value="fifo"{{if eq .EngineFilter "fifo"}} selected{{end}}>FIFO</option><option value="kv"{{if eq .EngineFilter "kv"}} selected{{end}}>KV</option><option value="log"{{if eq .EngineFilter "log"}} selected{{end}}>LOG</option></select></label>
+<button type="submit" class="pager--primary">过滤</button>
+</form>
+</section>
+
+<section class="panel">
+<div class="panel-head"><div><h2>表清单</h2></div><span class="count">{{len .Tables}}</span></div>
+{{if .Tables}}
+<div class="table-wrap"><table class="data-table">
+<thead><tr><th scope="col">表</th><th scope="col">引擎</th><th scope="col">空间</th><th scope="col">列数</th><th scope="col">说明</th></tr></thead>
+<tbody>
+{{range .Tables}}<tr>
+<td><a class="table-link" href="{{$.Prefix}}/ui/tables/{{.FullName}}"><span>{{.FullName}}</span></a></td>
+<td><span class="tag">{{.Engine}}</span></td>
+<td>{{.Space}}</td>
+<td><span class="num">{{len .Columns}}</span></td>
+<td class="wrap small muted">{{if .Comment}}{{.Comment}}{{else}}—{{end}}</td>
+</tr>{{end}}
+</tbody></table></div>
+{{else}}
+<div class="empty"><i class="fa-solid fa-table" aria-hidden="true"></i><strong>没有匹配的数据表</strong></div>
+{{end}}
+</section>
+{{template "foot" .}}
