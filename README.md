@@ -70,7 +70,7 @@ http://127.0.0.1:8888
 - 查询历史、错误日志、文件浏览
 - `/help` 类型、函数和建表示例
 
-模板和 assets 通过 `go:embed` 打入二进制；`--dev` 可从磁盘加载开发目录。
+模板和 assets 由 `cmd/nemo/web` 内的 `go:embed` 打入二进制；`--dev` 可从磁盘加载开发目录。仓库根 `web/assets/` 为发布镜像，其它项目 import 库包不会打包资源。
 
 ### database/sql
 

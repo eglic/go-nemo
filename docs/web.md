@@ -14,7 +14,7 @@ nemo web <db> [--bind 127.0.0.1] [--port 8888] [--readonly] [--prefix <prefix>] 
 | `--port` | `8888` | HTTP 端口 |
 | `--readonly` | false | 只读打开数据库；查询页拒绝写 SQL，`/api/op/*` 拒绝写操作 |
 | `--prefix` | 无 | 所有页面、assets、API 统一加前缀 |
-| `--dev` | 无 | 把内嵌的 `web/` 展开到指定目录，并用该目录调试；已有文件不覆盖 |
+| `--dev` | 无 | 把内嵌的 `cmd/nemo/web/` 展开到指定目录，并用该目录调试；已有文件不覆盖 |
 
 Web 进程持有数据库的独占锁；同一时间不能有第二个 CLI 或 Web 进程打开同一个数据库。页面和接口只绑定一个 `engine.DB`。
 
@@ -93,7 +93,7 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 | `POST` | `/api/op/table/ddl` | `{"table":"schema.name"}` | 返回元数据生成的建表脚本 |
 | `POST` | `/api/op/sequences` | `{}` | 返回当前 catalog 的序列清单 |
 
-前端交互集中在 `web/assets/ui-admin.js`：创建表单、列操作、序列/DDL 抽屉、查询执行都通过上述接口提交，不直接写 DOM 到后端路由。
+前端交互集中在 `cmd/nemo/web/assets/js/ui-admin.js`：创建表单、列操作、序列/DDL 抽屉、查询执行都通过上述接口提交，不直接写 DOM 到后端路由。
 
 ## 查询历史
 
@@ -132,9 +132,9 @@ HTTP 服务按 `nss-core/httpd` 规范装配，模式与 `nss-lua` web 服务一
 
 ## 开发与资源
 
-默认使用 `go:embed` 打进二进制的 `web/`，部署时不需要额外目录。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。
+默认使用 `go:embed` 打进二进制的 `cmd/nemo/web/`（embed 只服务于 `cmd/nemo`），部署时不需要额外目录。仓库根 `web/assets/` 只是对外发布的资源镜像，不参与 embed。`--dev <dir>` 会把内嵌模板和 assets 展开到 `<dir>`（不覆盖已有文件），然后从该目录加载，便于修改后重启调试。
 
-模板入口包括 `web/head.html`、`web/menu.html`、`web/foot.html`、`web/index.html`、`web/ui/*.html` 与 `web/ui/help/*.html`；帮助页每个主题一个模板文件，由 `web/ui/help/side.html` 与 `web/ui/help/blocks.html` 提供共享片段。NSS-UI 的 `nss-ui.js` / `nss-ui.css` 与 Font Awesome 资源放在 `web/assets/`，随 `go:embed` 一起发布；许可证随资源放在 `web/assets/font/awesome/LICENSE.txt`。
+模板入口包括 `cmd/nemo/web/head.html`、`menu.html`、`foot.html`、`index.html`、`ui/*.html` 与 `ui/help/*.html`；帮助页每个主题一个模板文件，由 `ui/help/side.html` 与 `ui/help/blocks.html` 提供共享片段。资源按 `css/`、`js/`、`font/`、`img/` 分目录：NSS-UI、Font Awesome 与 nss-icon 资源在 `cmd/nemo/web/assets/`，随 `go:embed` 一起发布；许可证随资源放在 `assets/font/awesome/LICENSE.txt` 与 `assets/font/nss/LICENSE.txt`。仓库根 `web/assets/` 与 nss 主仓 `html/assets/` 保持同一目录结构。
 
 ## 引擎浏览能力
 

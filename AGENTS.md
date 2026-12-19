@@ -32,9 +32,9 @@ module 路径：`git.ziima.cn/eglic/nss-nemo`　Go 版本：1.27.1
 | `driver` | `database/sql` managed driver |
 | `exclusive` | 维护期独占打开 |
 | `cmd/nemo` | 命令入口、子命令、SQL Shell、导入导出、归档/恢复、Web 启动装配 |
-| `cmd/nemo/web` | 本地 Web 控制台页面/API 处理器 |
+| `cmd/nemo/web` | 本地 Web 控制台页面/API 处理器；模板与 `go:embed` 资源也在此包 |
 | `docs/` | 格式、SQL、CLI/Web、兼容性、性能等文档 |
-| `web/` | `go:embed` 的控制台模板与静态资源 |
+| `web/` | 对外发布的 assets 镜像（`css/`、`js/`、`font/`、`img/`），不参与 `go:embed` |
 
 ## 边界
 

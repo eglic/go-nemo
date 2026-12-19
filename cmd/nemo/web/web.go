@@ -27,7 +27,6 @@ import (
 	httpd "git.ziima.cn/eglic/nss-core/httpd"
 	"git.ziima.cn/eglic/nss-core/result"
 	"git.ziima.cn/eglic/nss-nemo/engine"
-	webassets "git.ziima.cn/eglic/nss-nemo/web"
 )
 
 type Config struct {
@@ -454,7 +453,7 @@ func (s *Server) Execute(sqlText, schema string) (*queryResult, error) {
 
 func resolveWebSource(dev string) (fs.FS, error) {
 	if dev == "" {
-		return webassets.FS, nil
+		return templateFS, nil
 	}
 	abs, err := filepath.Abs(dev)
 	if err != nil {
@@ -469,7 +468,7 @@ func resolveWebSource(dev string) (fs.FS, error) {
 // materializeDev expands the embedded tree into path without overwriting files
 // that already exist, so edits survive a restart.
 func materializeDev(p string) error {
-	return fs.WalkDir(webassets.FS, ".", func(name string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(templateFS, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -480,7 +479,7 @@ func materializeDev(p string) error {
 		if _, err := os.Stat(target); err == nil {
 			return nil
 		}
-		b, err := fs.ReadFile(webassets.FS, name)
+		b, err := fs.ReadFile(templateFS, name)
 		if err != nil {
 			return err
 		}

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -118,7 +117,7 @@ func testServer(t *testing.T) (*web.Server, func()) {
 	) UPPER COMMENT '心情'`, nil); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := web.New(web.Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
+	srv, err := web.New(web.Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: t.TempDir()})
 	if err != nil {
 		_ = db.Close()
 		t.Fatal(err)
@@ -459,7 +458,7 @@ func TestDocRootGuardAndAssets(t *testing.T) {
 			t.Errorf("docroot file %s = %d, want 404", path, rec.Code)
 		}
 	}
-	for _, path := range []string{"/assets/app.js", "/assets/ui-admin.js", "/assets/nss-ui.js"} {
+	for _, path := range []string{"/assets/js/app.js", "/assets/js/ui-admin.js", "/assets/js/nss-ui.js"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
@@ -527,5 +526,5 @@ func TestEmbeddedWebSource(t *testing.T) {
 	h := testHandler(t, srv)
 	getCode(t, h, "/", http.StatusOK)
 	getCode(t, h, "/ui/help", http.StatusOK)
-	getCode(t, h, "/assets/ui-admin.js", http.StatusOK)
+	getCode(t, h, "/assets/js/ui-admin.js", http.StatusOK)
 }

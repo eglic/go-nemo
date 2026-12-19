@@ -1,0 +1,19 @@
+nss-icon 字体图标许可与来源
+============================
+
+本目录的 nss-oo / nss-er / nss-file / nss-editor 四套 woff2，由上游单色 SVG 图标编译而成；
+同名 CSS 为对应字体的 base64 内嵌版本，随 nss-ui 一起分发。
+
+来源与许可：
+
+1. @vscode/codicons 0.0.46-24
+   - 来源：https://github.com/microsoft/vscode-codicons
+   - 图标：CC BY 4.0（见 LICENSE-codicons-icons.txt），署名 Microsoft Corporation
+   - 代码：MIT（见 LICENSE-codicons-code.txt），Copyright (c) Microsoft Corporation
+
+2. @tabler/icons 3.60.0（filled 单色图标）
+   - 来源：https://github.com/tabler/tabler-icons
+   - 图标：MIT（见 LICENSE-tabler-icons.txt），Copyright (c) 2020-2026 Paweł Kuna
+
+编译过程只做 SVG 路径归一化、按语义抽取并生成字体/类名映射，未改变上游图标的矢量形状。
+分发时应保留本文件及同目录的三个许可原文。

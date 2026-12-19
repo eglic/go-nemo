@@ -138,7 +138,7 @@ func TestDevMaterializesFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"head.html", "ui/files.html", "assets/ui-admin.js", "assets/nss-ui.js"} {
+	for _, name := range []string{"head.html", "ui/files.html", "assets/js/ui-admin.js", "assets/js/nss-ui.js"} {
 		if _, err := fs.Stat(fsys, name); err != nil {
 			t.Fatalf("materialize %s: %v", name, err)
 		}

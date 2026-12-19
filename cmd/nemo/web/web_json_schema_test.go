@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,7 +31,7 @@ func TestJSONCollectionInNonMainSchema(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	srv, err := web.New(web.Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: filepath.Join("..", "..", "..", "web")})
+	srv, err := web.New(web.Config{DB: db, Dir: dir, Bind: "127.0.0.1", Port: 0, Dev: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
