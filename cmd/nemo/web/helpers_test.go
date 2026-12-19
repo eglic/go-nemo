@@ -3,8 +3,11 @@
 package web
 
 import (
+	"encoding/json"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,21 +47,44 @@ func TestHistoryOrderingPinDelete(t *testing.T) {
 	}
 }
 
-func TestHistoryCDATAAndPersist(t *testing.T) {
+func TestHistoryJSONPersist(t *testing.T) {
 	dir := t.TempDir()
 	h, err := newHistory(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sql := "SELECT ']]>' AS marker"
-	if err := h.Record(sql, "main"); err != nil {
+	sql := "SELECT '\"quote\"', 'line\nbreak', '中文', ']]>' AS marker"
+	if err := h.Record(sql, "app"); err != nil {
 		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "history.json"))
+	if err != nil {
+		t.Fatalf("history.json not written: %v", err)
+	}
+	var doc struct {
+		Version int `json:"version"`
+		Entries []struct {
+			Schema string `json:"schema"`
+			SQL    string `json:"sql"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("history.json invalid: %v\n%s", err, raw)
+	}
+	if doc.Version != 1 || len(doc.Entries) != 1 || doc.Entries[0].Schema != "app" {
+		t.Fatalf("history.json = %s", raw)
+	}
+	if strings.Contains(string(raw), "<?xml") || strings.Contains(string(raw), "<Query") || strings.Contains(string(raw), "<Notebook") {
+		t.Fatalf("history.json still carries XML markup: %s", raw)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "history.xml")); !os.IsNotExist(err) {
+		t.Fatalf("legacy history.xml should not be created: %v", err)
 	}
 	re, err := newHistory(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := re.List(); len(got) != 1 || got[0].SQL != sql {
+	if got := re.List(); len(got) != 1 || got[0].SQL != sql || got[0].Schema != "app" {
 		t.Fatalf("persisted history = %+v", got)
 	}
 }

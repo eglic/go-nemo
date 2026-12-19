@@ -3,7 +3,7 @@
 package web
 
 import (
-	"encoding/xml"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,32 +15,26 @@ import (
 )
 
 const (
-	historyFileName = "history.xml"
+	historyFileName = "history.json"
+	historyVersion  = 1
 	maxPinned       = 10
 	maxRecent       = 100
 )
 
 type HistoryEntry struct {
-	ID     string
-	TM     string
-	Top    bool
-	N      int
-	Schema string
-	SQL    string
+	ID     string `json:"id"`
+	TM     string `json:"tm"`
+	Top    bool   `json:"top,omitempty"`
+	N      int    `json:"n"`
+	Schema string `json:"schema"`
+	SQL    string `json:"sql"`
 }
 
-type historyXML struct {
-	XMLName xml.Name      `xml:"Notebook"`
-	Entries []historyNode `xml:"Query"`
-}
-
-type historyNode struct {
-	ID     string `xml:"ID,attr,omitempty"`
-	TM     string `xml:"TM,attr,omitempty"`
-	TOP    string `xml:"TOP,attr,omitempty"`
-	N      string `xml:"N,attr,omitempty"`
-	Schema string `xml:"SCHEMA,attr,omitempty"`
-	SQL    string `xml:",chardata"`
+// historyFile is the on-disk document. It is plain UTF-8 JSON so the Web
+// console keeps no XML dependency.
+type historyFile struct {
+	Version int            `json:"version"`
+	Entries []HistoryEntry `json:"entries"`
 }
 
 type History struct {
@@ -62,13 +56,11 @@ func newHistory(dir string) (*History, error) {
 	if len(b) == 0 {
 		return h, nil
 	}
-	var doc historyXML
-	if err := xml.Unmarshal(b, &doc); err != nil {
+	var doc historyFile
+	if err := json.Unmarshal(b, &doc); err != nil {
 		return nil, fmt.Errorf("read %s: %w", historyFileName, err)
 	}
-	for _, n := range doc.Entries {
-		e := HistoryEntry{ID: n.ID, TM: n.TM, Top: n.TOP == "1" || strings.EqualFold(n.TOP, "true"), Schema: n.Schema, SQL: n.SQL}
-		e.N, _ = strconv.Atoi(n.N)
+	for _, e := range doc.Entries {
 		if e.N <= 0 {
 			e.N = 1
 		}
@@ -224,42 +216,16 @@ func (h *History) Delete(id string) error {
 }
 
 func (h *History) saveLocked() error {
-	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>`)
-	b.WriteString("\n<Notebook>\n")
-	for _, e := range h.list {
-		b.WriteString(` <Query ID="`)
-		b.WriteString(xmlAttr(e.ID))
-		b.WriteString(`" TM="`)
-		b.WriteString(xmlAttr(e.TM))
-		b.WriteString(`"`)
-		if e.Top {
-			b.WriteString(` TOP="1"`)
-		}
-		b.WriteString(` N="`)
-		b.WriteString(strconv.Itoa(e.N))
-		b.WriteString(`" SCHEMA="`)
-		b.WriteString(xmlAttr(e.Schema))
-		b.WriteString(`"><![CDATA[`)
-		b.WriteString(escapeCDATA(e.SQL))
-		b.WriteString(`]]></Query>`)
-		b.WriteByte('\n')
+	b, err := json.MarshalIndent(historyFile{Version: historyVersion, Entries: h.list}, "", "  ")
+	if err != nil {
+		return err
 	}
-	b.WriteString("</Notebook>\n")
+	b = append(b, '\n')
 	tmp := h.path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
 	return os.Rename(tmp, h.path)
-}
-
-func xmlAttr(s string) string {
-	r := strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;")
-	return r.Replace(s)
-}
-
-func escapeCDATA(s string) string {
-	return strings.ReplaceAll(s, "]]>", "]]]]><![CDATA[>")
 }
 
 // ShortSQL is the one-line preview shown in the notebook/template.
